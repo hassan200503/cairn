@@ -3,13 +3,14 @@ from __future__ import annotations
 import hashlib
 import json
 import zipfile
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
 from cairn.approval import encode_approval_key, generate_approval_key
 from cairn.cli import EXIT_FAILED, EXIT_UNKNOWN, EXIT_USAGE, main
+from cairn.core.evidence import Evidence, EvidenceSource
 from cairn.core.tristate import Tri
 from cairn.package.archive import load_package, sha256_file
 from cairn.plan.planner import PlanFacts, PlanOptions, build_plan
@@ -106,6 +107,8 @@ def _ready_session(path: Path, package: Path, index_path: Path) -> Path:
                 "probe",
                 "avb",
                 "rollback",
+                "vab",
+                "recovery",
                 "plan",
             )
         ),
@@ -355,6 +358,23 @@ def _avb_run(tmp_path: Path, *, catalog: Path | None, fingerprint: str | None):
     return run, stage_avb(run, now=datetime.now(UTC))
 
 
+def _lock_evidence(
+    *,
+    unlocked: bool,
+    now: datetime,
+    observed_at: datetime | None = None,
+    max_age: timedelta = timedelta(minutes=10),
+) -> Evidence[str]:
+    return Evidence(
+        state=Tri.TRUE if unlocked else Tri.FALSE,
+        source=EvidenceSource.PROBED,
+        observed_at=now if observed_at is None else observed_at,
+        value="yes" if unlocked else "no",
+        max_age=max_age,
+        detail="probed unlock state",
+    )
+
+
 def test_wizard_avb_stage_anchors_the_key_from_a_catalog(tmp_path) -> None:
     fingerprint = _hex("device")
     catalog = _catalog_file(tmp_path, fingerprint)
@@ -416,6 +436,538 @@ def test_wizard_avb_stage_ignores_the_catalog_without_a_fingerprint(tmp_path) ->
     assert result.outcome is StageOutcome.BLOCKED
     assert "trusted_key_source" not in result.payload
     assert "catalog_sha256" not in result.payload
+
+
+def test_wizard_avb_stage_builds_a_lock_key_check_for_a_locked_match(tmp_path) -> None:
+    from cairn.wizard.stages import WizardOptions, WizardRun, stage_avb
+
+    fingerprint = _hex("probed-device")
+    now = datetime.now(UTC)
+    options = WizardOptions(
+        package=tmp_path / "factory.zip",
+        index=tmp_path / "index.json",
+        state=tmp_path / "wizard.json",
+        vbmeta=Path(__file__).parent / "fixtures" / "avb" / "signed_vbmeta.img",
+        catalog=_catalog_file(tmp_path, fingerprint),
+    )
+    run = WizardRun(options=options)
+    run.device = DeviceRecord(
+        source="probed",
+        simulated=False,
+        nonce="a" * 32,
+        fingerprint_sha256=fingerprint,
+        probed_at=now,
+        max_age_s=600,
+    )
+    run.lock_evidence = _lock_evidence(unlocked=False, now=now)
+    result = stage_avb(run, now=now)
+
+    assert result.outcome is StageOutcome.PASS
+    assert run.lock_key_check is not None
+    assert run.lock_key_check.state is Tri.TRUE
+    assert "locked device" in run.lock_key_check.detail
+    assert run.lock_evidence is not None
+    assert run.lock_evidence.evidence_id in run.lock_key_check.evidence_ids
+    assert any("caller-supplied catalog" in w for w in run.lock_key_check.warnings)
+    assert result.payload["lock_key"]["state"] == "TRUE"
+
+
+def test_wizard_avb_stage_builds_a_false_lock_key_check_for_a_locked_mismatch(
+    tmp_path,
+) -> None:
+    from cairn.wizard.stages import WizardOptions, WizardRun, stage_avb
+
+    now = datetime.now(UTC)
+    options = WizardOptions(
+        package=tmp_path / "factory.zip",
+        index=tmp_path / "index.json",
+        state=tmp_path / "wizard.json",
+        vbmeta=Path(__file__).parent / "fixtures" / "avb" / "signed_vbmeta.img",
+        key=Path(__file__).parent / "fixtures" / "avb" / "chain" / "top.avbpubkey",
+    )
+    run = WizardRun(options=options)
+    run.lock_evidence = _lock_evidence(unlocked=False, now=now)
+    result = stage_avb(run, now=now)
+
+    assert result.outcome is StageOutcome.FAIL
+    assert run.lock_key_check is not None
+    assert run.lock_key_check.state is Tri.FALSE
+    assert "does not match" in run.lock_key_check.detail
+
+
+def test_wizard_avb_stage_treats_an_unlocked_mismatch_as_unknown(tmp_path) -> None:
+    from cairn.wizard.stages import WizardOptions, WizardRun, stage_avb
+
+    now = datetime.now(UTC)
+    options = WizardOptions(
+        package=tmp_path / "factory.zip",
+        index=tmp_path / "index.json",
+        state=tmp_path / "wizard.json",
+        vbmeta=Path(__file__).parent / "fixtures" / "avb" / "signed_vbmeta.img",
+        key=Path(__file__).parent / "fixtures" / "avb" / "chain" / "top.avbpubkey",
+    )
+    run = WizardRun(options=options)
+    run.lock_evidence = _lock_evidence(unlocked=True, now=now)
+    result = stage_avb(run, now=now)
+
+    assert result.outcome is StageOutcome.FAIL
+    assert run.lock_key_check is not None
+    assert run.lock_key_check.state is Tri.UNKNOWN
+    assert any("unlocked" in w for w in run.lock_key_check.warnings)
+
+
+def test_wizard_avb_stage_lock_key_check_is_unknown_without_lock_evidence(tmp_path) -> None:
+    fingerprint = _hex("probed-device")
+    _run, result = _avb_run(
+        tmp_path, catalog=_catalog_file(tmp_path, fingerprint), fingerprint=fingerprint
+    )
+
+    assert result.outcome is StageOutcome.PASS
+    assert _run.lock_key_check is not None
+    assert _run.lock_key_check.state is Tri.UNKNOWN
+    assert "lock state is unavailable" in _run.lock_key_check.detail
+
+
+def test_wizard_avb_stage_lock_key_check_is_unknown_for_stale_lock_evidence(tmp_path) -> None:
+    from cairn.wizard.stages import WizardOptions, WizardRun, stage_avb
+
+    fingerprint = _hex("probed-device")
+    now = datetime.now(UTC)
+    options = WizardOptions(
+        package=tmp_path / "factory.zip",
+        index=tmp_path / "index.json",
+        state=tmp_path / "wizard.json",
+        vbmeta=Path(__file__).parent / "fixtures" / "avb" / "signed_vbmeta.img",
+        catalog=_catalog_file(tmp_path, fingerprint),
+    )
+    run = WizardRun(options=options)
+    run.device = DeviceRecord(
+        source="probed",
+        simulated=False,
+        nonce="a" * 32,
+        fingerprint_sha256=fingerprint,
+        probed_at=now,
+        max_age_s=600,
+    )
+    run.lock_evidence = _lock_evidence(
+        unlocked=False,
+        now=now,
+        observed_at=now - timedelta(minutes=10),
+        max_age=timedelta(minutes=5),
+    )
+    result = stage_avb(run, now=now)
+
+    assert result.outcome is StageOutcome.PASS
+    assert run.lock_key_check is not None
+    assert run.lock_key_check.state is Tri.UNKNOWN
+    assert "stale" in run.lock_key_check.detail
+
+
+def test_wizard_plan_stage_feeds_a_probed_lock_and_key_match_to_sr013(tmp_path) -> None:
+    from cairn.tools.runner import ToolRunner
+    from cairn.wizard.stages import WizardOptions, WizardRun, stage_avb, stage_plan
+
+    package = _package(tmp_path / "factory.zip")
+    index_path = _index(tmp_path / "index.json", package)
+    manifest = load_package(package, hash_files=True, hash_archive=True)
+    provenance = verify_manifest(load_hash_index(index_path), manifest)
+    assert provenance.state is Tri.TRUE
+    fingerprint = _hex("probed-device")
+    now = datetime.now(UTC)
+    options = WizardOptions(
+        package=package,
+        index=index_path,
+        state=tmp_path / "wizard.json",
+        vbmeta=Path(__file__).parent / "fixtures" / "avb" / "signed_vbmeta.img",
+        catalog=_catalog_file(tmp_path, fingerprint),
+    )
+    run = WizardRun(options=options)
+    run.manifest = manifest
+    run.index = load_hash_index(index_path)
+    run.provenance = provenance
+    run.device = DeviceRecord(
+        source="probed",
+        simulated=False,
+        nonce="a" * 32,
+        fingerprint_sha256=fingerprint,
+        probed_at=now,
+        max_age_s=600,
+    )
+    run.lock_evidence = _lock_evidence(unlocked=False, now=now)
+    assert stage_avb(run, now=now).outcome is StageOutcome.PASS
+    stage_plan(run, runner=ToolRunner(), now=now)
+
+    assert run.pre_safety is not None
+    result = run.pre_safety.rule("SR-013")
+    assert result is not None
+    assert result.state is Tri.TRUE
+    assert any("caller-supplied catalog" in w for w in result.warnings)
+
+
+class _FakeVabClient:
+    def __init__(self, results: dict[str, object]) -> None:
+        self._results = results
+
+    def getvar(self, name: str, *, serial: str | None = None) -> object:
+        return self._results[name]
+
+
+class _PreparedStub:
+    """Minimal stand-in for PreparedFastboot with a scripted read-only client."""
+
+    def __init__(self, results: dict[str, object], *, simulated: bool = False) -> None:
+        self.client = _FakeVabClient(results)  # type: ignore[arg-type]
+        self.simulated = simulated
+        self.tool_report = None
+        self.tool_payload = {}
+        self.prefix = None
+        self.extra_env = None
+        self.label = "test"
+
+
+def _vab_result(stderr: str) -> object:
+    from cairn.tools.runner import ToolResult
+
+    return ToolResult(
+        argv=("fastboot", "getvar"),
+        exit_code=0,
+        stdout="",
+        stderr=stderr,
+        duration_s=0.01,
+    )
+
+
+def _vab_run(tmp_path: Path, results: dict[str, object], *, mode: str | None = None):
+    from cairn.wizard.stages import WizardOptions, WizardRun, stage_vab
+
+    options = WizardOptions(
+        package=tmp_path / "factory.zip",
+        index=tmp_path / "index.json",
+        state=tmp_path / "wizard.json",
+        mode=mode,
+    )
+    run = WizardRun(options=options)
+    run.prepared = _PreparedStub(results)  # type: ignore[assignment]
+    return run, stage_vab(run, runner=None, now=datetime.now(UTC))
+
+
+def test_wizard_vab_stage_passes_on_a_clean_ab_device(tmp_path) -> None:
+    results = {
+        "snapshot-update-status": _vab_result("(bootloader) snapshot-update-status:none\n"),
+        "is-userspace": _vab_result("(bootloader) is-userspace:no\n"),
+        "dynamic-partition": _vab_result("(bootloader) dynamic-partition:no\n"),
+        "super-partition-name": _vab_result("(bootloader) super-partition-name:super\n"),
+    }
+    run, result = _vab_run(tmp_path, results)
+
+    assert result.outcome is StageOutcome.PASS
+    assert run.merge_state is not None
+    assert run.merge_state.state is Tri.TRUE
+    assert run.dynpart_mode is not None
+    assert run.dynpart_mode.state is Tri.TRUE
+
+
+def test_wizard_vab_stage_fails_on_a_mid_merge_device(tmp_path) -> None:
+    results = {
+        "snapshot-update-status": _vab_result("(bootloader) snapshot-update-status:merging\n"),
+        "is-userspace": _vab_result("(bootloader) is-userspace:no\n"),
+        "dynamic-partition": _vab_result("(bootloader) dynamic-partition:no\n"),
+        "super-partition-name": _vab_result("(bootloader) super-partition-name:super\n"),
+    }
+    run, result = _vab_run(tmp_path, results)
+
+    assert result.outcome is StageOutcome.FAIL
+    assert run.merge_state is not None
+    assert run.merge_state.state is Tri.FALSE
+
+
+def test_wizard_vab_stage_fails_on_a_fastbootd_job_from_the_bootloader(tmp_path) -> None:
+    results = {
+        "snapshot-update-status": _vab_result("(bootloader) snapshot-update-status:none\n"),
+        "is-userspace": _vab_result("(bootloader) is-userspace:no\n"),
+        "dynamic-partition": _vab_result("(bootloader) dynamic-partition:yes\n"),
+        "super-partition-name": _vab_result("(bootloader) super-partition-name:super\n"),
+    }
+    _run, result = _vab_run(tmp_path, results, mode="fastbootd")
+
+    assert result.outcome is StageOutcome.FAIL
+    assert _run.dynpart_mode is not None
+    assert _run.dynpart_mode.state is Tri.FALSE
+
+
+def test_wizard_vab_stage_blocks_when_facts_are_unreadable(tmp_path) -> None:
+    results = {
+        "snapshot-update-status": _vab_result("(bootloader) snapshot-update-status:none\n"),
+        "is-userspace": _vab_result("(bootloader) is-userspace:no\n"),
+        "dynamic-partition": _vab_result("FAILED (remote: not supported)\n"),
+        "super-partition-name": _vab_result("(bootloader) super-partition-name:super\n"),
+    }
+    _run, result = _vab_run(tmp_path, results)
+
+    assert result.outcome is StageOutcome.BLOCKED
+
+
+def test_wizard_vab_stage_blocks_without_fastboot(tmp_path) -> None:
+    from cairn.wizard.stages import WizardOptions, WizardRun, stage_vab
+
+    options = WizardOptions(
+        package=tmp_path / "factory.zip",
+        index=tmp_path / "index.json",
+        state=tmp_path / "wizard.json",
+    )
+    run = WizardRun(options=options)
+    result = stage_vab(run, runner=None, now=datetime.now(UTC))
+
+    assert result.outcome is StageOutcome.BLOCKED
+    assert run.merge_state is None
+    assert run.dynpart_mode is None
+
+
+def test_wizard_plan_stage_feeds_vab_checks_to_sr010_and_sr011(tmp_path) -> None:
+    from cairn.tools.runner import ToolRunner
+    from cairn.wizard.stages import WizardOptions, WizardRun, stage_plan, stage_vab
+
+    package = _package(tmp_path / "factory.zip")
+    index_path = _index(tmp_path / "index.json", package)
+    manifest = load_package(package, hash_files=True, hash_archive=True)
+    provenance = verify_manifest(load_hash_index(index_path), manifest)
+    assert provenance.state is Tri.TRUE
+    now = datetime.now(UTC)
+    options = WizardOptions(
+        package=package,
+        index=index_path,
+        state=tmp_path / "wizard.json",
+    )
+    run = WizardRun(options=options)
+    run.manifest = manifest
+    run.provenance = provenance
+    run.device = DeviceRecord(
+        source="probed",
+        simulated=False,
+        nonce="a" * 32,
+        fingerprint_sha256=_hex("device"),
+        probed_at=now,
+        max_age_s=600,
+    )
+    run.prepared = _PreparedStub(
+        {
+            "snapshot-update-status": _vab_result("(bootloader) snapshot-update-status:none\n"),
+            "is-userspace": _vab_result("(bootloader) is-userspace:no\n"),
+            "dynamic-partition": _vab_result("(bootloader) dynamic-partition:no\n"),
+            "super-partition-name": _vab_result("(bootloader) super-partition-name:super\n"),
+        }
+    )  # type: ignore[assignment]
+    stage_vab(run, runner=ToolRunner(), now=now)
+    stage_plan(run, runner=ToolRunner(), now=now)
+
+    assert run.pre_safety is not None
+    sr010 = run.pre_safety.rule("SR-010")
+    sr011 = run.pre_safety.rule("SR-011")
+    assert sr010 is not None
+    assert sr010.state is Tri.TRUE
+    assert sr011 is not None
+    assert sr011.state is Tri.TRUE
+
+
+def _recovery_device(tmp_path: Path, now: datetime, *, product: str = "pixel-test") -> DeviceRecord:
+    return DeviceRecord(
+        source="probed",
+        simulated=False,
+        nonce="a" * 32,
+        fingerprint_sha256=_hex(f"fp-{product}"),
+        serial_sha256=_hex(f"serial-{product}"),
+        probed_at=now,
+        max_age_s=600,
+        facts={"product": product},
+    )
+
+
+def _bound_vault(
+    tmp_path: Path,
+    product: str = "pixel-test",
+) -> Path:
+    from cairn.recovery.vault import VaultDevice, create_vault, save_vault
+
+    vault = create_vault(
+        device=VaultDevice(
+            product=product,
+            serial_sha256=_hex(f"serial-{product}"),
+            fingerprint_sha256=_hex(f"fp-{product}"),
+        ),
+        entries={"persist": b"persist-partition-content-0123456789"},
+        passphrase="recovery-passphrase-1234",
+    )
+    path = tmp_path / f"vault-{product}.json"
+    save_vault(path, vault, passphrase="recovery-passphrase-1234")
+    return path
+
+
+def test_wizard_recovery_stage_blocks_without_evidence(tmp_path) -> None:
+    from cairn.wizard.stages import WizardOptions, WizardRun, stage_recovery
+
+    options = WizardOptions(
+        package=tmp_path / "factory.zip",
+        index=tmp_path / "index.json",
+        state=tmp_path / "wizard.json",
+    )
+    run = WizardRun(options=options)
+    result = stage_recovery(run, now=datetime.now(UTC))
+
+    assert result.outcome is StageOutcome.BLOCKED
+    assert "SR-008" in result.detail
+    assert run.recovery_readiness is None
+    assert run.vault_backup is None
+
+
+def test_wizard_recovery_stage_passes_with_asset_and_bound_vault(tmp_path) -> None:
+    from cairn.wizard.stages import WizardOptions, WizardRun, stage_recovery
+
+    asset = tmp_path / "persist.img"
+    data = b"persist-partition-content-0123456789"
+    asset.write_bytes(data)
+    now = datetime.now(UTC)
+    options = WizardOptions(
+        package=tmp_path / "factory.zip",
+        index=tmp_path / "index.json",
+        state=tmp_path / "wizard.json",
+        recovery_asset=asset,
+        recovery_sha256=hashlib.sha256(data).hexdigest(),
+        last_resort="EDL 9008 entry via test point, service only",
+        vault=_bound_vault(tmp_path),
+        vault_passphrase_file=_passphrase_file(tmp_path),
+    )
+    run = WizardRun(options=options)
+    run.device = _recovery_device(tmp_path, now)
+    result = stage_recovery(run, now=now)
+
+    assert result.outcome is StageOutcome.PASS, result.detail
+    assert run.recovery_readiness is not None
+    assert run.recovery_readiness.state is Tri.TRUE
+    assert run.vault_backup is not None
+    assert run.vault_backup.state is Tri.TRUE
+
+
+def _passphrase_file(tmp_path: Path) -> Path:
+    path = tmp_path / "passphrase.txt"
+    path.write_text("recovery-passphrase-1234", encoding="utf-8")
+    return path
+
+
+def test_wizard_recovery_stage_fails_on_a_hash_mismatch(tmp_path) -> None:
+    from cairn.wizard.stages import WizardOptions, WizardRun, stage_recovery
+
+    asset = tmp_path / "persist.img"
+    asset.write_bytes(b"persist-partition-content-0123456789")
+    options = WizardOptions(
+        package=tmp_path / "factory.zip",
+        index=tmp_path / "index.json",
+        state=tmp_path / "wizard.json",
+        recovery_asset=asset,
+        recovery_sha256=hashlib.sha256(b"different").hexdigest(),
+        last_resort="EDL entry",
+    )
+    run = WizardRun(options=options)
+    result = stage_recovery(run, now=datetime.now(UTC))
+
+    assert result.outcome is StageOutcome.FAIL
+    assert run.recovery_readiness is not None
+    assert run.recovery_readiness.state is Tri.FALSE
+
+
+def test_wizard_recovery_stage_fails_on_a_foreign_vault(tmp_path) -> None:
+    from cairn.wizard.stages import WizardOptions, WizardRun, stage_recovery
+
+    now = datetime.now(UTC)
+    options = WizardOptions(
+        package=tmp_path / "factory.zip",
+        index=tmp_path / "index.json",
+        state=tmp_path / "wizard.json",
+        vault=_bound_vault(tmp_path, product="other-phone"),
+        vault_passphrase_file=_passphrase_file(tmp_path),
+    )
+    run = WizardRun(options=options)
+    run.device = _recovery_device(tmp_path, now)
+    result = stage_recovery(run, now=now)
+
+    assert result.outcome is StageOutcome.FAIL
+    assert run.vault_backup is not None
+    assert run.vault_backup.state is Tri.FALSE
+
+
+def test_wizard_recovery_stage_blocks_on_an_unreadable_vault(tmp_path) -> None:
+    from cairn.wizard.stages import WizardOptions, WizardRun, stage_recovery
+
+    now = datetime.now(UTC)
+    bad = tmp_path / "vault.json"
+    bad.write_text('{"schema_version": 999}', encoding="utf-8")
+    options = WizardOptions(
+        package=tmp_path / "factory.zip",
+        index=tmp_path / "index.json",
+        state=tmp_path / "wizard.json",
+        vault=bad,
+        vault_passphrase_file=_passphrase_file(tmp_path),
+    )
+    run = WizardRun(options=options)
+    run.device = _recovery_device(tmp_path, now)
+    result = stage_recovery(run, now=now)
+
+    assert result.outcome is StageOutcome.BLOCKED
+    assert run.vault_backup is not None
+    assert run.vault_backup.state is Tri.UNKNOWN
+
+
+def test_wizard_plan_stage_feeds_recovery_checks_to_sr008_and_sr009(tmp_path) -> None:
+    from cairn.tools.runner import ToolRunner
+    from cairn.wizard.stages import (
+        WizardOptions,
+        WizardRun,
+        stage_plan,
+        stage_recovery,
+        stage_vab,
+    )
+
+    package = _package(tmp_path / "factory.zip")
+    index_path = _index(tmp_path / "index.json", package)
+    manifest = load_package(package, hash_files=True, hash_archive=True)
+    provenance = verify_manifest(load_hash_index(index_path), manifest)
+    assert provenance.state is Tri.TRUE
+    asset = tmp_path / "persist.img"
+    data = b"persist-partition-content-0123456789"
+    asset.write_bytes(data)
+    now = datetime.now(UTC)
+    options = WizardOptions(
+        package=package,
+        index=index_path,
+        state=tmp_path / "wizard.json",
+        recovery_asset=asset,
+        recovery_sha256=hashlib.sha256(data).hexdigest(),
+        last_resort="EDL entry",
+        vault=_bound_vault(tmp_path),
+        vault_passphrase_file=_passphrase_file(tmp_path),
+    )
+    run = WizardRun(options=options)
+    run.manifest = manifest
+    run.provenance = provenance
+    run.device = _recovery_device(tmp_path, now)
+    run.prepared = _PreparedStub(
+        {
+            "snapshot-update-status": _vab_result("(bootloader) snapshot-update-status:none\n"),
+            "is-userspace": _vab_result("(bootloader) is-userspace:no\n"),
+            "dynamic-partition": _vab_result("(bootloader) dynamic-partition:no\n"),
+            "super-partition-name": _vab_result("(bootloader) super-partition-name:super\n"),
+        }
+    )  # type: ignore[assignment]
+    stage_vab(run, runner=ToolRunner(), now=now)
+    stage_recovery(run, now=now)
+    stage_plan(run, runner=ToolRunner(), now=now)
+
+    assert run.pre_safety is not None
+    sr008 = run.pre_safety.rule("SR-008")
+    sr009 = run.pre_safety.rule("SR-009")
+    assert sr008 is not None
+    assert sr008.state is Tri.TRUE
+    assert sr009 is not None
+    assert sr009.state is Tri.TRUE
 
 
 def test_wizard_rollback_stage_applies_catalog_bounds(tmp_path) -> None:

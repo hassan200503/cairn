@@ -190,6 +190,13 @@ def sha256_file(path: Path) -> str:
 
 def parse_tool_version(output: str) -> str | None:
     """Extract a version from ``fastboot --version`` style output."""
+    # adb's first line is the wire-protocol version ("Android Debug Bridge
+    # version 1.0.41", frozen for years); its platform-tools version is the
+    # line-start "Version 37.0.3-…" line, which must win or the minimum-version
+    # check would be FALSE forever (HF-0001).
+    platform_tools = re.compile(r"^Version\s+(\d+(?:\.\d+)+)", re.MULTILINE).search(output)
+    if platform_tools is not None:
+        return platform_tools.group(1)
     match = _VERSION_ARG_RE.search(output)
     if match is not None:
         return match.group(1)

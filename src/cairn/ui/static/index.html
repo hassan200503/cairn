@@ -77,7 +77,7 @@ footer{color:var(--muted);font-size:12px;text-align:center;padding:18px}
 <header>
   <h1><span class="mark">&#9650;</span> CAIRN <span class="muted" style="font-weight:400">workbench</span></h1>
   <span class="pill info" id="ver">v?</span>
-  <span class="banner">Writes are simulator-only (ADR-027) &#8226; loopback server</span>
+  <span class="banner">This dashboard executes simulator-only (ADR-027) &#8226; loopback server</span>
 </header>
 <nav id="tabs">
   <button data-t="overview" class="active">Overview</button>
@@ -99,8 +99,9 @@ footer{color:var(--muted);font-size:12px;text-align:center;padding:18px}
     <p>Green <span class="pill TRUE">TRUE</span> = proven by evidence.
        Red <span class="pill FALSE">FALSE</span> = an unsafe condition, never overridable.
        Amber <span class="pill UNKNOWN">UNKNOWN</span> = not known, and unknown blocks.
-       The preflight wizard runs the full pipeline read-only; the executor writes
-       only into the transcript simulator until the M6 external reviews pass.</p></div>
+       The preflight wizard runs the full pipeline read-only; this dashboard
+       executes only into the transcript simulator (ADR-027). The CLI's real
+       fastboot path is gated separately (ADR-032).</p></div>
 </section>
 
 <section id="doctor" class="hidden">
@@ -274,6 +275,7 @@ footer{color:var(--muted);font-size:12px;text-align:center;padding:18px}
 </main>
 <footer>Cairn — mark the path, verify the state. UNKNOWN blocks; FALSE is never overridable.</footer>
 <script>
+const CAIRN_TOKEN="__CAIRN_TOKEN__";
 const $=id=>document.getElementById(id);
 const activateTab=t=>{
   const b=document.querySelector(`nav button[data-t="${t}"]`);
@@ -291,8 +293,8 @@ document.querySelectorAll("nav button").forEach(b=>b.onclick=()=>{
 window.addEventListener("hashchange",()=>activateTab(location.hash.slice(1)));
 activateTab(location.hash.slice(1)||"overview");
 async function api(name,body){
-  const r=await fetch("/api/"+name,{method:"POST",headers:{"Content-Type":"application/json"},
-    body:JSON.stringify(body||{})});
+  const r=await fetch("/api/"+name,{method:"POST",headers:{"Content-Type":"application/json",
+    "X-Cairn-Token":CAIRN_TOKEN},body:JSON.stringify(body||{})});
   return await r.json();
 }
 const pill=s=>s?`<span class="pill ${s}">${s}</span>`:"";
@@ -443,7 +445,7 @@ async function runExecute(){
     journal:$("ex_journal").value||null,
     timeout_s:+$("ex_timeout").value||600});
   if(r.error)return showError("ex_out",r.error);
-  if(r.executed===false)return showError("chk_out","approval: "+JSON.stringify(r.approval));
+  if(r.executed===false)return showError("ex_out","approval: "+JSON.stringify(r.approval));
   const rows=(r.steps||r.writes||[]).map(s=>`<div class="step">
     <span class="name">${esc("#"+s.number+" "+s.action+(s.partition?" "+s.partition:""))}</span>
     ${pill(s.state==="done"?"TRUE":s.state==="aborted"?"FALSE":"UNKNOWN")}

@@ -33,6 +33,11 @@ Decisions are append-only. To change one, add a new ADR that supersedes it.
 | ADR-027 | The executor is simulator-gated and journal-first; real fastboot binaries are refused | Accepted | 2026-11-27 |
 | ADR-028 | The recovery vault is encrypted, device-bound, and restore-only-same-device | Accepted | 2026-11-27 |
 | ADR-029 | Vault format v2: PBKDF2-HMAC-SHA256 KDF stretch, 600,000 iterations, pinned by the format | Accepted | 2026-11-27 |
+| ADR-030 | Catalog signing is a detached HMAC-SHA256 over exact file bytes | Accepted | 2026-11-28 |
+| ADR-031 | The UI is a loopback dashboard over the audited core, with no safety logic of its own | Accepted | 2026-11-28 |
+| ADR-032 | The real fastboot transport exists behind the full gate stack, and a real run requires a TRUE verdict | Accepted | 2026-11-28 |
+| ADR-033 | Samsung devices flash through a pinned Heimdall process, with a Samsung-only rule subset | Accepted | 2026-11-30 |
+| ADR-034 | Samsung real flashes run partition-per-entry, and oversized partitions are completed off-device | Accepted | 2026-11-30 |
 
 ---
 
@@ -665,3 +670,98 @@ step and no external assets, so the dashboard is auditable the same way the
 source is. If the UI ever needs multi-user or remote access, that is a new
 decision with an authentication design — the loopback-only server must not be
 re-exposed by configuration.
+
+## ADR-032 - The real fastboot transport exists behind the full gate stack, and a real run requires a TRUE verdict
+
+**Context.** ADR-027 made the executor simulator-only: the only transport it
+defined refused any real fastboot binary, so no code path could write to
+hardware. That refusal had a cost: the entire safety stack (approval binding,
+tri-state rules, journal, hash re-verification, reconciliation) could never be
+exercised against a real device, and the wizard could prepare a plan but never
+carry it out. The repository owner has explicitly accepted the risk of a real
+write on a sacrificial device before the KU-032 external reviews sign off; the
+M6 gate remains the documented requirement for *supported* use, and this ADR
+must not be read as a claim that the reviews have happened.
+
+**Decision.** A `RealFastbootTransport` lands in
+`src/cairn/executor/real_transport.py`, the only module that wires a real
+fastboot binary to write verbs. It accepts only a resolved *real* prepared
+fastboot (a simulated one is refused; the simulator keeps its own transport),
+and builds per-step argv with the same executor helper the simulator transcripts
+were recorded against, so a real run's journal is replayable. `ExecutionRequest`
+gains an explicit `simulated` flag (default `True`). When it is `False` the
+executor additionally refuses to run unless the pre-approval safety verdict is
+TRUE — UNKNOWN evidence, which the simulator tolerates because its whole output
+is labelled SIMULATED, never authorizes a real write — and a real run aborts
+when pre-write reconciliation cannot read `snapshot-update-status` or
+`current-slot`. The CLI exposes this as `cairn execute --real`, which requires a
+READY or CLEARED wizard session that observed the real device (a SIMULATED
+session never authorizes a real write), a verified approval token, and prints
+REAL-labelled results with an honest V0 completion statement (fastboot exited
+OKAY; partition contents were not read back).
+
+**Consequences.** Every existing gate stays in the path: plan hash, structural
+executability, TRUE-or-refused safety verdict, approval token bound to the
+probed device, per-image hash re-verification at staging time, the write-ahead
+journal with resume/reconcile semantics, and SR-010 pre-write reconciliation.
+The wizard gained the missing evidence producers so a real session can actually
+reach TRUE: a `vab` stage (SR-010/SR-011 reads), a `recovery` stage (SR-008
+asset verification plus SR-009 device-bound vault check against the probed
+device), and an SR-013 lock/key check fed by the probe. The KU-032 external
+reviews remain open; a real run without them is an operator risk decision, not a
+supported configuration, and every result still says so.
+
+
+## ADR-033 - Samsung devices flash through a pinned Heimdall process, with a Samsung-only rule subset
+
+**Context.** Samsung devices expose no fastboot on the stock bootloader; the
+only servicing write path is the Odin protocol spoken by Loke in Download
+Mode. Samsung's own client (Odin) is proprietary Windows software, and the
+firmware packages (BL/AP/CP/CSC ``.tar.md5``) are only meaningful through that
+protocol. The MIT-licensed Heimdall client implements the Odin3 protocol, so
+using it as a separate, version-pinned process satisfies repo rule 6 the same
+way the GPL tools are used: as untrusted infrastructure, never linked code.
+
+**Decision.** ``cairn.samsung`` talks to Loke exclusively through a pinned
+Heimdall binary (``EXPECTED_VERSION`` in ``cairn/samsung/heimdall.py``; the
+binary's own ``version`` output must match or every command refuses). The
+package inspector parses the ``.tar.md5`` layout directly and verifies every
+member's appended MD5; the PIT parser consumes Heimdall's own ``print-pit``
+text as the oracle; the plan builder maps members to PIT partitions and
+refuses to guess. The Samsung executor evaluates a dedicated rule subset,
+``SAMSUNG_RULES`` (SR-001, SR-021, SR-022, SR-023), instead of the full
+fastboot rule set: the fastboot rules evaluate UNKNOWN on a Samsung context
+and would turn every Samsung run into an unactionable UNKNOWN wall, so the
+report states what was actually checked. The write is one Loke session; the
+executor re-verifies image hashes, compares the live PIT digest against the
+plan's, requires a TRUE verdict, records every step in the same hash-chained
+journal, and requires the typed wipe sentence for a wiping CSC plan. The
+approval-token binding (ADR-025) is not yet wired to the Samsung path; until
+it is, real Samsung writes additionally require the typed consent, and the
+gap is tracked as KU-036.
+
+**Consequences.** Samsung flashing works only where Heimdall works; the A06
+(HF-0002) proved the protocol path end to end at the PIT level, but per-model
+support stays ``detect/validate/dry-run until proven`` per the M9 gate. The
+Windows path needs the Zadig WinUSB driver swap (HF-0002); Odin will not see
+the device until the Samsung driver is reinstalled. The ``.tar.md5`` layout
+and the binary-version letter mapping are KU-035 until differential-tested
+against a real package.
+
+## ADR-034 - Samsung real flashes run partition-per-entry, and oversized partitions are completed off-device
+
+Date: 2026-11-30 (HF-0003)
+
+The Galaxy A06's Loke accepts at most one cleanly confirmed file transfer per
+Download-Mode entry and ~3 transfer sequences (~90 MiB) per flash session; a
+fourth sequence is USB-NAKed after its begin is confirmed (HF-0003). Heimdall
+cannot move an image that needs more sequences, so `cairn samsung execute`
+keeps `--stop-after` as a first-class operator control and the Samsung runbook
+prescribes one partition per power-cycle. Partitions whose images exceed the
+sequence budget (super, userdata on this device) are never retried through the
+transport: userdata is completed by the standard recovery factory reset (a
+reformat with no host write, which also resolves a forgotten screen lock) and
+any boot-blocking mismatch of super is completed with Samsung Smart Switch
+emergency recovery — the vendor's own tool — rather than improvised protocol
+work. The flash invocation is now tee'd to `<journal>_flash_live.log`
+(ToolRunner `tee_path`) so long transfers are observable while they run.

@@ -203,8 +203,12 @@ Per-location rollback handling and an offline lock-state-contextual expected-key
 check (`cairn avb key-check`) are implemented. The key check handles invalid
 signatures, locked mismatches, unlocked mismatches, and unknown inputs fail-closed,
 but its lock state and key are caller-supplied and cannot satisfy SR-013 by itself.
-The Pixel verifier oracle, device lock/key binding, and real vendor hashes are
-pending.
+The wizard's `avb` stage now builds an SR-013 lock/key check from the probe
+stage's lock-state evidence and a caller or catalog-anchored key (KU-029 code
+half); an invalid signature with a matching key is FALSE; a locked mismatch is
+FALSE; a locked match is TRUE; an unlocked mismatch and absent, stale, inferred,
+or unknown lock evidence are UNKNOWN. The Pixel verifier oracle, a
+hardware-bound lock/key anchor, and real vendor hashes are pending.
 
 ### T10 - Planner v0 and dry run
 
@@ -330,8 +334,8 @@ transcript simulator only (`tests/test_recovery.py`,
 `tests/test_cli_recovery.py`); real fastboot is refused per ADR-027. Pending:
 the external crypto review of the vault and external safety review of the
 drill (KU-032) — the drill passing is necessary, not sufficient, for the M6
-gate — plus real scrubbed transcripts, hardware findings, and the Virtual A/B
-/ dynamic partition state machines.
+gate — plus real scrubbed transcripts and hardware findings. The VAB and
+dynamic-partition gates and the modeled cancel/merge flows landed in T16-T18.
 
 ### T16 - Virtual A/B merge-state gate
 
@@ -348,9 +352,10 @@ one read-only `getvar` and classifies it: `none` is TRUE;
 during an unfinished merge can leave the device unbootable); an unrecognized
 vendor value or a failed read is UNKNOWN and blocks (KU-004 stays open for
 vendor-specific states). The gate is safety-engine rule SR-010 (blocking, not
-overridable) and the CLI command `cairn vab status`. Remaining work: the
-super/dynamic-partition metadata state machine (SR-011) and explicit
-operator-approved merge/cancel flows modeled as plans; cairn never auto-cancels.
+overridable) and the CLI command `cairn vab status`. The SR-011 mode gate and
+the operator-approved merge/cancel flows landed in T17/T18; cairn never
+auto-cancels. Remaining work is real-device VAB behavior and scrubbed
+transcripts (KU-004).
 
 ### T17 - Dynamic-partition mode gate
 
@@ -366,8 +371,9 @@ not a silent pass; the read is read-only and transcript-replayable.
 evaluates the job's required mode. The gate is safety-engine rule SR-011
 (blocking; UNKNOWN is typed-overridable per SAFETY_RULES, FALSE is never
 overridable) and the CLI command `cairn vab dynpart --mode fastbootd|bootloader`.
-Remaining work: real super metadata parsing behind lpunpack/lpmake oracles and
-modeled operator-approved merge/cancel flows.
+Remaining work: real-device dynamic-partition behavior and real super metadata
+fixtures (KU-016); the modeled cancel/merge flows landed in T18 and the super
+metadata parser with its lpmake oracle landed in T21/T24.
 
 ### T18 - Modeled snapshot cancel and merge flows
 
@@ -383,8 +389,8 @@ behind the merge-state precondition, an exact typed acknowledgment sentence,
 `verify_assets` recovery readiness plus a stated last-resort path (SR-008), and a
 `SimulatedFastbootTransport` (ADR-027). The executor gained the
 `snapshot-update` PlanAction with a `cancel`/`merge` target check. Cairn never
-auto-cancels. Remaining work: super metadata parsing oracles and the external
-reviews (KU-032).
+auto-cancels. Remaining work: the external reviews (KU-032); the super metadata
+parser and its lpmake oracle landed in T21/T24.
 
 ### T19 - Safety-rule mutation harness
 
@@ -401,7 +407,7 @@ Recorded run: **33/33 mutants killed** across SR-001, 002, 003, 004, 008, 009,
 010, 011, 012, 013, and 018. The harness fails loudly if a refactor changes a
 registration site, and restores the engine byte-exactly in all paths. Run it
 after any change to rule logic; it is not in the default CI loop (roughly three
-minutes). Approval-binding mutation tests remain separate future work.
+minutes). Approval-binding mutation tests landed in T20.
 
 ### T20 - Approval-binding mutation tests
 
@@ -495,9 +501,69 @@ key-check --catalog …` with `--device-fingerprint`/`--product` selection.
 `cairn wizard --catalog` anchors the AVB stage the same way: the entry is
 selected by the caller fingerprint or the probed device record, and the
 catalog sha256 and the entry's citation are bound into the stage payload that
-the approval bundle covers. Remaining work: real catalog data (packages +
-scrubbed probes), catalog file signing, and binding SR-001/003/004/012 to
-catalog evidence.
+the approval bundle covers. The wizard also feeds the anchored key and the
+probed lock state into SR-013; an invalid signature with a matching key is
+FALSE; a locked mismatch is FALSE; a locked match is TRUE; an unlocked mismatch
+and absent, stale, inferred, or unknown lock evidence are UNKNOWN. Remaining
+work: real catalog data (packages + scrubbed probes), catalog file signing, and
+binding SR-001/003/004/012 to catalog evidence.
+
+### T31 - Wizard VAB stage (SR-010/SR-011 in preflight)
+
+**Deliverable:** a wizard stage that reads the merge state and the
+dynamic-partition mode through the transport's read-only seam and feeds both
+checks to the pre-approval safety evaluation.
+**Accept:** a mid-merge device FAILs the stage; a fastbootd job from the
+bootloader FAILs (SR-011); unreadable facts BLOCK; without fastboot the stage
+BLOCKS; the plan stage passes both checks so SR-010/SR-011 can be TRUE from
+fresh device reads.
+**Depends on:** T16, T17, T18, T14.
+**Status:** landed (2026-11-28). `stage_vab` in `cairn.wizard.stages` runs
+`read_merge_state` and `read_dynpart` (single read-only getvars), stores
+`WizardRun.merge_state`/`dynpart_mode`, and `stage_plan` passes them into
+`SafetyContext`. The required mode is derived from the package (`update-super`
+in fastboot-info means fastbootd) or stated with `--mode`; the stage sits
+between rollback and plan in `STAGE_ORDER` and stops the run on FAIL.
+
+### T32 - Wizard recovery stage (SR-008/SR-009 evidence)
+
+**Deliverable:** a wizard stage that verifies caller-supplied recovery assets
+and a device-bound vault backup, feeding SR-008/SR-009 instead of leaving them
+permanently UNKNOWN.
+**Accept:** a hash mismatch is FALSE (FAIL); a vault bound to another device is
+FALSE (FAIL); an unreadable vault or a missing sha256 is UNKNOWN (BLOCK); no
+evidence at all BLOCKS with an explicit SR-008/SR-009 explanation; a verified
+asset plus a device-bound vault makes both rules TRUE in pre-approval safety.
+**Depends on:** T15, T11.
+**Status:** landed (2026-11-28). `stage_recovery` verifies the asset with
+`cairn.recovery.assets` (`--recovery-asset`, `--recovery-sha256`,
+`--last-resort`) and opens the vault with `cairn.recovery.vault`
+(`--vault`, `--vault-passphrase-file` or `CAIRN_VAULT_PASSPHRASE`), binding it
+against the probe stage's device record (product, serial hash, fingerprint);
+`restore_check`'s never-overridable cross-device refusal maps to FALSE. The
+vault's coverage against the plan's erase targets is recorded as a warning, not
+checked; that is remaining work.
+
+### T33 - Real fastboot transport and `cairn execute --real` (ADR-032)
+
+**Deliverable:** a real write transport wired through every existing executor
+gate, and a CLI flag that runs an approved plan against the real device.
+**Accept:** the real transport refuses a simulated prepared fastboot and vice
+versa; a real run refuses a non-TRUE safety verdict at the executor gate *and*
+the CLI layer; a real run aborts before the first write when the pre-write
+merge-state read is UNKNOWN; a real run journals `simulated: false` and prints
+REAL-labelled, V0-honest results; a SIMULATED wizard session never authorizes a
+real run.
+**Depends on:** T14, T26, T31, T32.
+**Status:** landed (2026-11-28), see ADR-032. `cairn.executor.real_transport.
+RealFastbootTransport` is the only real-fastboot-to-write-verb path;
+`ExecutionRequest.simulated` (default `True`) keeps the simulator default and a
+real run adds the TRUE-verdict requirement and an abort on unreadable
+pre-write state. The CLI `cairn execute` gained `--real` (mutually exclusive
+with `--simulate`, optional `--fastboot`), refuses SIMULATED wizard sessions for
+real runs, and prints `result: COMPLETE (V0: ...)` honestly for real runs. The
+repository owner explicitly authorized real-device use on a sacrificial device
+before KU-032; the M6 gate remains the requirement for supported use.
 
 ---
 
@@ -513,6 +579,29 @@ catalog evidence.
 | G5 | M10 | Samsung/EDL/MediaTek Assisted gates pass; no auth bypass; programmer/DA mismatch always vetoed |
 
 A gate is a stop, not a suggestion. If G3 fails, no real-device writes.
+
+### M6 (G3) completion checklist
+
+Status is re-checked by `uv run pytest -q`, `cairn recovery drill`, and
+`python tools/mutation_check.py`; the evidence column names the artifact.
+
+| # | Requirement | Status | Evidence / remaining work |
+| --- | --- | --- | --- |
+| 1 | Crash harness 100% | **met** | `tests/test_executor.py` kills execution after every journal record; the suite is green |
+| 2 | Virtual A/B state machine simulated | **met** | SR-010 `cairn vab status`, SR-011 `cairn vab dynpart`, modeled `cairn vab cancel\|merge`; simulator only |
+| 3 | Vault and recovery drill pass | **met in simulator** | `cairn recovery drill` returns `verdict TRUE` (same-device restore, cross-device refusal); `--simulate` required |
+| 4 | External crypto review of the vault (KU-032) | **open** | A reviewer sign-off over `src/cairn/recovery/vault.py` at a stated commit; contents required by `docs/REVIEW_BUNDLE.md` §2 |
+| 5 | External safety review of SR-008/SR-009 and the drill (KU-032) | **open** | A reviewer sign-off over `docs/RECOVERY_THREAT_MODEL.md` and `src/cairn/recovery/drill.py`; same §2 contents |
+| 6 | Real scrubbed device transcripts and hardware findings (G0) | **open** | Connect a sacrificial device, install platform-tools, run `cairn probe --capture DIR`, promote the draft into `docs/HARDWARE_FINDINGS.md` after reproduction |
+| 7 | Device-bound lock/key anchor (KU-029) | **open** (code half wired) | The wizard now feeds a probed lock state and a caller/catalog-anchored key into SR-013; a hardware finding or catalog source that makes the key device-bound is still required for rung 6 |
+| 8 | Catalog-bound safety preflight (KU-031) | **open** | Real packages plus a cited catalog entry binding identity, AVB, rollback, tool, and lock/key evidence to SR-001/002/003/004/012/013 |
+| 9 | Real super metadata fixtures (KU-016) | **open** for dynamic-partition devices | Real factory `super.img`/`super_empty.img`; the parser and `lpmake` oracle are done |
+| 10 | Real-device transport and wizard write stage | **landed (2026-11-28, ADR-032); supported use still gated by 4/5** | `cairn execute --real` runs an approved plan on the real device behind the full gate stack (TRUE verdict, approval token, journal, hash re-verification); the repository owner accepted the risk on a sacrificial device before the KU-032 reviews |
+
+The shortest legitimate path is 6 → 4/5 → 7/8 → 9 → 10. The reviews are human
+sign-offs and the hardware facts require a connected device; the repository
+cannot manufacture either. Removing the simulator gate before then would write
+on `UNKNOWN` evidence, which the product promise forbids.
 
 ---
 

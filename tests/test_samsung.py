@@ -1,0 +1,654 @@
+"""Samsung slice: PIT parsing, tar.md5 inspection, planning, and the gated
+execute path.
+
+The PIT fixture is real `heimdall print-pit` output from a Galaxy A06
+(HF-0002), so the parser is differential-tested against Heimdall's own
+printout (repo rule 9). The tar.md5 fixtures are synthetic Odin-style archives
+built by the helpers below; their layout was validated against Samsung's
+format by MD5 verification, and the A06 firmware package is the pending
+real-package differential test (KU-035).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+
+from cairn.core.errors import ProtocolError, VerificationError
+from cairn.safety.engine import SAMSUNG_RULES
+from cairn.samsung.execute import (
+    SamsungRefused,
+    execute_samsung,
+    wipe_consent_sentence,
+)
+from cairn.samsung.heimdall import HeimdallTool, SimulatedHeimdall
+from cairn.samsung.package import (
+    PROTECTED_PARTITIONS,
+    inspect_package,
+    inspect_tar_md5,
+    parse_version,
+)
+from cairn.samsung.pit import Pit, parse_pit_text
+from cairn.samsung.plan import (
+    SamsungFlashPlan,
+    build_flash_entries,
+    load_plan,
+    write_plan,
+)
+
+FIXTURES = Path(__file__).parent / "fixtures" / "samsung"
+NOW = datetime(2026, 11, 28, tzinfo=UTC)
+
+
+# --- helpers ---------------------------------------------------------------
+
+
+def _octal(value: int) -> bytes:
+    return f"{value:011o}\x00".encode("ascii")
+
+
+def _tar_header(name: str, size: int) -> bytes:
+    header = bytearray(b"\x00" * 512)
+    header[0 : len(name)] = name.encode("ascii")
+    header[100:108] = b"0000644\x00"
+    header[108:116] = b"0000000\x00"
+    header[116:124] = b"0000000\x00"
+    header[124:136] = _octal(size)
+    header[136:148] = _octal(0)
+    header[148:156] = b"        "  # checksum placeholder
+    header[156:157] = b"0"
+    header[257:263] = b"ustar\x00"
+    header[263:265] = b"00"
+    checksum = sum(header)
+    header[148:156] = f"{checksum:06o}\x00 ".encode("ascii")
+    return bytes(header)
+
+
+def _member_tar_md5(name: str, data: bytes) -> bytes:
+    """One tar member: header, data, 512-byte padding."""
+    import io
+
+    stream = io.BytesIO()
+    stream.write(_tar_header(name, len(data)))
+    stream.write(data)
+    padded = (len(data) + 511) // 512 * 512
+    stream.write(b"\x00" * (padded - len(data)))
+    return stream.getvalue()
+
+
+def _make_tar_md5(path: Path, members: dict[str, bytes]) -> None:
+    """Real Samsung layout (HF-0002): plain tar, end-of-archive blocks, then a
+    md5sum-format line covering the whole archive."""
+    import io
+
+    stream = io.BytesIO()
+    for name, data in members.items():
+        stream.write(_member_tar_md5(name, data))
+    stream.write(b"\x00" * 1024)  # end-of-archive blocks
+    digest = hashlib.md5(stream.getvalue())  # noqa: S324 - Samsung format
+    archive_name = path.name.removesuffix(".md5")
+    stream.write(f"{digest.hexdigest()}  {archive_name}\n".encode("ascii"))
+    path.write_bytes(stream.getvalue())
+
+
+BOOT_BYTES = b"\x01" * 700
+VBMETA_BYTES = b"\x02" * 300
+
+
+def _a06_pit() -> Pit:
+    return parse_pit_text(FIXTURES.joinpath("a06_pit.txt").read_text(encoding="utf-8"))
+
+
+def _write_package(tmp_path: Path, *, with_csc: bool = True) -> dict[str, Path]:
+    files: dict[str, Path] = {}
+    bl = tmp_path / "BL_A065FXXSGCZK3.tar.md5"
+    _make_tar_md5(bl, {"preloader.img": b"\x03" * 200})
+    files["bl"] = bl
+    ap = tmp_path / "AP_A065FXXSGCZK3_CL1234.tar.md5"
+    _make_tar_md5(
+        ap,
+        {
+            "boot.img": BOOT_BYTES,
+            "vendor_boot.img": b"\x05" * 200,
+            "vbmeta.img": VBMETA_BYTES,
+            "super.img": b"\x06" * 900,
+        },
+    )
+    files["ap"] = ap
+    cp = tmp_path / "CP_A065FXXSGCZK3.tar.md5"
+    _make_tar_md5(cp, {"md1img.img": b"\x07" * 150})
+    files["cp"] = cp
+    csc_name = "CSC_" if with_csc else "HOME_CSC_"
+    csc = tmp_path / f"{csc_name}A065FOJMGCZK3.tar.md5"
+    _make_tar_md5(csc, {"omr.img": b"\x08" * 100, "cache.img": b"\x09" * 64})
+    files["home_csc" if not with_csc else "csc"] = csc
+    return files
+
+
+_MINIMAL_ENTRY = (
+    "Binary Type: 0 (AP)\n"
+    "Device Type: 2 (MMC)\n"
+    "Identifier: 80\n"
+    "Attributes: 5 (Read/Write)\n"
+    "Update Attributes: 1 (FOTA)\n"
+    "Partition Block Size/Offset: 0\n"
+    "Partition Block Count: 8\n"
+    "Flash Filename: boot.img\n"
+)
+
+
+# --- PIT -------------------------------------------------------------------
+
+
+def test_pit_parses_the_real_a06_dump() -> None:
+    pit = _a06_pit()
+    assert pit.entry_count == 57
+    by_partition = pit.by_partition()
+    assert by_partition["boot"].flash_filename == "boot.img"
+    assert by_partition["bootloader"].flash_filename == "preloader.img"
+    assert by_partition["super"].block_count > 0
+    assert pit.digest() == pit.digest()
+
+
+def test_pit_refuses_duplicate_names() -> None:
+    text = (
+        "Entry Count: 2\n"
+        "--- Entry #0 ---\n" + _MINIMAL_ENTRY + "Partition Name: boot\n"
+        "--- Entry #1 ---\n" + _MINIMAL_ENTRY + "Partition Name: boot\n"
+    )
+    with pytest.raises(ProtocolError, match="duplicate partition name"):
+        parse_pit_text(text)
+
+
+def test_pit_refuses_count_mismatch() -> None:
+    text = "Entry Count: 3\n--- Entry #0 ---\n" + _MINIMAL_ENTRY + "Partition Name: boot\n"
+    with pytest.raises(ProtocolError, match="count mismatch"):
+        parse_pit_text(text)
+
+
+def test_pit_refuses_missing_name() -> None:
+    text = "--- Entry #0 ---\nBinary Type: 0 (AP)\n"
+    with pytest.raises(ProtocolError, match="invalid partition name"):
+        parse_pit_text(text)
+
+
+# --- version grammar --------------------------------------------------------
+
+
+def test_version_grammar_letters_continue_digits() -> None:
+    assert parse_version("A065FXXSGCZK3") == ("A065F", 16)
+    assert parse_version("A065FXXU5BYG6") == ("A065F", 5)
+    assert parse_version("A065FOJMGCZK3") == ("A065F", 16)
+    assert parse_version("not-a-version") is None
+    assert parse_version("A065FXXS") is None
+
+
+# --- tar.md5 ---------------------------------------------------------------
+
+
+def test_inspect_tar_md5_verifies_members(tmp_path: Path) -> None:
+    files = _write_package(tmp_path)
+    inspected = inspect_tar_md5(files["ap"])
+    assert inspected.role == "AP"
+    assert inspected.version == "A065FXXSGCZK3"
+    names = [m.name for m in inspected.members]
+    assert names == ["boot.img", "vendor_boot.img", "vbmeta.img", "super.img"]
+    boot = inspected.members[0]
+    assert boot.size == len(BOOT_BYTES)
+    assert boot.md5 == hashlib.md5(BOOT_BYTES).hexdigest()  # noqa: S324 - format fixture
+    assert boot.sha256 == hashlib.sha256(BOOT_BYTES).hexdigest()
+
+
+def test_inspect_tar_md5_refuses_corrupt_member(tmp_path: Path) -> None:
+    bad = tmp_path / "AP_A065FXXSGCZK3.tar.md5"
+    _make_tar_md5(bad, {"boot.img": BOOT_BYTES})
+    blob = bytearray(bad.read_bytes())
+    blob[600] ^= 0xFF  # flip one data byte under the appended whole-archive MD5
+    bad.write_bytes(bytes(blob))
+    with pytest.raises(VerificationError, match="appended MD5 does not match"):
+        inspect_tar_md5(bad)
+
+
+def test_inspect_plain_tar_requires_publisher_md5(tmp_path: Path) -> None:
+    """HF-0002: some distributors ship plain tars; flashable only with the
+    publisher's whole-file MD5, and the plan builder refuses unverified files."""
+    plain = tmp_path / "AP_A065FXXSGCZK3.tar.md5"
+    _make_tar_md5(plain, {"boot.img": BOOT_BYTES})
+    blob = plain.read_bytes()
+    end = blob.rfind(b"\n")
+    # the md5sum line is preceded only by zero padding; walk back over it
+    start = end
+    while start > 0 and 0x20 <= blob[start - 1] <= 0x7E:
+        start -= 1
+    plain.write_bytes(blob[:start])
+    unverified = inspect_tar_md5(plain)
+    assert unverified.integrity == "unverified"
+    import hashlib as _h
+
+    whole = _h.md5(plain.read_bytes()).hexdigest()  # noqa: S324 - publisher md5
+    ok = inspect_tar_md5(plain, expected_md5=whole)
+    assert ok.integrity == "external-md5"
+    with pytest.raises(VerificationError, match="MD5 mismatch"):
+        inspect_tar_md5(plain, expected_md5="0" * 32)
+
+
+def test_inspect_tar_md5_refuses_wrong_prefix(tmp_path: Path) -> None:
+    path = tmp_path / "XX_A065FXXSGCZK3.tar.md5"
+    _make_tar_md5(path, {"boot.img": BOOT_BYTES})
+    with pytest.raises(VerificationError, match="Odin slot"):
+        inspect_tar_md5(path)
+
+
+def test_inspect_package_rejects_mixed_models(tmp_path: Path) -> None:
+    files = _write_package(tmp_path)
+    foreign = tmp_path / "AP_A066BXXSGCZK3.tar.md5"
+    _make_tar_md5(foreign, {"boot.img": BOOT_BYTES})
+    with pytest.raises(VerificationError, match="mixes models"):
+        inspect_package(bl=files["bl"], ap=foreign, cp=files["cp"], csc=files["csc"])
+
+
+def test_inspect_package_rejects_both_csc(tmp_path: Path) -> None:
+    files = _write_package(tmp_path)
+    home = tmp_path / "HOME_CSC_A065FOJMGCZK3.tar.md5"
+    _make_tar_md5(home, {"omr.img": b"" * 100})
+    with pytest.raises(VerificationError, match="either CSC or HOME_CSC"):
+        inspect_package(bl=files["bl"], csc=files["csc"], home_csc=home)
+
+
+# --- planning ---------------------------------------------------------------
+
+
+def test_plan_maps_members_to_pit_partitions(tmp_path: Path) -> None:
+    files = _write_package(tmp_path)
+    package = inspect_package(**files)
+    pit = _a06_pit()
+    entries = build_flash_entries(package, pit, images_dir=tmp_path / "images").entries
+    partitions = {e.partition for e in entries}
+    assert {"boot", "vendor_boot", "vbmeta", "super", "omr", "cache"} <= partitions
+    boot = next(e for e in entries if e.partition == "boot")
+    assert boot.sha256 == hashlib.sha256(BOOT_BYTES).hexdigest()
+    assert boot.size == len(BOOT_BYTES)
+
+
+def test_plan_refuses_unmapped_member(tmp_path: Path) -> None:
+    files = _write_package(tmp_path)
+    package = inspect_package(**files)
+    pit_text = (
+        FIXTURES.joinpath("a06_pit.txt")
+        .read_text(encoding="utf-8")
+        .replace("Partition Name: super", "Partition Name: super_renamed")
+        .replace("Flash Filename: super.img", "Flash Filename: super_renamed.img")
+    )
+    renamed = parse_pit_text(pit_text)
+    with pytest.raises(VerificationError, match="refusing to guess"):
+        build_flash_entries(package, renamed, images_dir=tmp_path / "images")
+
+
+def test_plan_skips_protected_partition_with_record(tmp_path: Path) -> None:
+    """SR-023: a member mapping to a protected partition is recorded as a
+    deliberate skip, never written (real BL tars carry efuse.img, HF-0002)."""
+    files = _write_package(tmp_path)
+    ap = tmp_path / "AP_A065FXXSGCZK3.tar.md5"
+    _make_tar_md5(ap, {"efs.img": b"\x0a" * 100, "boot.img": BOOT_BYTES})
+    package = inspect_package(bl=files["bl"], ap=ap, cp=files["cp"], csc=files["csc"])
+    built = build_flash_entries(package, _a06_pit(), images_dir=tmp_path / "images")
+    partitions = {e.partition for e in built.entries}
+    assert "efs" not in partitions
+    assert "boot" in partitions
+    assert any(s.member_name == "efs.img" and "SR-023" in s.reason for s in built.skipped)
+
+
+def test_plan_round_trip_and_hash_reverification(tmp_path: Path) -> None:
+    files = _write_package(tmp_path)
+    package = inspect_package(**files)
+    plan = SamsungFlashPlan(
+        model=package.model,
+        pda_version=package.pda_version,
+        csc_version=package.csc_version,
+        binary_version=package.binary_version,
+        wipe=package.wipe,
+        entries=build_flash_entries(package, _a06_pit(), images_dir=tmp_path / "images").entries,
+        skipped=build_flash_entries(package, _a06_pit(), images_dir=tmp_path / "images").skipped,
+        images_dir=tmp_path / "images",
+        heimdall_version="v2.1.0",
+        pit_sha256=_a06_pit().digest(),
+    )
+    out = tmp_path / "plan.json"
+    write_plan(plan, out)
+    loaded = load_plan(out)
+    assert loaded.plan_sha256 == plan.plan_sha256
+    assert loaded.wipe is True
+    assert loaded.binary_version == 16
+
+    # Tampering with an image breaks re-verification at load time.
+    target = next(e for e in loaded.entries if e.partition == "boot")
+    target.image_path.write_bytes(b"tampered")
+    with pytest.raises(VerificationError, match="re-verification"):
+        load_plan(out)
+
+    # Tampering with the plan hash breaks the plan hash check.
+    raw = json.loads(out.read_text(encoding="utf-8"))
+    raw["model"] = "SM-A066B"
+    out.write_text(json.dumps(raw), encoding="utf-8")
+    with pytest.raises(VerificationError, match="plan hash mismatch"):
+        load_plan(out)
+
+
+# --- safety engine ----------------------------------------------------------
+
+
+def test_samsung_rule_engine_covers_the_samsung_subset() -> None:
+    rule_ids = {spec.rule_id for spec, _ in SAMSUNG_RULES}
+    assert rule_ids == {"SR-001", "SR-021", "SR-022", "SR-023"}
+
+
+def _plan_for(tmp_path: Path, *, wipe: bool = True) -> SamsungFlashPlan:
+    files = _write_package(tmp_path, with_csc=wipe)
+    package = inspect_package(**files)
+    pit = _a06_pit()
+    return SamsungFlashPlan(
+        model=package.model,
+        pda_version=package.pda_version,
+        csc_version=package.csc_version,
+        binary_version=package.binary_version,
+        wipe=package.wipe,
+        entries=build_flash_entries(package, pit, images_dir=tmp_path / "images").entries,
+        skipped=build_flash_entries(package, pit, images_dir=tmp_path / "images").skipped,
+        images_dir=tmp_path / "images",
+        heimdall_version="v2.1.0",
+        pit_sha256=pit.digest(),
+    )
+
+
+def _execute(
+    plan: SamsungFlashPlan,
+    tmp_path: Path,
+    *,
+    real: bool = False,
+    consent: str | None = None,
+    device_model: str | None = "SM-A065F",
+    device_binary_floor: int | None = 5,
+    live_pit: Pit | None = None,
+    transport: HeimdallTool | SimulatedHeimdall | None = None,
+    already_flashed: frozenset[str] = frozenset(),
+    resumed_from: str | None = None,
+    pinned_pit: Pit | None = None,
+    stop_after: int | None = None,
+) -> object:
+    return execute_samsung(
+        plan,
+        transport=transport if transport is not None else SimulatedHeimdall(),
+        real=False,
+        journal_path=tmp_path / "journal.jsonl",
+        consent=consent,
+        device_model=device_model,
+        device_binary_floor=device_binary_floor,
+        live_pit=live_pit,
+        already_flashed=already_flashed,
+        pit_digest_check=live_pit is not None,
+        resumed_from=resumed_from,
+        pinned_pit=pinned_pit,
+        stop_after=stop_after,
+    )
+
+
+def test_execute_simulated_flows_when_every_gate_passes(tmp_path: Path) -> None:
+    plan = _plan_for(tmp_path)
+    live = _a06_pit()
+    result = _execute(
+        plan,
+        tmp_path,
+        consent=wipe_consent_sentence(plan.model, plan.csc_version),
+        live_pit=live,
+    )
+    assert result.ok is True  # type: ignore[attr-defined]
+    assert result.simulated is True  # type: ignore[attr-defined]
+    assert "boot" in result.flashed  # type: ignore[attr-defined]
+
+
+def test_execute_flashes_whole_write_set_in_one_session(tmp_path: Path) -> None:
+    """HF-0002: this Loke accepts only one protocol initialisation per
+    Download-Mode entry, so the executor issues a single --resume invocation
+    covering the whole write set."""
+    sim = SimulatedHeimdall()
+    plan = _plan_for(tmp_path)
+    result = _execute(
+        plan,
+        tmp_path,
+        consent=wipe_consent_sentence(plan.model, plan.csc_version),
+        live_pit=_a06_pit(),
+        transport=sim,
+    )
+    assert result.ok is True  # type: ignore[attr-defined]
+    assert len(sim.issued) == 1
+    argv = sim.issued[0]
+    assert argv[0:2] == ("heimdall", "flash")
+    assert "--resume" in argv
+    assert all(f"--{e.partition.lower()}" in argv for e in plan.entries)
+
+
+def test_execute_resumed_run_flashes_without_resume_flag(tmp_path: Path) -> None:
+    """HF-0002: a resumed run skips the live-PIT read, so its flash is the
+    Download-Mode entry's FIRST action — and this Loke fails a first action
+    sent with --resume (observed on-device)."""
+    sim = SimulatedHeimdall()
+    plan = _plan_for(tmp_path)
+    result = _execute(
+        plan,
+        tmp_path,
+        consent=wipe_consent_sentence(plan.model, plan.csc_version),
+        transport=sim,
+        resumed_from="prior.jsonl",
+        pinned_pit=_a06_pit(),
+    )
+    assert result.ok is True  # type: ignore[attr-defined]
+    assert len(sim.issued) == 1
+    assert "--resume" not in sim.issued[0]
+
+
+def test_execute_rejects_already_flashed_outside_plan(tmp_path: Path) -> None:
+    plan = _plan_for(tmp_path)
+    with pytest.raises(SamsungRefused, match="not in this plan"):
+        _execute(
+            plan,
+            tmp_path,
+            consent=wipe_consent_sentence(plan.model, plan.csc_version),
+            live_pit=_a06_pit(),
+            already_flashed=frozenset({"not_a_partition"}),
+        )
+
+
+def test_execute_skips_already_flashed_partitions(tmp_path: Path) -> None:
+    sim = SimulatedHeimdall()
+    plan = _plan_for(tmp_path)
+    boot_partition = plan.entries[0].partition
+    result = _execute(
+        plan,
+        tmp_path,
+        consent=wipe_consent_sentence(plan.model, plan.csc_version),
+        live_pit=_a06_pit(),
+        transport=sim,
+        already_flashed=frozenset({boot_partition}),
+    )
+    assert result.ok is True  # type: ignore[attr-defined]
+    assert boot_partition in result.flashed  # type: ignore[attr-defined]
+    assert len(sim.issued) == 1
+    assert f"--{boot_partition.lower()}" not in sim.issued[0]
+    # heimdall flash --resume --skip-size-check --pit <bin> + one flag per
+    # remaining partition
+    assert len(sim.issued[0]) == len(plan.entries) - 1 + 6
+
+
+def test_execute_refuses_without_the_wipe_consent(tmp_path: Path) -> None:
+    plan = _plan_for(tmp_path)
+    with pytest.raises(SamsungRefused, match="I ACCEPT THE FULL WIPE"):
+        _execute(plan, tmp_path)
+
+
+def test_execute_refuses_paraphrased_consent(tmp_path: Path) -> None:
+    plan = _plan_for(tmp_path)
+    with pytest.raises(SamsungRefused, match="I ACCEPT THE FULL WIPE"):
+        _execute(plan, tmp_path, consent="I accept the full wipe of device A065F")
+
+
+def test_execute_refuses_downgrade_below_floor(tmp_path: Path) -> None:
+    plan = _plan_for(tmp_path)
+    with pytest.raises(SamsungRefused, match="SR-022"):
+        _execute(
+            plan,
+            tmp_path,
+            device_binary_floor=20,
+            consent=wipe_consent_sentence(plan.model, plan.csc_version),
+        )
+
+
+def test_execute_refuses_unknown_floor_without_consent_of_risk(tmp_path: Path) -> None:
+    plan = _plan_for(tmp_path)
+    # UNKNOWN SR-022 blocks unless overridden; the Samsung path does not wire
+    # overrides, so an unstated floor always blocks.
+    with pytest.raises(SamsungRefused, match="SR-022"):
+        _execute(
+            plan,
+            tmp_path,
+            device_binary_floor=None,
+            consent=wipe_consent_sentence(plan.model, plan.csc_version),
+        )
+
+
+def test_execute_refuses_model_mismatch(tmp_path: Path) -> None:
+    plan = _plan_for(tmp_path)
+    with pytest.raises(SamsungRefused, match="SR-001"):
+        _execute(
+            plan,
+            tmp_path,
+            device_model="SM-A065M",
+            consent=wipe_consent_sentence(plan.model, plan.csc_version),
+        )
+
+
+def test_execute_accepts_model_in_either_form(tmp_path: Path) -> None:
+    plan = _plan_for(tmp_path)
+    result = _execute(
+        plan,
+        tmp_path,
+        device_model="A065F",
+        consent=wipe_consent_sentence(plan.model, plan.csc_version),
+        live_pit=_a06_pit(),
+    )
+    assert result.ok is True  # type: ignore[attr-defined]
+
+
+def test_execute_refuses_pit_mismatch(tmp_path: Path) -> None:
+    plan = _plan_for(tmp_path)
+    other = parse_pit_text(
+        FIXTURES.joinpath("a06_pit.txt")
+        .read_text(encoding="utf-8")
+        .replace("Partition Name: super", "Partition Name: super_x")
+        .replace("Flash Filename: super.img", "Flash Filename: super_x.img")
+    )
+    with pytest.raises(SamsungRefused, match="PIT"):
+        _execute(
+            plan,
+            tmp_path,
+            consent=wipe_consent_sentence(plan.model, plan.csc_version),
+            live_pit=other,
+        )
+
+
+def test_execute_refuses_simulated_transport_with_real(tmp_path: Path) -> None:
+    plan = _plan_for(tmp_path)
+    with pytest.raises(SamsungRefused, match="--real"):
+        execute_samsung(
+            plan,
+            transport=SimulatedHeimdall(),
+            real=True,
+            journal_path=tmp_path / "journal.jsonl",
+            consent=None,
+            device_model=None,
+            device_binary_floor=None,
+        )
+
+
+def test_simulated_heimdall_records_argv(tmp_path: Path) -> None:
+    sim = SimulatedHeimdall()
+    images = tmp_path / "images"
+    images.mkdir()
+    boot = images / "boot.img"
+    boot.write_bytes(BOOT_BYTES)
+    sim.flash({"boot": boot})
+    assert sim.issued[0][0:3] == ("heimdall", "flash", "--boot")
+
+
+def test_protected_partition_set_is_fail_closed() -> None:
+    # The protected set must always include the identity and secure-state
+    # partitions; a regression that drops one of these is a safety defect.
+    for partition in ("efs", "sec_efs", "frp", "nvdata", "proinfo", "metadata"):
+        assert partition in PROTECTED_PARTITIONS
+
+
+def test_execute_stop_after_caps_the_write_set(tmp_path: Path) -> None:
+    """HF-0002: this Loke confirms at most two uploads per entry; stop-after
+    caps the run and journals it as interrupted, not completed."""
+    sim = SimulatedHeimdall()
+    plan = _plan_for(tmp_path)
+    result = _execute(
+        plan,
+        tmp_path,
+        consent=wipe_consent_sentence(plan.model, plan.csc_version),
+        live_pit=_a06_pit(),
+        transport=sim,
+        stop_after=2,
+    )
+    assert result.ok is False  # type: ignore[attr-defined]
+    assert len(result.flashed) == 2  # type: ignore[attr-defined]
+    assert len(sim.issued) == 1
+    records = [
+        json.loads(line)
+        for line in (tmp_path / "journal.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert any(r["kind"] == "aborted" for r in records)
+    assert not any(r["kind"] == "completed" for r in records)
+
+
+def test_execute_refuses_stop_after_zero(tmp_path: Path) -> None:
+    plan = _plan_for(tmp_path)
+    with pytest.raises(SamsungRefused, match="stop-after"):
+        _execute(
+            plan,
+            tmp_path,
+            consent=wipe_consent_sentence(plan.model, plan.csc_version),
+            live_pit=_a06_pit(),
+            stop_after=0,
+        )
+
+
+def test_pit_binary_round_trip_through_heimdall(tmp_path: Path) -> None:
+    """The packed binary PIT must parse back to the identical entry layout via
+    the real pinned heimdall (offline: print-pit --file touches no device)."""
+    binary_text = os.environ.get("CAIRN_HEIMDALL") or shutil.which("heimdall")
+    if binary_text is None:
+        pytest.skip("pinned heimdall binary not available on this host")
+    binary = Path(binary_text)
+    if not binary.is_file():
+        pytest.skip("pinned heimdall binary not available on this host")
+    pit = _a06_pit()
+    packed = tmp_path / "packed.bin"
+    packed.write_bytes(pit.to_binary())
+    result = subprocess.run(
+        (str(binary), "print-pit", "--file", str(packed)),
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stderr[:400]
+    unpacked = parse_pit_text(result.stdout)
+    assert unpacked.digest() == pit.digest()
+    assert unpacked.entry_count == pit.entry_count

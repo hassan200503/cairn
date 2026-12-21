@@ -62,6 +62,8 @@ evidence snapshot hash, and the exact text shown in the report header.
 | SR-019 | Evidence fresh and usable | Block | Block | Typed |
 | SR-020 | Untrusted input handled as data | Block | Block | No |
 | SR-021 | Samsung recovery path reachable | Block | Block | Typed service-risk acceptance |
+| SR-022 | Package is not below the device's Knox binary floor | Block | Block | Typed floor-unknown acknowledgment |
+| SR-023 | No protected Samsung partition is a write target | Block | Block | No |
 
 ---
 
@@ -179,6 +181,11 @@ recovery assets are hash-verified on the host and a last-resort path is stated.
 **Test:** missing firmware; bad hash; no programmer; "test point only" path; A/B
 device exempt per catalog.
 
+The wizard's `recovery` stage produces this evidence: `--recovery-asset` with
+`--recovery-sha256` is verified on the host and `--last-resort` states the path
+(both caller-supplied anchoring inputs, ADR-013, and warned as such); with no
+evidence the plan cannot proceed.
+
 ### SR-009 - Vault before wipe or relock
 
 **Condition:** readable critical partitions are backed up, encrypted, hashed, and
@@ -188,6 +195,12 @@ bound to this device identity before a wipe or relock.
 **UNKNOWN:** readability unknown. Block; no override for wipe/relock.
 **Source:** Vault and device identity probe.
 **Test:** missing backup; cross-device restore; corrupt backup; same-device restore.
+
+The wizard's `recovery` stage opens `--vault` with a passphrase file (never a
+shell argument) and binds it against the probe stage's device record (product,
+serial hash, fingerprint hash); the vault's never-overridable cross-device
+refusal (`VaultDeviceMismatch`) maps to FALSE. Coverage against the plan's erase
+targets is warned about, not yet enforced.
 
 ### SR-010 - Virtual A/B merge state
 
@@ -247,8 +260,17 @@ check.
 
 `cairn avb key-check` is an offline, contextual diagnostic only: both its lock
 state and trusted key are caller-supplied. Its output is not `Evidence` and must
-not satisfy SR-013 until a fresh, usable device lock-state probe and a
-device-bound trusted-key source are available.
+not satisfy SR-013.
+
+The wizard's `avb` stage is different: when a VBMeta image and an expected key
+are supplied, it builds an SR-013 key check from the probe stage's lock-state
+evidence (or a reused probed record) and either `--key` or a catalog entry
+selected by the probed fingerprint. An invalid signature with a matching key is
+FALSE; a locked mismatch is FALSE; a locked match is TRUE; an unlocked mismatch
+and absent, stale, inferred, or unknown lock evidence are UNKNOWN. The
+catalog and key are still caller-supplied inputs (ADR-013), so the check carries
+that warning; rung 6 (a device-bound anchor) still requires a hardware finding
+and is tracked as KU-029.
 
 ### SR-014 - Verification level
 
@@ -335,6 +357,51 @@ service-center risk.
 **Source:** [SAMSUNG-2026], [SAMSUNG-XDA], HF ID.
 **Test:** bootable with Maintenance Mode; bootable without; unbootable; unknown
 model.
+
+**Implementation (T34, 2026-11-28):** the Samsung Download-Mode executor
+(`cairn samsung execute`) evaluates SR-021 as part of `SAMSUNG_RULES` (ADR-033).
+The typed acceptance is the wipe consent check: a plan that uses the wiping
+CSC slot requires the operator to type the exact sentence
+`I ACCEPT THE FULL WIPE OF DEVICE <model> WITH CSC <csc>` (the SR-015
+two-typed pattern applied to Samsung service risk). The check that satisfies
+SR-021 carries evidence id `consent:wipe` (or `consent:home-csc` when the
+data-preserving HOME_CSC slot was selected). A refusal or paraphrase is a
+refusal, never a warning.
+
+### SR-022 - Samsung Knox binary floor
+
+**Condition:** the package's binary (bootloader revision) version is at or
+above the device's Knox binary floor.
+
+**FALSE:** the package would downgrade the device below its fused floor. The
+device's Knox eFuse is irreversible and a forced downgrade can hard-brick.
+Block; never overridable.
+**UNKNOWN:** the operator has not stated the device's floor (read it off the
+Download Mode screen), or the package version did not match the version
+grammar. Block; typed floor-unknown acknowledgment.
+**Source:** [SAMSUNG-BINARY], HF-0001, HF-0002. The revision-character mapping
+(digits 1-9 = U1-U9, then letters A-Z = U10-U35) is KU-035 until verified
+against a source of record; the *ordering* is monotonic either way, so the
+floor comparison is conservative.
+**Test:** package below stated floor (FALSE); package at/above (TRUE); floor
+unstated (UNKNOWN); unparsable version (UNKNOWN).
+
+### SR-023 - Samsung protected partitions
+
+**Condition:** no plan entry targets a protected Samsung partition (efs,
+sec_efs, nvram, nvcfg, nvdata, protect1/2, proinfo, persistent, expdb, frp,
+metadata, seccfg, steady, btd, keyrefuge, keydata, efuse, md_udc, boot_para,
+rsv1, sec1). Writing these destroys IMEI calibration, FRP state, or the
+secure-boot chain — the class of irreversible damage this product refuses.
+
+**FALSE:** any plan entry maps to a protected partition. Block; no override;
+the transport also refuses them independently (defense in depth).
+**UNKNOWN:** a package member maps to no PIT partition at all. The plan
+builder refuses to guess, so this surfaces as a build refusal, not a rule
+verdict.
+**Source:** HF-0001, HF-0002 (A06 PIT dump), [SAMSUNG-ODIN] slot semantics.
+**Test:** member mapping to efs (refused); frp (refused); unmapped member
+(refused); all-standard members (TRUE).
 
 ---
 

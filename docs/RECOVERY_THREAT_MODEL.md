@@ -37,10 +37,12 @@ The vault (`VaultDocument`) is canonical JSON: device binding (`product`,
 `serial_sha256`, `fingerprint_sha256`), per-partition entries (nonce, ciphertext,
 plaintext sha256), creation timestamp.
 
-- **Key derivation.** Two domain-separated 256-bit keys are derived from the
-  passphrase and a random 16-byte per-vault salt with HMAC-SHA256 in an HKDF-style
-  extract/expand (info strings `cairn-vault-enc-v1` / `cairn-vault-mac-v1`). An
-  encryption key and a MAC key are never the same key.
+- **Key derivation.** The passphrase and a random 16-byte per-vault salt are
+  stretched with PBKDF2-HMAC-SHA256 at 600,000 iterations (ADR-029), then split
+  into two domain-separated 256-bit keys with HMAC-SHA256 (info strings
+  `cairn-vault-enc-v1` / `cairn-vault-mac-v1`). An encryption key and a MAC key
+  are never the same key. The KDF name and iteration count are pinned inside the
+  MACed document; v1 files (single-pass derivation) are refused.
 - **Encryption.** HMAC-SHA256 in counter mode generates a keystream; the image is
   XORed with it. Per-entry random 16-byte nonces; a repeated nonce would reuse the
   keystream, so nonces are random and entries are single-writer.
@@ -56,13 +58,15 @@ plaintext sha256), creation timestamp.
 
 Known limitations, deliberately recorded rather than hidden (KU-032):
 
-- No memory hardening: HMAC-SHA256 derivation is fast; an offline dictionary
-  attack on a stolen vault file is feasible for weak passphrases. Mitigation is
-  operational (long generated passphrases in a file, never a shell argument).
+- No memory hardening: PBKDF2-HMAC-SHA256 at 600,000 iterations raises the
+  offline guessing cost per candidate (ADR-029) but is not memory-hard; a weak
+  passphrase remains the weak link. Mitigation is operational (long generated
+  passphrases in a file, never a shell argument).
 - The CTR construction is hand-rolled. It is small, MAC-covered, and reviewed
   only by this project's own tests; an external crypto review is an explicit
   acceptance condition (KU-032) before any real-device use.
-- No KDF stretch (iterations) yet; adding one is a format-version change.
+- The KDF parameters are a format contract: changing them requires a new vault
+  schema version and a refusal path for the old one, not a silent migration.
 
 ## 4. Restore-only-same-device
 
@@ -93,4 +97,5 @@ that points it at a real fastboot binary, matching ADR-027.
 - External crypto review of the vault format (KU-032).
 - External safety review of the SR-008/SR-009 enforcement and the drill.
 - Real scrubbed device transcripts and hardware findings (G0 remains unmet).
-- The Virtual A/B / dynamic-partition state machines (M6 scope, unstarted).
+- Real-device VAB/dynamic-partition behavior and real super metadata fixtures
+  (KU-004, KU-016); the simulator gates and snapshot flows have landed.

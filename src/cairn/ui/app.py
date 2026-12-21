@@ -3,9 +3,9 @@
 Every endpoint composes the same public building blocks the CLI composes —
 never a parallel implementation. Where input parsing is non-trivial and already
 exists in the CLI (chain specs, stored indexes, fastboot resolution), the CLI's
-helper is imported so there is exactly one source of truth. Nothing here can
-write to a device: the only transports this module can construct are the
-transcript simulator and read-only probes (ADR-027).
+helper is imported so there is exactly one source of truth. This dashboard can
+construct only the transcript simulator and read-only probes (ADR-027); the CLI
+exposes the gated real fastboot transport separately (ADR-032).
 """
 
 from __future__ import annotations
@@ -169,7 +169,7 @@ def _probe_payload(result: ProbeResult, *, simulated: bool) -> dict[str, object]
         "simulated": simulated,
         "tool_ok": result.tool_ok,
         "detail": result.detail,
-        "serial": result.serial,
+        "serial_present": result.serial is not None,
         "facts": [
             {
                 "name": fact.name,
@@ -193,8 +193,9 @@ def _state(_body: dict[str, Any]) -> dict[str, object]:
         "python": sys.version.split()[0],
         "levels": {level.name: level.label for level in VerificationLevel},
         "boundary": (
-            "Every write verb reaches the transcript simulator only (ADR-027). "
-            "A real-device write transport does not exist until the M6 gate passes."
+            "This dashboard executes writes only through the transcript simulator "
+            "(ADR-027). The CLI exposes the real fastboot transport behind the full "
+            "gate stack (ADR-032); this dashboard does not."
         ),
     }
 

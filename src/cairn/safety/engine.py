@@ -26,7 +26,7 @@ from cairn.tools.manifest import ToolReport
 _RULE_ID_RE: Final = re.compile(r"^SR-\d{3}$")
 _APPROVAL_RULE_ID: Final = "SR-018"
 _NEVER_OVERRIDABLE: Final[frozenset[str]] = frozenset(
-    {"SR-003", "SR-004", "SR-010", "SR-012", "SR-013", "SR-018"}
+    {"SR-003", "SR-004", "SR-010", "SR-012", "SR-013", "SR-018", "SR-023"}
 )
 
 
@@ -119,6 +119,9 @@ class SafetyContext:
     vault_backup: CheckState | None = None
     merge_state: CheckState | None = None
     dynpart_mode: CheckState | None = None
+    samsung_recovery_path: CheckState | None = None
+    samsung_binary_floor: CheckState | None = None
+    samsung_partitions: CheckState | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -290,6 +293,23 @@ _SR_011 = RuleSpec(
     unknown_overridable=True,
     source_refs=("SAFETY_RULES SR-011", "AOSP-DYNPART", "AOSP-FASTBOOTD"),
 )
+_SR_021 = RuleSpec(
+    "SR-021",
+    "the Samsung recovery path is reachable or service risk is accepted",
+    unknown_overridable=True,
+    source_refs=("SAFETY_RULES SR-021", "SAMSUNG-2026", "SAMSUNG-XDA"),
+)
+_SR_022 = RuleSpec(
+    "SR-022",
+    "the package's Knox binary version is not below the device's floor",
+    unknown_overridable=True,
+    source_refs=("SAFETY_RULES SR-022", "SAMSUNG-BINARY", "HF-0001"),
+)
+_SR_023 = RuleSpec(
+    "SR-023",
+    "no protected Samsung partition is a write target",
+    source_refs=("SAFETY_RULES SR-023", "SAMSUNG-ODIN", "HF-0001"),
+)
 
 
 def _sr008_recovery(ctx: SafetyContext, _now: datetime, spec: RuleSpec) -> RuleResult:
@@ -353,6 +373,30 @@ def _sr011_dynpart(ctx: SafetyContext, _now: datetime, spec: RuleSpec) -> RuleRe
         check.detail,
         evidence_ids=check.evidence_ids,
         warnings=check.warnings,
+    )
+
+
+def _sr021_samsung_recovery(ctx: SafetyContext, _now: datetime, spec: RuleSpec) -> RuleResult:
+    return _declared_check(
+        spec,
+        ctx.samsung_recovery_path,
+        "the Samsung recovery path was not evaluated; reachability unknown",
+    )
+
+
+def _sr022_samsung_binary_floor(ctx: SafetyContext, _now: datetime, spec: RuleSpec) -> RuleResult:
+    return _declared_check(
+        spec,
+        ctx.samsung_binary_floor,
+        "the device's Knox binary floor is unknown",
+    )
+
+
+def _sr023_samsung_partitions(ctx: SafetyContext, _now: datetime, spec: RuleSpec) -> RuleResult:
+    return _declared_check(
+        spec,
+        ctx.samsung_partitions,
+        "no Samsung plan partition check was evaluated",
     )
 
 
@@ -577,16 +621,20 @@ def _sr013_lock_key(ctx: SafetyContext, now: datetime, spec: RuleSpec) -> RuleRe
         warnings = ["device is unlocked; AVB key match is not enforced by lock state"]
         if ctx.avb_key is None:
             warnings.append("AVB key match was not checked")
-        elif ctx.avb_key.state is Tri.FALSE:
-            warnings.append("AVB key does not match the trusted key, but the device is unlocked")
-        elif ctx.avb_key.state is Tri.UNKNOWN:
-            warnings.append("AVB key match is unknown")
+        else:
+            warnings.extend(ctx.avb_key.warnings)
+            if ctx.avb_key.state is Tri.FALSE:
+                warnings.append(
+                    "AVB key does not match the trusted key, but the device is unlocked"
+                )
+            elif ctx.avb_key.state is Tri.UNKNOWN:
+                warnings.append("AVB key match is unknown")
         return _result(
             spec,
             Tri.TRUE,
             "bootloader is unlocked",
             evidence_ids=lock_ids,
-            warnings=warnings,
+            warnings=tuple(dict.fromkeys(warnings)),
         )
 
     avb_key = ctx.avb_key
@@ -603,6 +651,7 @@ def _sr013_lock_key(ctx: SafetyContext, now: datetime, spec: RuleSpec) -> RuleRe
             Tri.UNKNOWN,
             avb_key.detail,
             evidence_ids=(*lock_ids, *avb_key.evidence_ids),
+            warnings=avb_key.warnings,
         )
     if not avb_key.evidence_ids:
         return _result(
@@ -610,7 +659,10 @@ def _sr013_lock_key(ctx: SafetyContext, now: datetime, spec: RuleSpec) -> RuleRe
             Tri.UNKNOWN,
             f"{avb_key.detail}; no evidence references were supplied",
             evidence_ids=lock_ids,
-            warnings=("a non-UNKNOWN key check without evidence is treated as UNKNOWN",),
+            warnings=(
+                "a non-UNKNOWN key check without evidence is treated as UNKNOWN",
+                *avb_key.warnings,
+            ),
         )
     if avb_key.state is Tri.FALSE:
         return _result(
@@ -618,12 +670,14 @@ def _sr013_lock_key(ctx: SafetyContext, now: datetime, spec: RuleSpec) -> RuleRe
             Tri.FALSE,
             avb_key.detail,
             evidence_ids=(*lock_ids, *avb_key.evidence_ids),
+            warnings=avb_key.warnings,
         )
     return _result(
         spec,
         Tri.TRUE,
         avb_key.detail,
         evidence_ids=(*lock_ids, *avb_key.evidence_ids),
+        warnings=avb_key.warnings,
     )
 
 
@@ -681,6 +735,24 @@ DEFAULT_RULES: Final[tuple[tuple[RuleSpec, RuleEvaluator], ...]] = (
     (_SR_012, _sr012_tool),
     (_SR_013, _sr013_lock_key),
     (_SR_018, _sr018_approval),
+)
+
+
+# The Samsung Download-Mode subset (ADR-033). These rules are meaningless on a
+# fastboot plan and the fastboot rules are meaningless on a Samsung plan, so
+# the Samsung executor evaluates exactly this set; SR-001's identity check is
+# shared because a model mismatch is a cross-device transplant either way.
+# The shared entry is picked out of DEFAULT_RULES by id so each rule keeps a
+# single registration site (the mutation harness anchors on it).
+def _registered_rule(rule_id: str) -> tuple[RuleSpec, RuleEvaluator]:
+    return next(entry for entry in DEFAULT_RULES if entry[0].rule_id == rule_id)
+
+
+SAMSUNG_RULES: Final[tuple[tuple[RuleSpec, RuleEvaluator], ...]] = (
+    _registered_rule("SR-001"),
+    (_SR_021, _sr021_samsung_recovery),
+    (_SR_022, _sr022_samsung_binary_floor),
+    (_SR_023, _sr023_samsung_partitions),
 )
 
 PRE_APPROVAL_RULES: Final[tuple[tuple[RuleSpec, RuleEvaluator], ...]] = tuple(

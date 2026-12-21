@@ -41,6 +41,8 @@ STAGE_ORDER: Final[tuple[str, ...]] = (
     "probe",
     "avb",
     "rollback",
+    "vab",
+    "recovery",
     "plan",
     "approval",
 )
@@ -52,6 +54,8 @@ STAGE_TITLES: Final[Mapping[str, str]] = {
     "probe": "device identity and state",
     "avb": "AVB signature and chain",
     "rollback": "rollback counters",
+    "vab": "Virtual A/B and dynamic-partition state",
+    "recovery": "recovery assets and vault backup",
     "plan": "vendor-order plan and pre-approval safety",
     "approval": "approval binding",
 }

@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -17,7 +18,7 @@ from pathlib import Path
 from cairn import __version__
 from cairn.adapters.capture import run_capture, write_capture
 from cairn.adapters.fastboot import FastbootClient, ProbedFact, ProbeResult
-from cairn.adapters.prepare import prepare_fastboot
+from cairn.adapters.prepare import PrepareError, prepare_fastboot
 from cairn.approval import (
     MAX_TOKEN_BYTES,
     ApprovalError,
@@ -46,7 +47,7 @@ from cairn.catalog import (
     load_catalog_verified,
     sign_catalog_bytes,
 )
-from cairn.core.errors import ToolError
+from cairn.core.errors import ConfigurationError, ProtocolError, ToolError, VerificationError
 from cairn.core.evidence import EvidenceSource
 from cairn.core.tristate import Tri
 from cairn.core.verification import VerificationLevel
@@ -61,6 +62,7 @@ from cairn.executor import (
     SimulatedFastbootTransport,
     execute_plan,
 )
+from cairn.executor.real_transport import RealFastbootTransport
 from cairn.host.doctor import SOAK_ATTEMPTS_DEFAULT, HostDoctor, HostReport
 from cairn.package.archive import PackageError, PackageManifest, load_package
 from cairn.plan.planner import (
@@ -121,6 +123,16 @@ from cairn.rollback.oracle import (
     evaluate_avb_rollback,
 )
 from cairn.safety.engine import SafetyContext, SafetyEngine
+from cairn.samsung.execute import SamsungRefused, execute_samsung, wipe_consent_sentence
+from cairn.samsung.heimdall import HeimdallTool, SimulatedHeimdall
+from cairn.samsung.package import inspect_package
+from cairn.samsung.pit import Pit, parse_pit_file, parse_pit_text
+from cairn.samsung.plan import (
+    SamsungFlashPlan,
+    build_flash_entries,
+    load_plan,
+    write_plan,
+)
 from cairn.sim.transcript import TRANSCRIPT_ENV
 from cairn.tools.manifest import TOOL_MANIFEST
 from cairn.tools.runner import ToolRunner
@@ -496,6 +508,41 @@ def build_parser() -> argparse.ArgumentParser:
         help="slot policy",
     )
     wizard.add_argument("--rollback-slot", default=None, help="slot for rollback counters")
+    wizard.add_argument(
+        "--mode",
+        default=None,
+        choices=["fastbootd", "bootloader"],
+        help="state the required flash mode explicitly (default: derived from the package)",
+    )
+    wizard.add_argument(
+        "--recovery-asset",
+        type=Path,
+        default=None,
+        help="known-good recovery image verified on the host before any write (SR-008)",
+    )
+    wizard.add_argument(
+        "--recovery-sha256",
+        default=None,
+        metavar="HASH",
+        help="expected sha256 of --recovery-asset; required with it",
+    )
+    wizard.add_argument(
+        "--last-resort",
+        default=None,
+        help="the stated last-resort recovery path (e.g. EDL entry point; SR-008)",
+    )
+    wizard.add_argument(
+        "--vault",
+        type=Path,
+        default=None,
+        help="device-bound vault backup checked against the probed device (SR-009)",
+    )
+    wizard.add_argument(
+        "--vault-passphrase-file",
+        type=Path,
+        default=None,
+        help="file with the vault passphrase (falls back to CAIRN_VAULT_PASSPHRASE)",
+    )
     wizard.add_argument("--wipe", action="store_true", help="include vendor if-wipe commands")
     wizard.add_argument(
         "--retrofit-force",
@@ -539,9 +586,23 @@ def build_parser() -> argparse.ArgumentParser:
     execute.add_argument(
         "--simulate",
         type=Path,
-        required=True,
+        default=None,
         metavar="TRANSCRIPT",
-        help="transcript to replay; this is the only permitted execution target",
+        help="transcript to replay; mutually exclusive with --real",
+    )
+    execute.add_argument(
+        "--real",
+        action="store_true",
+        help=(
+            "write to the real device; requires a READY or CLEARED session whose "
+            "safety verdict is TRUE, and an approval token bound to the probed device"
+        ),
+    )
+    execute.add_argument(
+        "--fastboot",
+        type=Path,
+        default=None,
+        help="fastboot binary for --real (default: PATH or CAIRN_FASTBOOT)",
     )
     execute.add_argument(
         "--token",
@@ -1240,6 +1301,152 @@ def build_parser() -> argparse.ArgumentParser:
         "merge",
     )
 
+    samsung = subparsers.add_parser(
+        "samsung",
+        help="Samsung Download Mode: detect, PIT, package inspection, and gated flash",
+    )
+    samsung_sub = samsung.add_subparsers(dest="samsung_command", metavar="subcommand")
+    samsung_detect = samsung_sub.add_parser(
+        "detect",
+        help="report whether a Samsung device in Download Mode is reachable (read-only)",
+    )
+    samsung_detect.add_argument(
+        "--heimdall",
+        type=Path,
+        help="path to the pinned Heimdall binary (default: CAIRN_HEIMDALL or PATH)",
+    )
+    samsung_pit = samsung_sub.add_parser(
+        "pit",
+        help="retrieve and print the device's PIT partition table (read-only)",
+    )
+    samsung_pit.add_argument(
+        "--heimdall",
+        type=Path,
+        help="path to the pinned Heimdall binary (default: CAIRN_HEIMDALL or PATH)",
+    )
+    samsung_pit.add_argument("--json", action="store_true", help="emit machine-readable output")
+    samsung_inspect = samsung_sub.add_parser(
+        "inspect",
+        help="inspect and MD5-verify BL/AP/CP/CSC .tar.md5 files (read-only)",
+    )
+    for flag in ("--bl", "--ap", "--cp", "--csc", "--home-csc"):
+        samsung_inspect.add_argument(flag, type=Path)
+    samsung_inspect.add_argument(
+        "--md5",
+        action="append",
+        metavar="ROLE=HEX",
+        help="publisher MD5 for a slot without an appended checksum, e.g. --md5 BL=<32 hex>",
+    )
+    samsung_inspect.add_argument("--json", action="store_true", help="emit machine-readable output")
+    samsung_plan = samsung_sub.add_parser(
+        "plan",
+        help="map a Samsung package onto a PIT and write a checked flash plan",
+    )
+    for flag in ("--bl", "--ap", "--cp", "--csc", "--home-csc"):
+        samsung_plan.add_argument(flag, type=Path)
+    samsung_plan.add_argument(
+        "--md5",
+        action="append",
+        metavar="ROLE=HEX",
+        help="publisher MD5 for a slot without an appended checksum, e.g. --md5 AP=<32 hex>",
+    )
+    samsung_plan.add_argument(
+        "--pit", type=Path, required=True, help="saved heimdall print-pit dump"
+    )
+    samsung_plan.add_argument(
+        "--images-dir",
+        type=Path,
+        required=True,
+        help="directory to extract the verified images into",
+    )
+    samsung_plan.add_argument(
+        "--lz4",
+        type=Path,
+        help="pinned lz4 binary, required only when package members are lz4-compressed",
+    )
+    samsung_plan.add_argument(
+        "--heimdall",
+        type=Path,
+        help="path to the pinned Heimdall binary (default: CAIRN_HEIMDALL or PATH)",
+    )
+    samsung_plan.add_argument(
+        "--skip-partition",
+        action="append",
+        metavar="NAME",
+        help="exclude a partition from the plan (recorded as a skip; the plan hash covers it)",
+    )
+    samsung_plan.add_argument("--out", type=Path, required=True, help="plan file to write")
+    samsung_execute = samsung_sub.add_parser(
+        "execute",
+        help="execute a Samsung flash plan (simulator by default; --real requires a TRUE verdict)",
+    )
+    samsung_execute.add_argument(
+        "--plan", type=Path, required=True, help="plan file from cairn samsung plan"
+    )
+    samsung_execute.add_argument(
+        "--heimdall",
+        type=Path,
+        help="path to the pinned Heimdall binary (default: CAIRN_HEIMDALL or PATH)",
+    )
+    mode_group = samsung_execute.add_mutually_exclusive_group(required=True)
+    mode_group.add_argument(
+        "--simulate",
+        action="store_true",
+        help="rehearse against the recording simulator; no device is touched (ADR-027)",
+    )
+    mode_group.add_argument(
+        "--real",
+        action="store_true",
+        help="write to the connected device; requires a TRUE safety verdict",
+    )
+    samsung_execute.add_argument(
+        "--journal",
+        type=Path,
+        required=True,
+        help="write-ahead journal path for this run",
+    )
+    samsung_execute.add_argument(
+        "--consent",
+        help="the exact typed wipe sentence printed by the plan step (wiping CSC only)",
+    )
+    samsung_execute.add_argument(
+        "--device-model",
+        help="the model exactly as shown on the Download Mode screen (e.g. SM-A065F)",
+    )
+    samsung_execute.add_argument(
+        "--device-binary-floor",
+        type=int,
+        metavar="N",
+        help="the device's Knox binary floor (U<N>) as shown on the Download Mode screen",
+    )
+    samsung_execute.add_argument(
+        "--already-flashed",
+        default="",
+        help="comma-separated partitions written in prior interrupted runs; they are "
+        "validated against the plan, journaled, and excluded from the write set",
+    )
+    samsung_execute.add_argument(
+        "--resume-from",
+        type=Path,
+        help="journal of the interrupted run this continues; its plan hash must match "
+        "and it must record a live-PIT verification",
+    )
+    samsung_execute.add_argument(
+        "--pit",
+        type=Path,
+        help="digest-verified PIT dump (cairn samsung pit output) for a resumed "
+        "run's image-fit check; its digest must equal the plan's pit_sha256",
+    )
+    samsung_execute.add_argument(
+        "--stop-after",
+        type=int,
+        metavar="N",
+        help="write at most N pending partitions this run (HF-0002: this device "
+        "class confirms at most two uploads per Download-Mode entry); the run is "
+        "journaled as interrupted and continued with --already-flashed",
+    )
+    samsung_execute.add_argument("--json", action="store_true", help="emit machine-readable output")
+
     return parser
 
 
@@ -1304,6 +1511,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "vab":
         return _run_vab(args)
+
+    if args.command == "samsung":
+        return _run_samsung(args)
 
     if args.command == "catalog":
         return _run_catalog(args)
@@ -1735,6 +1945,7 @@ def _run_wizard(args: argparse.Namespace) -> int:
         stored=stored,
         slot_policy=SlotPolicy(args.slot),
         rollback_slot=args.rollback_slot,
+        mode=args.mode,
         wipe=args.wipe,
         retrofit_force=args.retrofit_force,
         tools=tools,
@@ -1742,6 +1953,11 @@ def _run_wizard(args: argparse.Namespace) -> int:
         approval_key=args.approval_key,
         resume=args.resume,
         force=args.force,
+        recovery_asset=args.recovery_asset,
+        recovery_sha256=args.recovery_sha256,
+        last_resort=args.last_resort,
+        vault=args.vault,
+        vault_passphrase_file=args.vault_passphrase_file,
     )
     try:
         session = run_wizard(options)
@@ -1761,6 +1977,13 @@ def _run_execute(args: argparse.Namespace) -> int:
     if args.timeout_s <= 0:
         print(f"{command}: --timeout-s must be positive", file=sys.stderr)
         return EXIT_USAGE
+    real = bool(getattr(args, "real", False))
+    if real and args.simulate is not None:
+        print(f"{command}: choose --real or --simulate, not both", file=sys.stderr)
+        return EXIT_USAGE
+    if not real and args.simulate is None:
+        print(f"{command}: pass --simulate TRANSCRIPT or --real", file=sys.stderr)
+        return EXIT_USAGE
 
     try:
         session = load_session(args.state)
@@ -1768,11 +1991,20 @@ def _run_execute(args: argparse.Namespace) -> int:
         print(f"{command}: {exc}", file=sys.stderr)
         return EXIT_FAILED
 
-    allowed = (SessionOutcome.READY, SessionOutcome.CLEARED, SessionOutcome.SIMULATED)
+    allowed: tuple[SessionOutcome, ...] = (
+        SessionOutcome.READY,
+        SessionOutcome.CLEARED,
+        SessionOutcome.SIMULATED,
+    )
+    if real:
+        # A SIMULATED wizard run never observed the real device; it must not
+        # authorize a real write.
+        allowed = (SessionOutcome.READY, SessionOutcome.CLEARED)
     if session.outcome not in allowed:
         print(
             f"{command}: wizard session outcome is {session.outcome.value}; "
-            "execution requires READY, CLEARED, or SIMULATED",
+            "execution requires "
+            + ("READY or CLEARED" if real else "READY, CLEARED, or SIMULATED"),
             file=sys.stderr,
         )
         return EXIT_UNKNOWN
@@ -1792,6 +2024,14 @@ def _run_execute(args: argparse.Namespace) -> int:
     if verdict_name == "FALSE":
         print(
             f"{command}: the session's safety verdict is FALSE and is never overridable",
+            file=sys.stderr,
+        )
+        return EXIT_UNKNOWN
+    if real and verdict_name != "TRUE":
+        # A real write may never proceed on UNKNOWN evidence (ADR-032).
+        print(
+            f"{command}: a real-device run requires a TRUE safety verdict; "
+            f"this session's verdict is {verdict_name}",
             file=sys.stderr,
         )
         return EXIT_UNKNOWN
@@ -1842,12 +2082,27 @@ def _run_execute(args: argparse.Namespace) -> int:
                 print(f"{command}: approval: {reason}", file=sys.stderr)
         return EXIT_FAILED if approval.state is Tri.FALSE else EXIT_UNKNOWN
 
-    prepared = prepare_fastboot(fastboot=None, simulate=args.simulate)
     try:
-        transport = SimulatedFastbootTransport.from_prepared(prepared)
-    except ExecutorRefused as exc:
+        prepared = prepare_fastboot(
+            fastboot=getattr(args, "fastboot", None), simulate=args.simulate
+        )
+    except PrepareError as exc:
         print(f"{command}: {exc}", file=sys.stderr)
         return EXIT_UNKNOWN
+    if real:
+        try:
+            transport: SimulatedFastbootTransport | RealFastbootTransport = (
+                RealFastbootTransport.from_prepared(prepared)
+            )
+        except ExecutorRefused as exc:
+            print(f"{command}: {exc}", file=sys.stderr)
+            return EXIT_UNKNOWN
+    else:
+        try:
+            transport = SimulatedFastbootTransport.from_prepared(prepared)
+        except ExecutorRefused as exc:
+            print(f"{command}: {exc}", file=sys.stderr)
+            return EXIT_UNKNOWN
 
     blocking_raw = session.pre_safety.get("blocking")
     blocking = tuple(blocking_raw) if isinstance(blocking_raw, list) else ()
@@ -1867,6 +2122,7 @@ def _run_execute(args: argparse.Namespace) -> int:
         transport=transport,
         staging_dir=staging_dir,
         timeout_s=args.timeout_s,
+        simulated=not real,
     )
     try:
         result = execute_plan(request, journal_path)
@@ -1894,7 +2150,13 @@ def _print_execute_result(result: ExecuteResult) -> None:
         print(f"  step {step.number} {step.action:<13} {step.state:<8} {step.detail}{suffix}")
     print(result.reason)
     if result.completed:
-        print("result: COMPLETE (V1 simulated writes; every step was executed and replayed)")
+        if result.simulated:
+            print("result: COMPLETE (V1 simulated writes; every step was executed and replayed)")
+        else:
+            print(
+                "result: COMPLETE (V0: every fastboot step exited OKAY; partition "
+                "contents were not read back)"
+            )
     else:
         print(f"result: STOPPED at step {result.aborted_step}")
 
@@ -3725,6 +3987,407 @@ def _print_probe(
             print(f"  {detail}")
     unknown = sum(1 for fact in result.facts if fact.evidence.state.is_unknown)
     print(f"{len(result.facts)} facts, {unknown} unknown; read-only probe, no device writes")
+
+
+def _run_samsung(args: argparse.Namespace) -> int:
+    command = "cairn samsung"
+    subcommand = getattr(args, "samsung_command", None)
+    if subcommand == "detect":
+        return _samsung_detect(args, command)
+    if subcommand == "pit":
+        return _samsung_pit(args, command)
+    if subcommand == "inspect":
+        return _samsung_inspect(args, command)
+    if subcommand == "plan":
+        return _samsung_plan(args, command)
+    if subcommand == "execute":
+        return _samsung_execute(args, command)
+    print(f"{command}: choose detect, pit, inspect, plan, or execute", file=sys.stderr)
+    return EXIT_USAGE
+
+
+def _heimdall_from(args: argparse.Namespace, command: str) -> HeimdallTool | None:
+    binary = getattr(args, "heimdall", None)
+    if binary is None:
+        env = os.environ.get("CAIRN_HEIMDALL")
+        found = shutil.which("heimdall") if env is None else env
+        if found is None:
+            print(
+                f"{command}: heimdall not found; pass --heimdall or set CAIRN_HEIMDALL",
+                file=sys.stderr,
+            )
+            return None
+        binary = Path(found)
+    return HeimdallTool(Path(binary))
+
+
+def _samsung_detect(args: argparse.Namespace, command: str) -> int:
+    tool = _heimdall_from(args, command)
+    if tool is None:
+        return EXIT_USAGE
+    try:
+        version = tool.require_pinned_version()
+    except (ToolError, ConfigurationError) as exc:
+        print(f"{command}: {exc}", file=sys.stderr)
+        return EXIT_FAILED
+    detected = tool.detect()
+    state = "detected" if detected else "not detected"
+    print(f"heimdall {version}: Samsung Download Mode device {state}")
+    return EXIT_OK if detected else EXIT_UNKNOWN
+
+
+def _samsung_pit(args: argparse.Namespace, command: str) -> int:
+    tool = _heimdall_from(args, command)
+    if tool is None:
+        return EXIT_USAGE
+    try:
+        tool.require_pinned_version()
+        pit = tool.print_pit()
+    except (ToolError, ConfigurationError, ProtocolError) as exc:
+        print(f"{command}: {exc}", file=sys.stderr)
+        return EXIT_FAILED
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "digest": pit.digest(),
+                    "entry_count": pit.entry_count,
+                    "partitions": [
+                        {
+                            "name": e.partition_name,
+                            "identifier": e.identifier,
+                            "block_offset": e.block_offset,
+                            "block_count": e.block_count,
+                            "flash_filename": e.flash_filename,
+                        }
+                        for e in pit.entries
+                    ],
+                },
+                indent=2,
+            )
+        )
+    else:
+        for e in pit.entries:
+            print(
+                f"{e.partition_name:<16} id={e.identifier:<4} "
+                f"blocks={e.block_count:<10} flash={e.flash_filename}"
+            )
+    print(
+        f"cairn samsung pit: {pit.entry_count} partitions, digest {pit.digest()}; "
+        "read-only, no device writes",
+        file=sys.stderr,
+    )
+    return EXIT_OK
+
+
+def _parse_md5_args(values: list[str] | None, command: str) -> dict[str, str]:
+    parsed: dict[str, str] = {}
+    for item in values or []:
+        role, sep, digest = item.partition("=")
+        if (
+            not sep
+            or role not in ("BL", "AP", "CP", "CSC", "HOME_CSC")
+            or not re.fullmatch(r"[0-9a-fA-F]{32}", digest.strip())
+        ):
+            print(
+                f"{command}: --md5 expects ROLE=HEX with ROLE in BL/AP/CP/CSC/HOME_CSC "
+                f"and a 32-hex-digit MD5, got {item!r}",
+                file=sys.stderr,
+            )
+            raise SystemExit(EXIT_USAGE)
+        parsed[role] = digest.strip().lower()
+    return parsed
+
+
+def _samsung_inspect(args: argparse.Namespace, command: str) -> int:
+    if all(p is None for p in (args.bl, args.ap, args.cp, args.csc, args.home_csc)):
+        print(
+            f"{command}: supply at least one of --bl/--ap/--cp/--csc/--home-csc",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
+    try:
+        package = inspect_package(
+            bl=args.bl,
+            ap=args.ap,
+            cp=args.cp,
+            csc=args.csc,
+            home_csc=args.home_csc,
+            expected_md5=_parse_md5_args(args.md5, command),
+        )
+    except VerificationError as exc:
+        print(f"{command}: {exc}", file=sys.stderr)
+        return EXIT_FAILED
+    for file in package.files():
+        print(
+            f"{file.role:<9} {file.path.name}  integrity={file.integrity}  "
+            f"sha256={file.sha256}  members={len(file.members)}"
+        )
+        for member in file.members:
+            print(f"    {member.name:<32} {member.size:>12} B  md5={member.md5}")
+    binary = package.binary_version if package.binary_version is not None else "?"
+    print(
+        f"model={package.model} pda={package.pda_version} csc={package.csc_version} "
+        f"binary=U{binary} wipe={package.wipe}"
+    )
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "model": package.model,
+                    "pda_version": package.pda_version,
+                    "csc_version": package.csc_version,
+                    "binary_version": package.binary_version,
+                    "wipe": package.wipe,
+                    "files": [
+                        {
+                            "role": f.role,
+                            "path": str(f.path),
+                            "sha256": f.sha256,
+                            "integrity": f.integrity,
+                            "members": [
+                                {
+                                    "name": m.name,
+                                    "size": m.size,
+                                    "md5": m.md5,
+                                    "sha256": m.sha256,
+                                    "compressed": m.compressed,
+                                }
+                                for m in f.members
+                            ],
+                        }
+                        for f in package.files()
+                    ],
+                },
+                indent=2,
+            )
+        )
+    return EXIT_OK
+
+
+def _samsung_plan(args: argparse.Namespace, command: str) -> int:
+    try:
+        pit = parse_pit_file(args.pit)
+        package = inspect_package(
+            bl=args.bl,
+            ap=args.ap,
+            cp=args.cp,
+            csc=args.csc,
+            home_csc=args.home_csc,
+            expected_md5=_parse_md5_args(args.md5, command),
+        )
+        built = build_flash_entries(
+            package,
+            pit,
+            images_dir=args.images_dir,
+            lz4_binary=args.lz4,
+            skip_partitions=tuple(args.skip_partition or ()),
+        )
+        entries = built.entries
+        skipped = built.skipped
+    except (VerificationError, ProtocolError) as exc:
+        print(f"{command}: {exc}", file=sys.stderr)
+        return EXIT_FAILED
+    heimdall_version = _pinned_heimdall_version(args, command)
+    if heimdall_version is None:
+        return EXIT_USAGE
+    plan = SamsungFlashPlan(
+        model=package.model,
+        pda_version=package.pda_version,
+        csc_version=package.csc_version,
+        binary_version=package.binary_version,
+        wipe=package.wipe,
+        skipped=skipped,
+        entries=entries,
+        images_dir=args.images_dir,
+        heimdall_version=heimdall_version,
+        pit_sha256=pit.digest(),
+    )
+    try:
+        write_plan(plan, args.out)
+    except OSError as exc:
+        print(f"{command}: could not write plan: {exc}", file=sys.stderr)
+        return EXIT_FAILED
+    print(
+        f"cairn samsung plan: {len(entries)} entries, wipe={plan.wipe}, "
+        f"plan sha256 {plan.plan_sha256} -> {args.out}"
+    )
+    if plan.wipe:
+        print("This plan WIPES the device. Consent sentence:")
+        print(f"  {wipe_consent_sentence(plan.model, plan.csc_version)}")
+    for entry in entries:
+        print(
+            f"  {entry.partition:<16} <- {entry.from_role}/{entry.member_name} "
+            f"({entry.size} B, sha256 {entry.sha256[:16]}...)"
+        )
+    for skip in skipped:
+        print(f"  SKIP            {skip.role}/{skip.member_name}: {skip.reason}")
+    return EXIT_OK
+
+
+def _pinned_heimdall_version(args: argparse.Namespace, command: str) -> str | None:
+    tool = _heimdall_from(args, command)
+    if tool is None:
+        return None
+    try:
+        return tool.require_pinned_version()
+    except (ToolError, ConfigurationError) as exc:
+        print(f"{command}: {exc}", file=sys.stderr)
+        return None
+
+
+def _validate_resume_journal(journal_path: Path, plan: SamsungFlashPlan) -> None:
+    """Check a prior run's journal licenses skipping the live-PIT read.
+
+    Requirements: the prior run used the same plan hash, its heimdall-flash
+    step was interrupted (started, not completed), and it recorded a live-PIT
+    verification.
+    """
+    if not journal_path.is_file():
+        raise VerificationError(f"resume journal not found: {journal_path}")
+    records = [
+        json.loads(line)
+        for line in journal_path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    sessions = [r for r in records if r.get("kind") == "session"]
+    if not sessions or sessions[-1]["payload"].get("plan_sha256") != plan.plan_sha256:
+        raise VerificationError(
+            f"{journal_path}: the prior run used a different plan; resume only "
+            "from a journal created for this exact plan"
+        )
+    kinds = [(r.get("kind"), (r.get("payload") or {}).get("step")) for r in records]
+    if ("reconciled", "live-pit") not in kinds:
+        raise VerificationError(
+            f"{journal_path}: the prior run recorded no live-PIT verification; "
+            "resume requires it (the device session cannot serve print-pit)"
+        )
+    started = kinds.count(("step_started", "heimdall-flash"))
+    aborted = any(r.get("kind") == "aborted" for r in records)
+    if ("step_done", "heimdall-flash") in kinds and not aborted:
+        raise VerificationError(
+            f"{journal_path}: the prior run's flash already completed; nothing to resume"
+        )
+    if started == 0 and not aborted:
+        raise VerificationError(
+            f"{journal_path}: the prior run never started a heimdall-flash step"
+        )
+
+
+def _samsung_execute(args: argparse.Namespace, command: str) -> int:
+    try:
+        plan = load_plan(args.plan)
+    except VerificationError as exc:
+        print(f"{command}: {exc}", file=sys.stderr)
+        return EXIT_FAILED
+
+    tool = _heimdall_from(args, command)
+    if tool is None:
+        return EXIT_USAGE
+
+    live_pit: Pit | None = None
+    pinned_pit: Pit | None = None
+    pit_digest_check = False
+    resumed_from: str | None = None
+    if args.real:
+        if args.resume_from is not None:
+            # A resumed run cannot print-pit mid-session; the prior journal
+            # must prove the same plan was live-PIT-verified.
+            try:
+                _validate_resume_journal(args.resume_from, plan)
+            except (VerificationError, OSError, json.JSONDecodeError) as exc:
+                print(f"{command}: {exc}", file=sys.stderr)
+                return EXIT_FAILED
+            resumed_from = str(args.resume_from)
+            if args.pit is not None:
+                try:
+                    pinned = parse_pit_text(args.pit.read_text(encoding="utf-8"))
+                except (OSError, ValueError) as exc:
+                    print(f"{command}: --pit could not be parsed: {exc}", file=sys.stderr)
+                    return EXIT_FAILED
+                if pinned.digest() != plan.pit_sha256:
+                    print(
+                        f"{command}: --pit digest does not match the plan's "
+                        "pit_sha256; refusing to size-check against a foreign PIT",
+                        file=sys.stderr,
+                    )
+                    return EXIT_FAILED
+                pinned_pit = pinned
+        else:
+            try:
+                tool.require_pinned_version()
+                live_pit = tool.print_pit()
+                pit_digest_check = True
+            except (ToolError, ConfigurationError, ProtocolError) as exc:
+                print(f"{command}: {exc}", file=sys.stderr)
+                return EXIT_FAILED
+
+    try:
+        result = execute_samsung(
+            plan,
+            transport=tool if args.real else SimulatedHeimdall(),
+            real=args.real,
+            journal_path=args.journal,
+            consent=args.consent,
+            device_model=args.device_model,
+            device_binary_floor=args.device_binary_floor,
+            live_pit=live_pit,
+            pit_digest_check=pit_digest_check,
+            already_flashed=frozenset(
+                p.strip() for p in args.already_flashed.split(",") if p.strip()
+            ),
+            resumed_from=resumed_from,
+            pinned_pit=pinned_pit,
+            stop_after=args.stop_after,
+        )
+    except SamsungRefused as exc:
+        print(f"{command}: {exc}", file=sys.stderr)
+        return EXIT_UNKNOWN
+    except (ToolError, VerificationError, ProtocolError) as exc:
+        print(f"{command}: {exc}", file=sys.stderr)
+        return EXIT_FAILED
+
+    mode = "SIMULATED" if result.simulated else "REAL"
+    if not result.ok:
+        print(
+            f"{command}: partial run [{mode}]: {len(result.flashed)} partitions "
+            f"written so far (operator stop-after cap); continue with "
+            f"--already-flashed {','.join(result.flashed)}; journal {result.journal_path}"
+        )
+        if args.json:
+            print(
+                json.dumps(
+                    {
+                        "simulated": result.simulated,
+                        "ok": False,
+                        "flashed": list(result.flashed),
+                        "journal": str(result.journal_path),
+                        "duration_s": result.duration_s,
+                    },
+                    indent=2,
+                )
+            )
+        return EXIT_FAILED
+    print(
+        f"cairn samsung execute [{mode}]: flashed {len(result.flashed)} partitions "
+        f"in {result.duration_s:.1f}s; journal {result.journal_path}"
+    )
+    if result.simulated:
+        print("No device was touched: this was a simulator rehearsal (ADR-027).")
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "simulated": result.simulated,
+                    "ok": result.ok,
+                    "flashed": list(result.flashed),
+                    "journal": str(result.journal_path),
+                    "duration_s": result.duration_s,
+                },
+                indent=2,
+            )
+        )
+    return EXIT_OK
 
 
 if __name__ == "__main__":

@@ -79,13 +79,17 @@ class _BoundedBuffer:
         return self._data.decode("utf-8", errors="replace")
 
 
-def _drain(stream: IO[bytes], buffer: _BoundedBuffer) -> None:
+def _drain(stream: IO[bytes], buffer: _BoundedBuffer, tee: IO[bytes] | None = None) -> None:
     try:
         while True:
             chunk = stream.read(_READ_CHUNK_BYTES)
             if not chunk:
                 break
             buffer.append(chunk)
+            if tee is not None:
+                with contextlib.suppress(OSError, ValueError):
+                    tee.write(chunk)
+                    tee.flush()
     except (OSError, ValueError):
         return
     finally:
@@ -151,6 +155,7 @@ class ToolRunner:
         extra_env: Mapping[str, str] | None = None,
         cwd: Path | None = None,
         stdin_bytes: bytes | None = None,
+        tee_path: Path | None = None,
     ) -> ToolResult:
         if not argv:
             raise ValueError("argv must not be empty")
@@ -186,38 +191,48 @@ class ToolRunner:
 
         stdout_buffer = _BoundedBuffer(self._max_output_bytes)
         stderr_buffer = _BoundedBuffer(self._max_output_bytes)
-        stdout_thread = threading.Thread(
-            target=_drain, args=(process.stdout, stdout_buffer), daemon=True
-        )
-        stderr_thread = threading.Thread(
-            target=_drain, args=(process.stderr, stderr_buffer), daemon=True
-        )
-        stdout_thread.start()
-        stderr_thread.start()
-
-        if stdin_bytes is not None and process.stdin is not None:
-            stdin_thread = threading.Thread(
-                target=_write_stdin, args=(process.stdin, stdin_bytes), daemon=True
+        # Optional live tee: every drained chunk is appended to this file as it
+        # arrives, so an operator (or the runbook) can watch a long transfer's
+        # progress in real time instead of waiting for process exit.
+        # Closed in the finally below; it must span the drain threads.
+        tee_handle = open(tee_path, "ab") if tee_path is not None else None  # noqa: SIM115
+        try:
+            stdout_thread = threading.Thread(
+                target=_drain, args=(process.stdout, stdout_buffer, tee_handle), daemon=True
             )
-            stdin_thread.start()
+            stderr_thread = threading.Thread(
+                target=_drain, args=(process.stderr, stderr_buffer, tee_handle), daemon=True
+            )
+            stdout_thread.start()
+            stderr_thread.start()
 
-        deadline = None if timeout_s == 0 else started + timeout_s
-        timed_out = False
-        cancelled = False
-        while True:
-            try:
-                process.wait(timeout=0.05)
-                break
-            except subprocess.TimeoutExpired:
-                pass
-            if cancel is not None and cancel.is_set():
-                cancelled = True
-                _stop(process)
-                break
-            if deadline is not None and time.monotonic() >= deadline:
-                timed_out = True
-                _stop(process)
-                break
+            if stdin_bytes is not None and process.stdin is not None:
+                stdin_thread = threading.Thread(
+                    target=_write_stdin, args=(process.stdin, stdin_bytes), daemon=True
+                )
+                stdin_thread.start()
+
+            deadline = None if timeout_s == 0 else started + timeout_s
+            timed_out = False
+            cancelled = False
+            while True:
+                try:
+                    process.wait(timeout=0.05)
+                    break
+                except subprocess.TimeoutExpired:
+                    pass
+                if cancel is not None and cancel.is_set():
+                    cancelled = True
+                    _stop(process)
+                    break
+                if deadline is not None and time.monotonic() >= deadline:
+                    timed_out = True
+                    _stop(process)
+                    break
+        finally:
+            if tee_handle is not None:
+                with contextlib.suppress(OSError):
+                    tee_handle.close()
 
         stdout_thread.join(timeout=_THREAD_JOIN_S)
         stderr_thread.join(timeout=_THREAD_JOIN_S)

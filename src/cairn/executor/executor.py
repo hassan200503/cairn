@@ -1,10 +1,13 @@
-"""Simulator-gated plan executor with a write-ahead journal.
+"""Plan executor with a write-ahead journal and a transport seam.
 
-This is the first module in Cairn that can issue write verbs (flash, erase,
-reboot, update-super). It is deliberately impossible to point at a real device:
-the only transport it accepts is the transcript simulator, so every execution is
-labelled ``SIMULATED`` and is never device evidence. The write path to real
-hardware stays gated behind T15 (Recovery Kit) and the M6 gate.
+This is the module that can issue write verbs (flash, erase, reboot,
+update-super). Which transport may be wired in is a deliberate decision, not an
+accident of typing: the default request is ``simulated=True`` and the only
+transport this module defines is the transcript simulator, so every simulated
+execution is labelled ``SIMULATED`` and is never device evidence (ADR-027). The
+real fastboot transport lives in ``real_transport.py`` (ADR-032) and a real run
+(``simulated=False``) is additionally refused unless the pre-approval safety
+verdict is TRUE — UNKNOWN evidence never authorizes a real write.
 
 Execution is fail-closed in three layers:
 
@@ -76,6 +79,8 @@ class Idempotency(StrEnum):
 
 class WriteTransport(Protocol):
     """The single seam through which the executor may issue a write verb."""
+
+    simulated: bool
 
     def run_write(
         self,
@@ -162,9 +167,9 @@ class SafetyGate:
     """The pre-approval safety verdict the executor must respect.
 
     ``verdict`` is the tri-state overall of the safety report: FALSE refuses
-    always; UNKNOWN is executable only because the only transport is the
-    simulator and the whole run stays labelled SIMULATED; TRUE (a real READY
-    session) is the case a future real-device transport will require.
+    always; UNKNOWN is executable only in the simulator and the whole run stays
+    labelled SIMULATED; TRUE (a real READY session) is required by the real
+    transport (ADR-032).
     """
 
     verdict: Tri
@@ -183,6 +188,9 @@ class ExecutionRequest:
     transport: WriteTransport
     staging_dir: Path
     timeout_s: float = DEFAULT_STEP_TIMEOUT_S
+    simulated: bool = True
+    """False only for a real-device run; a real run additionally demands a TRUE
+    safety verdict (ADR-032) and is labelled REAL in every result and journal."""
 
 
 CrashHook = Callable[[JournalRecord], None]
@@ -215,7 +223,7 @@ def _open_journal(
         "schema_version": 1,
         "plan_sha256": request.plan.plan_sha256,
         "package_sha256": request.plan.package_sha256,
-        "simulated": True,
+        "simulated": request.simulated,
         "steps": [step.number for step in request.plan.steps],
     }
     if path.exists():
@@ -283,14 +291,20 @@ def _getvar_value(result: ToolResult, name: str) -> str | None:
     return None
 
 
-def _reconcile_vab(transport: object, journal: Journal, timeout_s: float) -> ExecuteResult | None:
+def _reconcile_vab(
+    transport: object,
+    journal: Journal,
+    *,
+    timeout_s: float,
+    simulated: bool,
+) -> ExecuteResult | None:
     """Read-only pre-write reconciliation of slot and merge state (SR-010).
 
     Runs only when the transport exposes ``read_var``. A mid-merge
     ``snapshot-update-status`` is a never-overridable FALSE and aborts before
-    the first write; an unreadable or unrecognized value is UNKNOWN, which in
-    the simulator-only executor is journaled as a warning and does not block
-    (consistent with the SafetyGate semantics).
+    the first write. In the simulator an unreadable or unrecognized value is
+    journaled as a warning; a real run aborts on UNKNOWN too, because a real
+    write may never proceed on unreadable state (ADR-032).
     """
     read_var = getattr(transport, "read_var", None)
     payload: dict[str, object] = {"checks": {}}
@@ -299,7 +313,19 @@ def _reconcile_vab(transport: object, journal: Journal, timeout_s: float) -> Exe
         checks["transport"] = "transport exposes no read seam; reconciliation skipped (UNKNOWN)"
         payload["checks"] = checks
         journal.append(JournalKind.RECONCILED, payload)
-        return None
+        if simulated:
+            return None
+        journal.append(
+            JournalKind.ABORTED,
+            {"reason": "a real run requires a read seam for pre-write reconciliation"},
+        )
+        return ExecuteResult(
+            verdict=Tri.FALSE,
+            simulated=False,
+            completed=False,
+            reason="refused before the first write: no read seam for pre-write reconciliation",
+            steps=(),
+        )
     if not callable(read_var):
         raise ExecutorRefused("transport read seam is not callable")
     # Imported here: cairn.vab.flows imports this module, so a module-level
@@ -310,20 +336,20 @@ def _reconcile_vab(transport: object, journal: Journal, timeout_s: float) -> Exe
     merge_result = read_var("snapshot-update-status", timeout_s=timeout_s)
     slot_value = _getvar_value(slot_result, "current-slot") if slot_result.ok else None
     merge_value = _getvar_value(merge_result, "snapshot-update-status") if merge_result.ok else None
-    merge_read = classify_snapshot_status(merge_value, simulated=True)
+    merge_read = classify_snapshot_status(merge_value, simulated=simulated)
     checks["current-slot"] = {"ok": slot_result.ok, "value": slot_value}
     checks["snapshot-update-status"] = merge_read.to_dict()
     payload["checks"] = checks
     journal.append(JournalKind.RECONCILED, payload)
 
-    if merge_read.state is Tri.FALSE:
+    if merge_read.state is Tri.FALSE or (not simulated and merge_read.state is Tri.UNKNOWN):
         journal.append(
             JournalKind.ABORTED,
-            {"reason": f"SR-010 mid-merge state: {merge_read.detail}"},
+            {"reason": f"SR-010 pre-write state: {merge_read.detail}"},
         )
         return ExecuteResult(
             verdict=Tri.FALSE,
-            simulated=True,
+            simulated=simulated,
             completed=False,
             reason=f"refused before the first write: {merge_read.detail}",
             steps=(),
@@ -342,6 +368,24 @@ def _check_gates(request: ExecutionRequest) -> None:
     if request.approval.state is not Tri.TRUE:
         reasons = "; ".join(request.approval.reasons) or "no detail"
         raise ExecutorRefused(f"approval token did not verify: {reasons}")
+    declared_simulated = getattr(request.transport, "simulated", None)
+    if not isinstance(declared_simulated, bool):
+        raise ExecutorRefused(
+            "transport must declare simulated=True or simulated=False; refusing an "
+            "unclassified transport"
+        )
+    if declared_simulated != request.simulated:
+        raise ExecutorRefused(
+            f"transport declares simulated={declared_simulated} but the request declares "
+            f"simulated={request.simulated}; refusing a contradictory run"
+        )
+    if not request.simulated and request.safety.verdict is not Tri.TRUE:
+        # A real write may never proceed on UNKNOWN evidence; the simulator can
+        # because every run it produces is labelled SIMULATED (ADR-027, ADR-032).
+        blocking = ", ".join(request.safety.blocking) or "no detail"
+        raise ExecutorRefused(
+            f"a real-device run requires a TRUE safety verdict; blocking: {blocking}"
+        )
 
 
 def _step_journal_state(journal: Journal) -> dict[int, str]:
@@ -460,18 +504,23 @@ def execute_plan(
     *,
     crash_hook: CrashHook | None = None,
 ) -> ExecuteResult:
-    """Run the plan against the simulator with journal-guarded resume."""
+    """Run the plan against the request's transport with journal-guarded resume."""
     _check_gates(request)
     journal = _open_journal(journal_path, request, crash_hook)
     step_states = _step_journal_state(journal)
     outcomes: list[StepOutcome] = []
 
-    refused = _reconcile_vab(request.transport, journal, timeout_s=request.timeout_s)
+    refused = _reconcile_vab(
+        request.transport,
+        journal,
+        timeout_s=request.timeout_s,
+        simulated=request.simulated,
+    )
     _crash_point(crash_hook, journal.last)
     if refused is not None:
         return ExecuteResult(
             verdict=refused.verdict,
-            simulated=True,
+            simulated=request.simulated,
             completed=False,
             reason=refused.reason,
             steps=refused.steps,
@@ -508,7 +557,7 @@ def execute_plan(
             _crash_point(crash_hook, journal.last)
             return ExecuteResult(
                 verdict=Tri.UNKNOWN,
-                simulated=True,
+                simulated=request.simulated,
                 completed=False,
                 reason=(
                     f"step {step.number} failed in a previous run; the fallback is "
@@ -529,7 +578,7 @@ def execute_plan(
             _crash_point(crash_hook, journal.last)
             return ExecuteResult(
                 verdict=Tri.UNKNOWN,
-                simulated=True,
+                simulated=request.simulated,
                 completed=False,
                 reason=(
                     f"step {step.number} ({step.action.value}) was interrupted mid-run; it is "
@@ -560,7 +609,7 @@ def execute_plan(
             _crash_point(crash_hook, journal.last)
             return ExecuteResult(
                 verdict=Tri.FALSE,
-                simulated=True,
+                simulated=request.simulated,
                 completed=False,
                 reason=(
                     f"step {step.number} ({step.action.value}) raised a tool error: {exc}; "
@@ -586,7 +635,7 @@ def execute_plan(
             _crash_point(crash_hook, journal.last)
             return ExecuteResult(
                 verdict=Tri.FALSE,
-                simulated=True,
+                simulated=request.simulated,
                 completed=False,
                 reason=(
                     f"step {step.number} ({step.action.value}) failed with exit code "
@@ -609,7 +658,7 @@ def execute_plan(
                 action=step.action.value,
                 partition=step.partition,
                 state="done",
-                detail="simulated write completed",
+                detail="write completed" if not request.simulated else "simulated write completed",
                 exit_code=result.exit_code,
             )
         )
@@ -619,12 +668,19 @@ def execute_plan(
         {"steps_done": len(request.plan.steps), "steps_total": len(request.plan.steps)},
     )
     _crash_point(crash_hook, journal.last)
+    reason = (
+        "every plan step completed in the simulator; this run is SIMULATED, not device evidence"
+        if request.simulated
+        else (
+            "every plan step completed against the real device; verification is V0 "
+            "(fastboot exited OKAY; partition contents were not read back)"
+        )
+    )
     return ExecuteResult(
         verdict=Tri.TRUE,
-        simulated=True,
+        simulated=request.simulated,
         completed=True,
-        reason="every plan step completed in the simulator; this run is SIMULATED, "
-        "not device evidence",
+        reason=reason,
         steps=tuple(outcomes),
         journal_path=journal.path,
     )
@@ -636,12 +692,15 @@ def _crash_point(hook: CrashHook | None, record: JournalRecord | None) -> None:
 
 
 class SimulatedFastbootTransport:
-    """The only transport that can issue write verbs.
+    """The transcript-simulator transport.
 
     It is constructed exclusively from a prepared *simulated* fastboot
-    invocation; a resolved real fastboot binary raises ``ExecutorRefused``. There
-    is no code path from a real tool to a write verb anywhere in this module.
+    invocation; a resolved real fastboot binary raises ``ExecutorRefused``. The
+    executor cross-checks this declared simulation flag against the request so a
+    real transport cannot be mislabelled as simulated (ADR-027, ADR-032).
     """
+
+    simulated = True
 
     def __init__(
         self,

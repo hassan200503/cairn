@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import zipfile
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -168,9 +169,11 @@ class FakeTransport(WriteTransport):
         device: FakeDevice,
         *,
         fail_partitions: frozenset[str] = frozenset(),
+        simulated: bool = True,
     ) -> None:
         self.device = device
         self.fail_partitions = fail_partitions
+        self.simulated = simulated
         self.calls: list[tuple[str, ...]] = []
 
     def run_write(self, step: object, *, image_path: Path | None, timeout_s: float) -> ToolResult:
@@ -562,8 +565,9 @@ class ReconcilingTransport(FakeTransport):
         merge_state: str = "none",
         current_slot: str = "a",
         readable: bool = True,
+        simulated: bool = True,
     ) -> None:
-        super().__init__(device)
+        super().__init__(device, simulated=simulated)
         self._merge_state = merge_state
         self._current_slot = current_slot
         self._readable = readable
@@ -726,3 +730,156 @@ def test_journal_append_refuses_to_grow_past_the_byte_limit(tmp_path: Path) -> N
             journal.append(JournalKind.STEP_DONE, {"number": 1})
     finally:
         journal_module.MAX_JOURNAL_BYTES = original
+
+
+# ---------------------------------------------------------------------------
+# Real fastboot transport (ADR-032)
+# ---------------------------------------------------------------------------
+
+
+class _RecordingRunner:
+    """Stand-in for ToolRunner that records argv and returns scripted results."""
+
+    def __init__(self, ok: bool = True) -> None:
+        self.argvs: list[tuple[str, ...]] = []
+        self._ok = ok
+
+    def run(self, argv, *, timeout_s, **_kwargs):
+        self.argvs.append(tuple(argv))
+        return ToolResult(
+            argv=tuple(argv),
+            exit_code=0 if self._ok else 1,
+            stdout="OKAY" if self._ok else "",
+            stderr="" if self._ok else "FAILED (remote: 'test')",
+            duration_s=0.0,
+        )
+
+
+def test_real_transport_refuses_a_simulated_prepared() -> None:
+    from cairn.adapters.prepare import PreparedFastboot
+    from cairn.executor.real_transport import RealFastbootTransport
+
+    prepared = PreparedFastboot(
+        client=None,  # type: ignore[arg-type]
+        tool_payload={"simulated": True},
+        tool_report=None,
+        simulated=True,
+        prefix=("python", "-m", "cairn.sim.fastboot_sim"),
+        extra_env=None,
+        label="simulated transcript",
+    )
+    with pytest.raises(ExecutorRefused, match="real fastboot"):
+        RealFastbootTransport.from_prepared(prepared)
+
+
+def test_real_transport_builds_fastboot_argv_with_serial(env) -> None:
+    from cairn.executor.real_transport import RealFastbootTransport
+
+    plan, _, _, _ = env
+    runner = _RecordingRunner()
+    transport = RealFastbootTransport(
+        fastboot=Path("tools/fastboot.exe"),
+        serial="SERIAL123",
+        runner=runner,  # type: ignore[arg-type]
+    )
+    flash_step = next(step for step in plan.steps if step.action is PlanAction.FLASH)
+    image = Path("stage/boot.img")
+    result = transport.run_write(flash_step, image_path=image, timeout_s=10.0)
+
+    assert result.exit_code == 0
+    assert runner.argvs[0][0] == str(Path("tools/fastboot.exe"))
+    assert runner.argvs[0][1:3] == ("-s", "SERIAL123")
+    assert ("flash", flash_step.partition, str(image))[0] == "flash"
+
+    read = transport.read_var("current-slot", timeout_s=5.0)
+    assert read.exit_code == 0
+    assert runner.argvs[-1] == (
+        str(Path("tools/fastboot.exe")),
+        "-s",
+        "SERIAL123",
+        "getvar",
+        "current-slot",
+    )
+
+    with pytest.raises(ExecutorRefused, match="invalid getvar name"):
+        transport.read_var("bad name", timeout_s=5.0)
+
+
+def test_real_run_requires_a_true_safety_verdict(env, tmp_path) -> None:
+    _, _, _, tmp_path = env
+    request = _request(
+        env,
+        FakeTransport(FakeDevice()),
+        safety=SafetyGate(verdict=Tri.UNKNOWN, blocking=("SR-013",)),
+    )
+    real_request = replace(request, simulated=True)
+    assert execute_plan(real_request, tmp_path / "j1.jsonl").verdict is Tri.TRUE
+
+    real_request = replace(
+        request,
+        transport=FakeTransport(FakeDevice(), simulated=False),
+        simulated=False,
+    )
+    with pytest.raises(ExecutorRefused, match="TRUE safety verdict"):
+        execute_plan(real_request, tmp_path / "j2.jsonl")
+
+
+def test_transport_simulation_mismatch_is_refused(env, tmp_path) -> None:
+    _, _, _, tmp_path = env
+    simulated_request = _request(env, FakeTransport(FakeDevice(), simulated=False))
+    with pytest.raises(ExecutorRefused, match="transport declares simulated=False"):
+        execute_plan(simulated_request, tmp_path / "j1.jsonl")
+
+    real_request = replace(
+        _request(env, FakeTransport(FakeDevice(), simulated=True)),
+        simulated=False,
+    )
+    with pytest.raises(ExecutorRefused, match="transport declares simulated=True"):
+        execute_plan(real_request, tmp_path / "j2.jsonl")
+
+
+def test_real_transport_refuses_to_be_labelled_simulated(env, tmp_path) -> None:
+    from cairn.executor.real_transport import RealFastbootTransport
+
+    _, _, _, tmp_path = env
+    transport = RealFastbootTransport(fastboot=Path("tools/fastboot.exe"))
+    request = _request(env, transport)
+    with pytest.raises(ExecutorRefused, match="transport declares simulated=False"):
+        execute_plan(request, tmp_path / "j.jsonl")
+
+
+def test_real_run_labels_results_and_journal_as_real(env, tmp_path) -> None:
+    _, _, _, tmp_path = env
+    transport = ReconcilingTransport(
+        FakeDevice(), merge_state="none", current_slot="a", simulated=False
+    )
+    journal_path = tmp_path / "journal.jsonl"
+    request = replace(_request(env, transport), simulated=False)
+
+    result = execute_plan(request, journal_path)
+
+    assert result.verdict is Tri.TRUE
+    assert result.completed
+    assert result.simulated is False
+    assert "V0" in result.reason
+    assert "V2" not in result.reason
+    assert all(step.detail == "write completed" for step in result.steps)
+    journal = Journal.load(journal_path)
+    session = journal.records[0]
+    assert session.payload["simulated"] is False
+
+
+def test_real_run_aborts_on_an_unreadable_merge_state_before_any_write(env, tmp_path) -> None:
+    _, _, _, tmp_path = env
+    device = FakeDevice()
+    transport = ReconcilingTransport(device, readable=False, simulated=False)
+    journal_path = tmp_path / "journal.jsonl"
+    request = replace(_request(env, transport), simulated=False)
+
+    result = execute_plan(request, journal_path)
+
+    assert result.verdict is Tri.FALSE
+    assert not result.completed
+    assert device.flashed == {}
+    journal = Journal.load(journal_path)
+    assert journal.records[-1].kind is JournalKind.ABORTED

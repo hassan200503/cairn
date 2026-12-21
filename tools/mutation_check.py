@@ -48,6 +48,7 @@ RULE_TEST_FILES = [
     "tests/test_dynpart.py",
     "tests/test_snapshot_flows.py",
     "tests/test_wizard.py",
+    "tests/test_samsung.py",
 ]
 APPROVAL_TEST_FILES = [
     "tests/test_approval.py",

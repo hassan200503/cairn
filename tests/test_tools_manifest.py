@@ -23,6 +23,17 @@ def test_parse_fastboot_version() -> None:
     assert parse_tool_version(text) == "37.0.3"
 
 
+def test_parse_adb_version_prefers_the_platform_tools_line() -> None:
+    # adb's first line is the frozen wire-protocol version; the platform-tools
+    # version is the line-start "Version 37.0.3-…" line (HF-0001).
+    text = (
+        "Android Debug Bridge version 1.0.41\n"
+        "Version 37.0.3-16887417\n"
+        "Installed as C:\\platform-tools\\adb.exe"
+    )
+    assert parse_tool_version(text) == "37.0.3"
+
+
 def test_parse_tool_version_without_digits() -> None:
     assert parse_tool_version("no version here") is None
 

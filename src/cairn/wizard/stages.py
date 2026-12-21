@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from dataclasses import replace as dataclass_replace
@@ -37,6 +38,7 @@ from cairn.core.evidence import Evidence, EvidenceSource
 from cairn.core.tristate import Tri
 from cairn.host.doctor import SOAK_ATTEMPTS_DEFAULT, HostDoctor
 from cairn.package.archive import PackageError, PackageManifest, load_package, sha256_file
+from cairn.package.fastboot_info import UpdateSuperCommand
 from cairn.plan.planner import (
     Plan,
     PlanError,
@@ -47,6 +49,7 @@ from cairn.plan.planner import (
 )
 from cairn.provenance.avb import (
     AvbError,
+    AvbSignature,
     VbmetaImage,
     load_vbmeta,
     verify_vbmeta_chain,
@@ -58,6 +61,15 @@ from cairn.provenance.hash_index import (
     ProvenanceResult,
     load_hash_index,
     verify_manifest,
+)
+from cairn.recovery.assets import readiness_check, verify_assets
+from cairn.recovery.vault import (
+    Vault,
+    VaultDevice,
+    VaultDeviceMismatch,
+    VaultError,
+    load_vault,
+    restore_check,
 )
 from cairn.rollback.device import DeviceRollbackRead, read_stored_rollback_indexes
 from cairn.rollback.oracle import (
@@ -74,6 +86,13 @@ from cairn.safety.engine import (
     SafetyReport,
 )
 from cairn.tools.runner import ToolRunner
+from cairn.vab.dynpart import (
+    MODE_BOOTLOADER,
+    MODE_FASTBOOTD,
+    DynPartError,
+    read_dynpart,
+)
+from cairn.vab.merge_state import read_merge_state
 from cairn.wizard.session import (
     ApprovalBundle,
     DeviceRecord,
@@ -104,6 +123,7 @@ class WizardOptions:
     stored: Mapping[int, int] = field(default_factory=dict)
     slot_policy: SlotPolicy = SlotPolicy.CURRENT
     rollback_slot: str | None = None
+    mode: str | None = None
     wipe: bool = False
     retrofit_force: bool = False
     tools: tuple[ToolBinding, ...] = ()
@@ -111,6 +131,11 @@ class WizardOptions:
     approval_key: Path | None = None
     resume: bool = False
     force: bool = False
+    recovery_asset: Path | None = None
+    recovery_sha256: str | None = None
+    last_resort: str | None = None
+    vault: Path | None = None
+    vault_passphrase_file: Path | None = None
 
 
 @dataclass(slots=True)
@@ -128,9 +153,14 @@ class WizardRun:
     vbmeta: VbmetaImage | None = None
     chain: Mapping[str, VbmetaImage] = field(default_factory=dict)
     avb_check: CheckState | None = None
+    lock_key_check: CheckState | None = None
     rollback_read: DeviceRollbackRead | None = None
     rollback_report: RollbackReport | None = None
     rollback_check: CheckState | None = None
+    merge_state: CheckState | None = None
+    dynpart_mode: CheckState | None = None
+    recovery_readiness: CheckState | None = None
+    vault_backup: CheckState | None = None
     plan: Plan | None = None
     pre_safety: SafetyReport | None = None
     bundle: ApprovalBundle | None = None
@@ -374,6 +404,78 @@ def _anchored_key(run: WizardRun) -> tuple[bytes | None, str | None, str | None]
     return entry.trusted_key, entry.source, catalog_sha256
 
 
+def _lock_key_check(
+    signature: AvbSignature,
+    *,
+    lock: Evidence[str] | None,
+    expected_key: bytes,
+    key_source: str | None,
+    catalog_sha256: str | None,
+    avb_evidence_ids: tuple[str, ...],
+    now: datetime,
+) -> CheckState:
+    """Combine a probed lock state with an expected-key match for SR-013.
+
+    The offline ``avb key-check`` command is a caller-supplied diagnostic and is
+    not SR-013 evidence. Here the lock state comes from the wizard's probe stage
+    (or a reused probed record), and the expected key is either caller-supplied
+    or anchored by the catalog to the probed fingerprint. The catalog and key are
+    still caller-supplied inputs, so the check carries that warning.
+    """
+    key_matches = hmac.compare_digest(signature.key_blob, expected_key)
+    if signature.valid is False and key_matches:
+        state = Tri.FALSE
+        detail = "VBMeta signature is invalid; key trust cannot be established"
+    elif signature.valid is None:
+        state = Tri.UNKNOWN
+        detail = "unsigned VBMeta has no signature to compare"
+    elif lock is None:
+        state = Tri.UNKNOWN
+        detail = "device lock state is unavailable; key trust cannot be interpreted"
+    elif not lock.is_usable(now):
+        state = Tri.UNKNOWN
+        detail = "lock-state evidence is stale, inferred, or from another boot"
+    elif lock.state is Tri.UNKNOWN:
+        state = Tri.UNKNOWN
+        detail = "device lock state is unknown; key trust cannot be interpreted"
+    elif key_matches:
+        state = Tri.TRUE
+        detail = (
+            "locked device and the image key matches the expected key"
+            if lock.state is Tri.FALSE
+            else "unlocked device and the image key matches the expected key"
+        )
+    elif lock.state is Tri.FALSE:
+        state = Tri.FALSE
+        detail = "locked device and the image key does not match the expected key"
+    else:
+        state = Tri.UNKNOWN
+        detail = "unlocked device and the image key does not match the expected key"
+
+    warnings: list[str] = []
+    if lock is not None and lock.state is Tri.TRUE:
+        warnings.append("device is unlocked; the key match is not enforced by lock state")
+    if key_source is None:
+        warnings.append("the expected key is caller-supplied and not device-bound")
+    else:
+        warnings.append(
+            "the expected key came from a caller-supplied catalog entry, not device evidence"
+        )
+    evidence_ids = list(avb_evidence_ids)
+    if lock is not None:
+        evidence_ids.append(lock.evidence_id)
+    if catalog_sha256 is not None and key_source is not None:
+        evidence_ids.append(_stable_id("catalog", catalog_sha256, key_source))
+    else:
+        evidence_ids.append(_stable_id("key", signature.key_sha256, "caller"))
+    return CheckState(
+        state=state,
+        detail=detail,
+        evidence_ids=tuple(evidence_ids),
+        warnings=tuple(warnings),
+    )
+
+
 def stage_avb(run: WizardRun, *, now: datetime) -> StageResult:
     options = run.options
     if options.vbmeta is None:
@@ -452,6 +554,22 @@ def stage_avb(run: WizardRun, *, now: datetime) -> StageResult:
         warnings = check.warnings
         outcome = StageOutcome.PASS
     run.avb_check = check
+    if expected_key is not None:
+        run.lock_key_check = _lock_key_check(
+            signature,
+            lock=run.lock_evidence,
+            expected_key=expected_key,
+            key_source=anchored_source,
+            catalog_sha256=catalog_sha256,
+            avb_evidence_ids=check.evidence_ids,
+            now=now,
+        )
+        payload["lock_key"] = {
+            "state": run.lock_key_check.state.name,
+            "detail": run.lock_key_check.detail,
+            "evidence_ids": list(run.lock_key_check.evidence_ids),
+            "warnings": list(run.lock_key_check.warnings),
+        }
     return StageResult(
         stage="avb",
         outcome=outcome,
@@ -571,6 +689,271 @@ def stage_rollback(run: WizardRun, *, runner: ToolRunner, now: datetime) -> Stag
     )
 
 
+def _job_mode(run: WizardRun) -> str:
+    """Derive the required flash mode from the package and the operator.
+
+    A package whose fastboot-info carries update-super needs fastbootd. Any
+    other package defaults to the bootloader mode; on a dynamic-partition
+    device that combination is UNKNOWN and blocks (SR-011), never permissive.
+    The operator can state the mode explicitly with --mode.
+    """
+    explicit = run.options.mode
+    if explicit is not None:
+        normalized = explicit.strip().lower()
+        if normalized not in (MODE_FASTBOOTD, MODE_BOOTLOADER):
+            raise DynPartError(f"unknown --mode {explicit!r}; use fastbootd or bootloader")
+        return normalized
+    manifest = run.manifest
+    if (
+        manifest is not None
+        and manifest.fastboot_info is not None
+        and any(
+            isinstance(command, UpdateSuperCommand) for command in manifest.fastboot_info.commands
+        )
+    ):
+        return MODE_FASTBOOTD
+    return MODE_BOOTLOADER
+
+
+def stage_vab(run: WizardRun, *, runner: ToolRunner, now: datetime) -> StageResult:
+    """Read the Virtual A/B merge state and the dynamic-partition mode (SR-010/011).
+
+    Both reads are single read-only getvars through the transport's read-only
+    seam; they are safe on a real device. A FALSE merge state is never
+    overridable; an unreadable state stays UNKNOWN and blocks the plan.
+    """
+    del now  # merge/dynpart reads carry no timestamped evidence of their own
+    try:
+        job_mode = _job_mode(run)
+    except DynPartError as exc:
+        return StageResult("vab", StageOutcome.FAIL, str(exc))
+    prepared = _ensure_prepared(run, runner)
+    if prepared is None:
+        return StageResult(
+            "vab",
+            StageOutcome.BLOCKED,
+            run.prepare_error or "fastboot is unavailable; the VAB state was not read",
+        )
+    simulated = prepared.simulated
+    merge = read_merge_state(prepared.client, serial=run.options.serial, simulated=simulated)
+    dynpart = read_dynpart(
+        prepared.client,
+        job_mode=job_mode,
+        serial=run.options.serial,
+        simulated=simulated,
+    )
+    run.merge_state = CheckState(
+        state=merge.state,
+        detail=merge.detail,
+        evidence_ids=(_stable_id("merge-state", merge.state.name, merge.detail),),
+        warnings=merge.warnings,
+    )
+    run.dynpart_mode = CheckState(
+        state=dynpart.state,
+        detail=dynpart.detail,
+        evidence_ids=(_stable_id("dynpart", dynpart.state.name, dynpart.detail),),
+        warnings=dynpart.warnings,
+    )
+    payload = {
+        "job_mode": job_mode,
+        "merge_state": merge.to_dict(),
+        "dynpart": dynpart.to_dict(),
+    }
+    if merge.state is Tri.FALSE or dynpart.state is Tri.FALSE:
+        outcome = StageOutcome.FAIL
+        detail = "; ".join(
+            check.detail
+            for check in (run.merge_state, run.dynpart_mode)
+            if check.state is Tri.FALSE
+        )
+    elif simulated:
+        outcome = StageOutcome.SIMULATED
+        detail = "simulated VAB reads; this is not device evidence"
+    elif merge.state is Tri.TRUE and dynpart.state is Tri.TRUE:
+        outcome = StageOutcome.PASS
+        detail = "merge state is none and the flash mode matches the device"
+    else:
+        outcome = StageOutcome.BLOCKED
+        detail = "; ".join(
+            check.detail
+            for check in (run.merge_state, run.dynpart_mode)
+            if check.state is not Tri.TRUE
+        )
+    return StageResult(
+        stage="vab",
+        outcome=outcome,
+        detail=detail,
+        input_fingerprint=vab_fingerprint(run.options),
+        evidence_ids=run.merge_state.evidence_ids + run.dynpart_mode.evidence_ids,
+        warnings=(*merge.warnings, *dynpart.warnings),
+        payload=payload,
+    )
+
+
+def vab_fingerprint(options: WizardOptions) -> str:
+    return _fingerprint(
+        "vab",
+        options.mode or "",
+        options.serial or "",
+        str(options.simulate),
+    )
+
+
+def _vault_passphrase(options: WizardOptions) -> str:
+    if options.vault_passphrase_file is not None:
+        try:
+            passphrase = options.vault_passphrase_file.read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeDecodeError) as exc:
+            raise WizardError(f"cannot read the vault passphrase file: {exc}") from exc
+        if not passphrase:
+            raise WizardError("the vault passphrase file is empty")
+        return passphrase
+    passphrase = os.environ.get("CAIRN_VAULT_PASSPHRASE", "")
+    if not passphrase:
+        raise WizardError(
+            "no vault passphrase; pass --vault-passphrase-file or set CAIRN_VAULT_PASSPHRASE"
+        )
+    return passphrase
+
+
+def _vault_device_from_record(record: DeviceRecord | None) -> VaultDevice | None:
+    if record is None:
+        return None
+    facts = record.facts or {}
+    product = facts.get("product")
+    if not product or record.serial_sha256 is None or record.fingerprint_sha256 is None:
+        return None
+    try:
+        return VaultDevice(
+            product=product,
+            serial_sha256=record.serial_sha256,
+            fingerprint_sha256=record.fingerprint_sha256,
+        )
+    except VaultError:
+        return None
+
+
+def _vault_matches_device(vault: Vault, target: VaultDevice) -> bool:
+    try:
+        return restore_check(vault, target)
+    except VaultDeviceMismatch:
+        return False
+
+
+def stage_recovery(run: WizardRun, *, now: datetime) -> StageResult:
+    """Verify recovery assets (SR-008) and the device-bound vault backup (SR-009).
+
+    Both checks are host-side: hashing the recovery asset and opening the vault
+    never touches the device. The vault's device binding is checked against the
+    probe stage's device record, so a vault from another device is FALSE, never
+    silently ignored. SR-008/SR-009 are never overridable; with no recovery
+    evidence at all the plan cannot proceed.
+    """
+    options = run.options
+    checks: list[CheckState] = []
+    warnings: list[str] = []
+
+    if options.recovery_asset is not None:
+        if options.recovery_sha256 is None or not options.recovery_sha256.strip():
+            run.recovery_readiness = CheckState(
+                state=Tri.UNKNOWN,
+                detail="a recovery asset was supplied without an expected sha256",
+                warnings=("the expected hash is caller-supplied anchoring input (ADR-013)",),
+            )
+        else:
+            verdicts = verify_assets(
+                {"recovery": (options.recovery_asset, options.recovery_sha256.strip())}
+            )
+            last_resort_stated = bool(options.last_resort and options.last_resort.strip())
+            readiness = readiness_check(
+                verdicts,
+                last_resort_stated=last_resort_stated,
+                observed_at=now,
+            )
+            warnings.append("the recovery asset and its hash are caller-supplied (ADR-013)")
+            if last_resort_stated and options.last_resort is not None:
+                warnings.append("the last-resort path is an operator statement, not a device fact")
+            run.recovery_readiness = CheckState(
+                state=readiness.state,
+                detail=readiness.detail,
+                warnings=tuple(warnings),
+            )
+    if run.recovery_readiness is not None:
+        checks.append(run.recovery_readiness)
+
+    if options.vault is not None:
+        try:
+            vault = load_vault(options.vault, passphrase=_vault_passphrase(options))
+        except VaultError as exc:
+            run.vault_backup = CheckState(
+                state=Tri.UNKNOWN,
+                detail=f"the vault could not be opened: {exc}",
+            )
+        except WizardError as exc:
+            run.vault_backup = CheckState(state=Tri.UNKNOWN, detail=str(exc))
+        else:
+            target = _vault_device_from_record(run.device)
+            if target is None:
+                run.vault_backup = CheckState(
+                    state=Tri.UNKNOWN,
+                    detail=(
+                        "no probed device identity with product, serial hash, and fingerprint;"
+                        " the vault cannot be bound to this device"
+                    ),
+                )
+            elif not _vault_matches_device(vault, target):
+                run.vault_backup = CheckState(
+                    state=Tri.FALSE,
+                    detail=("the vault is bound to a different device; SR-009 refuses the restore"),
+                )
+            else:
+                run.vault_backup = CheckState(
+                    state=Tri.TRUE,
+                    detail=(
+                        f"vault {options.vault.name} opens and is bound to the probed device;"
+                        f" covered partitions: {', '.join(vault.partitions)}"
+                    ),
+                    warnings=("vault coverage against the plan's erase targets is not checked",),
+                )
+    if run.vault_backup is not None:
+        checks.append(run.vault_backup)
+
+    if not checks:
+        return StageResult(
+            "recovery",
+            StageOutcome.BLOCKED,
+            "no recovery evidence was supplied; SR-008 and SR-009 will block the plan",
+        )
+    false_checks = [check for check in checks if check.state is Tri.FALSE]
+    if false_checks:
+        outcome = StageOutcome.FAIL
+        detail = "; ".join(check.detail for check in false_checks)
+    elif any(check.state is Tri.UNKNOWN for check in checks):
+        outcome = StageOutcome.BLOCKED
+        detail = "; ".join(check.detail for check in checks if check.state is Tri.UNKNOWN)
+    else:
+        outcome = StageOutcome.PASS
+        detail = "; ".join(check.detail for check in checks)
+    return StageResult(
+        stage="recovery",
+        outcome=outcome,
+        detail=detail,
+        input_fingerprint=recovery_fingerprint(options),
+        warnings=tuple(dict.fromkeys(warnings)),
+    )
+
+
+def recovery_fingerprint(options: WizardOptions) -> str:
+    return _fingerprint(
+        "recovery",
+        str(options.recovery_asset),
+        options.recovery_sha256 or "",
+        options.last_resort or "",
+        str(options.vault),
+        str(options.vault_passphrase_file),
+    )
+
+
 def stage_plan(run: WizardRun, *, runner: ToolRunner, now: datetime) -> StageResult:
     if run.manifest is None or run.provenance is None:
         return StageResult(
@@ -606,9 +989,13 @@ def stage_plan(run: WizardRun, *, runner: ToolRunner, now: datetime) -> StageRes
         tool=None if run.prepared is None else run.prepared.tool_report,
         expected_tool="fastboot",
         lock_state=run.lock_evidence,
-        avb_key=None,
+        avb_key=run.lock_key_check,
         avb_chain=run.avb_check,
         rollback_oracle=run.rollback_check,
+        merge_state=run.merge_state,
+        dynpart_mode=run.dynpart_mode,
+        recovery_readiness=run.recovery_readiness,
+        vault_backup=run.vault_backup,
         device_identity=device_identity,
         package_identity=package_identity,
         identity_evidence_ids=() if run.device is None else run.device.identity_evidence_ids,

@@ -300,6 +300,21 @@ def test_sr013_locked_with_verified_key_passes() -> None:
     assert "ev-key" in result.evidence_ids
 
 
+def test_sr013_propagates_key_check_warnings() -> None:
+    context = _context(
+        lock_state=_lock(Tri.FALSE),
+        avb_key=CheckState(
+            Tri.TRUE,
+            "locked device and the image key matches the expected key",
+            ("ev-key",),
+            warnings=("the expected key came from a caller-supplied catalog entry",),
+        ),
+    )
+    result = _rule(ENGINE.evaluate(context, now=NOW), "SR-013")
+    assert result.state is Tri.TRUE
+    assert any("caller-supplied catalog" in warning for warning in result.warnings)
+
+
 def test_sr013_locked_without_key_check_is_unknown() -> None:
     context = _context(lock_state=_lock(Tri.FALSE), avb_key=None)
     result = _rule(ENGINE.evaluate(context, now=NOW), "SR-013")

@@ -133,7 +133,17 @@ def _ready_session(path: Path, package: Path, index: Path) -> Path:
                 at=now,
                 duration_ms=0,
             )
-            for name in ("doctor", "inspect", "provenance", "probe", "avb", "rollback", "plan")
+            for name in (
+                "doctor",
+                "inspect",
+                "provenance",
+                "probe",
+                "avb",
+                "rollback",
+                "vab",
+                "recovery",
+                "plan",
+            )
         ),
         StageRecord(
             stage="approval",
@@ -242,6 +252,8 @@ def test_probe_simulated_replays_the_transcript() -> None:
     assert payload["simulated"] is True
     assert payload["tool_ok"] is True
     assert payload["facts"]
+    assert "serial" not in payload
+    assert "serial_present" in payload
 
 
 def test_probe_requires_fastboot_or_simulate() -> None:
@@ -538,9 +550,13 @@ class _Server:
         except urllib.error.HTTPError as exc:
             return exc.code, exc.read(), exc.headers["Content-Type"] or ""
 
-    def post(self, path: str, raw: bytes) -> tuple[int, dict[str, object]]:
+    def post(
+        self, path: str, raw: bytes, headers: dict[str, str] | None = None
+    ) -> tuple[int, dict[str, object]]:
         request = urllib.request.Request(
-            f"{self.url}{path}", data=raw, headers={"Content-Type": "application/json"}
+            f"{self.url}{path}",
+            data=raw,
+            headers={"Content-Type": "application/json", **(headers or {})},
         )
         try:
             with urllib.request.urlopen(request, timeout=10) as resp:
@@ -561,6 +577,58 @@ def test_server_serves_the_dashboard(server: _Server) -> None:
     assert status == 200
     assert b"<html" in body.lower()
     assert "text/html" in content_type
+
+
+def test_dashboard_posts_execute_approval_errors_to_the_execute_panel() -> None:
+    html = (Path(__file__).parents[1] / "src" / "cairn" / "ui" / "static" / "index.html").read_text(
+        encoding="utf-8"
+    )
+    assert 'showError("ex_out","approval: ' in html
+    assert 'showError("chk_out","approval: ' not in html
+
+
+def test_server_sets_security_headers(server: _Server) -> None:
+    with urllib.request.urlopen(f"{server.url}/", timeout=10) as resp:
+        assert "frame-ancestors 'none'" in resp.headers["Content-Security-Policy"]
+        assert resp.headers["X-Content-Type-Options"] == "nosniff"
+        assert resp.headers["X-Frame-Options"] == "DENY"
+        assert resp.headers["Referrer-Policy"] == "no-referrer"
+
+
+def test_server_rejects_a_non_loopback_host(server: _Server) -> None:
+    import http.client
+
+    connection = http.client.HTTPConnection(
+        "127.0.0.1", server.server.server_address[1], timeout=10
+    )
+    connection.request(
+        "POST",
+        "/api/state",
+        body=b"{}",
+        headers={"Host": "evil.example", "Content-Type": "application/json"},
+    )
+    response = connection.getresponse()
+    assert response.status == 403
+    connection.close()
+
+
+def test_server_rejects_a_cross_origin_post(server: _Server) -> None:
+    status, payload = server.post("/api/state", b"{}", headers={"Origin": "http://evil.example"})
+    assert status == 403
+    assert "origin" in str(payload["error"]).lower()
+
+
+def test_server_requires_the_injected_token_when_configured(server: _Server) -> None:
+    server.server.cairn_token = "test-token"  # type: ignore[attr-defined]
+    status, payload = server.post("/api/state", b"{}")
+    assert status == 403
+    assert "token" in str(payload["error"]).lower()
+    status, payload = server.post("/api/state", b"{}", headers={"X-Cairn-Token": "test-token"})
+    assert status == 200
+    with urllib.request.urlopen(f"{server.url}/", timeout=10) as resp:
+        body = resp.read()
+    assert b"test-token" in body
+    assert b"__CAIRN_TOKEN__" not in body
 
 
 def test_server_get_of_an_unknown_path_is_404(server: _Server) -> None:

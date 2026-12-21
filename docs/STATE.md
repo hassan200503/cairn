@@ -10,13 +10,17 @@ Everything here is verifiable against the repository. If a claim in this file
 cannot be checked from the code, the tests, the fixtures, or a cited source, it
 does not belong here; it belongs in [`KNOWN_UNKNOWNS.md`](KNOWN_UNKNOWNS.md).
 
-**Last updated:** 2026-11-27, at the v0.3.0 release: the local UI (ADR-031),
-real dashboard screenshots, and the Windows installer pipeline
-(`tools/installer/build.ps1`: PyInstaller onefile bundle wrapped with Inno
-Setup into a per-user `CairnSetup-<version>.exe`, unsigned — KU-034). Writes
-stay simulator-gated (ADR-027); the vault and drill remain externally
-unreviewed (KU-032). Just before: catalog signing (ADR-030), catalog rollback
-bounds, and the v0.2.0 release.
+**Last updated:** 2026-12-21, after Phase 0 truth-and-safety hardening. The real
+fastboot transport (ADR-032) and the Samsung Heimdall path (ADR-033/034,
+HF-0001–HF-0003) are in the working tree. Phase 0 fixed the executor's real-run
+completion reason to report V0 instead of a false V2, made every transport declare
+`simulated` and made the executor refuse a contradictory request/transport pair,
+removed the raw serial from the UI probe response, fixed the UI execute error
+panel, and added loopback Host/Origin checks, an injected request token, CSP and
+security headers to the local dashboard. The KU-032 external crypto/safety reviews
+remain open; real-device use before them is the operator's explicit risk decision,
+not a supported configuration. All checks green: 739 passed / 7 skipped, ruff/mypy
+clean, mutation harness 48/48.
 
 **How to maintain it:** update this file in the *same commit* as the code change
 it describes. If a slice changes what is implemented, this file changes with it.
@@ -31,8 +35,10 @@ If it gets stale, the next model will trust it and be wrong.
 3. [`SAFETY_RULES.md`](SAFETY_RULES.md) — rule IDs, defaults, provenance requirements.
 4. [`DECISIONS.md`](DECISIONS.md) — architecture decision records (ADR-001 … ADR-022).
 5. [`KNOWN_UNKNOWNS.md`](KNOWN_UNKNOWNS.md) — everything not yet known.
-6. [`EXECUTION_PLAN.md`](EXECUTION_PLAN.md) — workstreams T01…T15.
+6. [`EXECUTION_PLAN.md`](EXECUTION_PLAN.md) — workstreams T01…T33.
 7. [`ROADMAP.md`](ROADMAP.md) — milestones M0…M12.
+8. [`FLASH_RUNBOOK.md`](FLASH_RUNBOOK.md) — the operating procedure for a real
+   flash (ADR-032).
 
 `AGENTS.md` holds the hard rules and the required commands.
 
@@ -76,7 +82,7 @@ src/cairn/
   safety/        safety rule engine and override policy
   sim/           transcript schema, recorder/replayer, fault-injecting fastboot simulator
   wizard/        resumable read-only preflight stages, strict session persistence, rendering
-  executor/      simulator-gated plan executor, hash-chained write-ahead journal
+  executor/      simulator + gated real fastboot transports, hash-chained write-ahead journal
   recovery/      encrypted device-bound vault, SR-008/SR-009 asset checks, M6 drill
   vab/           Virtual A/B merge-state (SR-010), dynamic-partition mode (SR-011), snapshot flows, super metadata parser
   ui/            loopback-only local dashboard (ADR-031): JSON API over the audited core, static single-file SPA
@@ -84,12 +90,15 @@ src/cairn/
 
 Design notes, in the order the reader should meet them:
 
-- **No command writes to a real device.** The only write-capable code paths are
-  the transcript simulator (`cairn.executor` via `cairn execute`, and
-  `cairn recovery restore|drill`), and every write is labelled `SIMULATED`, never
-  device evidence. Real fastboot binaries are refused by the transport (ADR-027).
-  That is deliberate: the M6 gate, its external reviews (KU-032), and the
-  recovery drill come before a real-device write path exists.
+- **Write transports are explicit.** The default transport is the transcript
+  simulator (`cairn execute`, `cairn recovery restore|drill`); every simulated
+  write is labelled `SIMULATED`, never device evidence (ADR-027). The real
+  fastboot transport (`cairn.executor.real_transport`, `cairn execute --real`)
+  is the only real-fastboot-to-write-verb path and a real run additionally
+  requires a TRUE safety verdict, a READY/CLEARED session that observed the real
+  device, and aborts on UNKNOWN pre-write reconciliation (ADR-032). The KU-032
+  external reviews remain open; real use before them is the operator's explicit
+  risk decision, not a supported configuration.
 - **Plans have two gates.** Structural planning proves only the vendor-order dry
   run is modeled; a separate SafetyReport must also allow proceeding. Missing
   evidence is shown as `UNKNOWN` and blocks rather than becoming a pass.
@@ -115,7 +124,7 @@ Design notes, in the order the reader should meet them:
 | `cairn inspect PACKAGE` | read-only factory/OTA zip inspection, no extraction | 0/1 |
 | `cairn provenance PACKAGE --index INDEX` | match a package against a local hash index | 0 TRUE / 1 FALSE / 3 UNKNOWN |
 | `cairn plan PACKAGE --index INDEX` | read-only vendor-order dry run plus SR-001/002/003/004/012/013 safety report | 0 both structural and safety gates pass / 1 error / 3 blocked |
-| `cairn wizard PACKAGE --index INDEX --state SESSION [--resume \| --force] [--catalog CATALOG]` | resumable, read-only preflight: doctor, inspect, provenance, probe, AVB, rollback, plan, and optional approval verification; with `--catalog` the AVB stage anchors the expected key from the entry matching the device fingerprint and binds the catalog sha256 and citation into the stage evidence | 0 only when every supplied stage and post-approval gate passes / 1 failed / 3 blocked or simulated |
+| `cairn wizard PACKAGE --index INDEX --state SESSION [--resume \| --force] [--catalog CATALOG] [--mode fastbootd\|bootloader] [--recovery-asset IMG --recovery-sha256 H --last-resort TEXT] [--vault VAULT --vault-passphrase-file F]` | resumable, read-only preflight: doctor, inspect, provenance, probe, AVB, rollback, VAB (SR-010/SR-011 reads), recovery (SR-008/SR-009 evidence), plan, and optional approval verification; with `--catalog` the AVB stage anchors the expected key from the entry matching the device fingerprint and binds the catalog sha256 and citation into the stage evidence | 0 only when every supplied stage and post-approval gate passes / 1 failed / 3 blocked or simulated |
 | `cairn approval keygen --out KEY` | create a 32-byte approval consistency key (never a device write) | 0/1 |
 | `cairn approval issue PACKAGE --index INDEX --key KEY --operator OP --reason TEXT --nonce NONCE (--fastboot PATH [--serial S] \| --device-fingerprint HEX)` | issue an HMAC-signed approval token after the pre-approval gate passes | 0/1/2/3 |
 | `cairn approval verify TOKEN PACKAGE --index INDEX --key KEY --nonce NONCE (--fastboot PATH \| --device-fingerprint HEX)` | compare a token against the current plan, evidence snapshot, package, device, and tools | 0 TRUE / 1 FALSE / 2 usage / 3 UNKNOWN |
@@ -130,12 +139,12 @@ Design notes, in the order the reader should meet them:
 | `cairn catalog verify CATALOG --key KEYFILE [--signature SIG]` | verify a catalog's schema and detached signature | 0 / 1 / 2 |
 | `cairn rollback read [--fastboot PATH] [--serial SERIAL] [--simulate TRANSCRIPT]` | read vendor-reported stored rollback indexes with one read-only `getvar all` | 0 complete / 2 usage / 3 UNKNOWN |
 | `cairn rollback check IMAGE [--chain NAME=PATH] [--stored LOCATION=VALUE] [--device] [--catalog CATALOG (--device-fingerprint HEX \| --product NAME)]` | compare package rollback counters with caller-supplied, device-read, or catalog-bounded stored values; the catalog entry's source is printed as the citation | 0 TRUE / 1 FALSE / 2 usage / 3 UNKNOWN |
-| `cairn execute --state SESSION --simulate TRANSCRIPT --token TOKEN --key KEY (--nonce N --device-fingerprint HEX \| nothing for a probed session) [--journal PATH] [--staging-dir DIR]` | execute an approved, safety-gated plan in the transcript simulator only, with a write-ahead journal; real fastboot binaries are refused (ADR-027) | 0 complete / 1 failed / 2 usage / 3 blocked |
+| `cairn execute --state SESSION (--simulate TRANSCRIPT \| --real [--fastboot PATH]) --token TOKEN --key KEY (--nonce N --device-fingerprint HEX \| nothing for a probed session) [--journal PATH] [--staging-dir DIR]` | execute an approved, safety-gated plan with a write-ahead journal: default target is the transcript simulator (ADR-027); `--real` writes to the connected device and additionally requires a READY/CLEARED session that observed it and a TRUE safety verdict (ADR-032) | 0 complete / 1 failed / 2 usage / 3 blocked |
 | `cairn recovery backup --partition P --asset IMG --out VAULT --product PR --serial-sha256 H --device-fingerprint H [--passphrase-file F]` | encrypt a critical partition image into a device-bound vault; raw serials are never accepted, only their sha256 (ADR-028) | 0 / 1 refused / 2 usage |
 | `cairn recovery verify VAULT [--passphrase-file F]` | verify a vault's MAC and recorded plaintext hashes | 0 verified / 1 tampered or wrong passphrase |
 | `cairn recovery restore VAULT --partition P --simulate TRANSCRIPT [--journal PATH] [--staging-dir DIR] --product PR --serial-sha256 H --device-fingerprint H [--passphrase-file F]` | restore a vault entry to its bound device identity in the simulator only; any other identity is REFUSED, never overridable (ADR-027, ADR-028) | 0 / 1 refused or failed / 2 usage / 3 simulator refused |
 | `cairn recovery drill --partition P --asset IMG --expected-sha256 H --vault VAULT --last-resort TEXT --simulate TRANSCRIPT --other-serial-sha256 H --other-fingerprint H --product PR --serial-sha256 H --device-fingerprint H [--passphrase-file F] [--json]` | run the M6 drill: verify, back up, restore same-device, refuse cross-device; the report is labelled SIMULATED and is not device evidence | 0 drill TRUE / 1 drill FAILED / 2 usage |
-| `cairn ui [--port P] [--no-browser]` | serve the local workbench dashboard on the loopback interface only (ADR-031): tri-state evidence view over doctor, probe, wizard, plan, execute, avb, rollback, vab, catalog, and recovery; every write path is the same simulator-gated transport as the CLI (ADR-027) | n/a (server) |
+| `cairn ui [--port P] [--no-browser]` | serve the local workbench dashboard on the loopback interface only (ADR-031): tri-state evidence view over doctor, probe, wizard, plan, execute, avb, rollback, vab, catalog, and recovery; this dashboard executes only the transcript simulator (ADR-027), while the CLI exposes the gated real fastboot path separately (ADR-032) | n/a (server) |
 | `cairn vab status [--fastboot PATH] [--serial S] [--simulate TRANSCRIPT]` | read-only `getvar snapshot-update-status` and SR-010 merge-state verdict: `none` passes, a mid-merge state is a never-overridable FALSE, anything unrecognized is UNKNOWN | 0 TRUE / 1 FALSE / 2 usage / 3 UNKNOWN |
 | `cairn vab dynpart --mode fastbootd\|bootloader [--fastboot PATH] [--serial S] [--simulate TRANSCRIPT]` | read-only SR-011 mode check: three getvars (`is-userspace`, `dynamic-partition`, `super-partition-name`) are compared with the job's required mode; a fastbootd job from the bootloader is FALSE, unreadable facts are UNKNOWN | 0 TRUE / 1 FALSE / 2 usage / 3 UNKNOWN |
 | `cairn vab cancel --simulate TRANSCRIPT --acknowledgment TEXT --recovery-asset IMG --recovery-sha256 H --last-resort TEXT [--json]` | cancel an in-progress snapshot: exact typed acknowledgment, verified recovery assets, stated last-resort path, and a matching merge state are all required; simulator only (ADR-027) | 0 / 1 refused or failed / 2 usage / 3 simulator error |
@@ -166,8 +175,16 @@ expected key file, and it is still only as strong as that file. `avb key-check`
 adds a caller-supplied lock-state context: invalid signatures and locked mismatches
 are FALSE; unsigned images, missing keys, unknown state, and unlocked mismatches
 are UNKNOWN. It is useful offline diagnosis, not a new trust rung, because neither
-the lock state nor the key is read from the device. Rung 6 remains the missing
-piece and is tracked as KU-029.
+the lock state nor the key is read from the device.
+
+The wizard's `avb` stage now builds an SR-013 key check from the probe stage's
+lock-state evidence and an expected key (caller `--key` or a catalog entry
+selected by the probed fingerprint). An invalid signature with a matching key is
+FALSE; a locked mismatch is FALSE; a locked match is TRUE; an unlocked mismatch
+and absent, stale, inferred, or unknown lock evidence are UNKNOWN. The catalog
+and key are still caller-supplied inputs (ADR-013), so this is rung 5 plus a
+fresh lock observation, not rung 6. Rung 6 remains the missing piece and is
+tracked as KU-029.
 
 Additional AVB facts that the implementation encodes:
 
@@ -235,17 +252,24 @@ can this package lower a rollback counter? The inequality is AOSP's
 
 ### Executor semantics
 
-`cairn.executor` is the first module with write verbs, and it cannot reach real
-hardware: the only transport that can issue flash/erase/reboot/update-super is
-`SimulatedFastbootTransport`, built exclusively from a transcript replay; a real
-fastboot binary raises `EXECUTOR_REFUSED` (ADR-027). `cairn execute` therefore runs
-approved plans end to end with every output labelled `SIMULATED`, never device
-evidence, and the result verdict is at most `TRUE` for "the simulation completed".
+`cairn.executor` executes approved plans with write verbs through an explicit
+transport seam. The default transport is `SimulatedFastbootTransport`, built
+exclusively from a transcript replay; a real fastboot binary raises
+`EXECUTOR_REFUSED` (ADR-027). The real transport lives in
+`cairn.executor.real_transport` (ADR-032): `cairn execute --real` runs approved
+plans on the real device with `ExecutionRequest.simulated = False`, which
+additionally requires a TRUE safety verdict (UNKNOWN never authorizes a real
+write), a READY or CLEARED wizard session that observed the real device, and
+aborts before the first write when pre-write `snapshot-update-status` or
+`current-slot` reconciliation is UNKNOWN. Real-run results are labelled REAL and
+a completed real run is reported as V0: fastboot exited OKAY; partition contents
+were not read back.
 
 - **Gates.** Plan hash must verify and the plan must be executable; the safety
   verdict must not be FALSE (FALSE is never overridable); the approval token must
   verify TRUE against the reloaded plan, package, entry hashes, and device binding.
-  UNKNOWN safety verdicts execute only because the transport is the simulator.
+  UNKNOWN safety verdicts execute only in the simulator; a real run
+  (`simulated=False`) requires TRUE (ADR-032).
 - **TOCTOU guard.** Every flashed image is extracted from the package and re-hashed
   against the approval bundle immediately before staging; a byte mismatch refuses
   the run and deletes the staged file.
@@ -292,8 +316,9 @@ These statements are enforced in code and in output text. Do not weaken them.
   debuggable, unlocked devices. The tool says so instead of pretending otherwise.
 - `UNKNOWN` is a block, not a soft warning. Overrides never convert `UNKNOWN`
   into `TRUE`.
-- An executor run is `SIMULATED` by construction and never device evidence; a
-  completed simulation is not a flashed device (ADR-027).
+- A simulator executor run is `SIMULATED` by construction and never device
+  evidence (ADR-027). A real fastboot run is labelled REAL and reported at V0:
+  every step exited OKAY, but partition contents were not read back (ADR-032).
 
 ---
 
@@ -350,6 +375,18 @@ Verified on this machine (Windows, PowerShell 5.1):
   relative key path.
 - The shell here does not apply a working directory to commands. Start every
   command with `Set-Location 'C:\Users\kkc36\cairn'`.
+- Android platform-tools **37.0.3-16887417** are installed at
+  `C:\Users\kkc36\platform-tools` (fastboot and adb, downloaded from Google on
+  2026-11-28). `cairn doctor` with `CAIRN_FASTBOOT`/`CAIRN_ADB` pointing there
+  reports both tools `TRUE - verified manifest entry`.
+- On 2026-11-28 the first real-device observation landed as **HF-0001**
+  (`docs/HARDWARE_FINDINGS.md`): a Samsung Galaxy A06 in Download Mode exposes
+  only the CDC/Modem Odin-protocol interface (VID_04E8 PID_685D) — no fastboot,
+  no adb — so `cairn probe` reads nothing (25/25 UNKNOWN) and the ADR-032 real
+  transport can never reach it. It also surfaced an adb version-parse bug:
+  adb's first output line is the frozen wire-protocol version (1.0.41);
+  `parse_tool_version` now prefers the line-start platform-tools "Version"
+  line, with a regression test in `tests/test_tools_manifest.py`.
 - AOSP source research copy: `C:\Users\kkc36\.zcode\workspace\default\research-aosp-fastboot`
   (`avbtool.py`, `avb-readme.md`, `src/`, `listing.json`).
 
@@ -363,8 +400,12 @@ Local baseline at the time of writing:
 uv run ruff format --check .   # clean
 uv run ruff check .            # clean
 uv run mypy src                # clean
-uv run pytest -q               # 670 passed, 6 skipped
+uv run pytest -q               # 739 passed, 7 skipped
 ```
+
+The 739-test baseline above was confirmed locally on 2026-12-21 after Phase 0
+hardening (transport simulation declaration, real-run V0 wording, UI security and
+serial redaction). The prior 698 baseline was the 2026-11-28 real-transport slice.
 
 The latest merged CI run is the catalog rollback-bounds slice (pull request
 [#17](https://github.com/hassan200503/cairn/pull/17), merge `4e042c8`), green
@@ -412,9 +453,12 @@ gh run list --branch main --limit 1 --json databaseId,headSha,status,conclusion
 
 These are the reasons the remaining work cannot simply be "finished":
 
-- **No hardware findings.** `docs/HARDWARE_FINDINGS.md` is empty. Every
-  device-dependent claim is a hypothesis. G0 ("simulator replays a real
-  transcript") is not fully met.
+- **Hardware findings are narrow.** `docs/HARDWARE_FINDINGS.md` holds HF-0001,
+  HF-0002, and HF-0003, all from one Samsung Galaxy A06 (Download Mode speaks
+  only the Odin CDC protocol; the A06 `.tar.md5` layout and the Loke transfer
+  budget are observed). Every other device-dependent claim is still a hypothesis,
+  and G0 ("simulator replays a real transcript") is still not met: a
+  fastboot-class device has not been probed yet.
 - **No real vendor packages.** T08 golden packages, T10 golden plans, and a T09
   real AVB/hash corpus are all missing. Every package-related fixture here is
   synthetic.
@@ -428,16 +472,19 @@ These are the reasons the remaining work cannot simply be "finished":
   Pixel `ap-ar-s` OEM signal has no known AVB mapping. Devices without an observed
   variable stay `UNKNOWN` and SR-004 blocks (KU-030). No OEM counter policy ships
   yet.
-- **No device-bound lock/key anchor.** `avb key-check` consumes caller-supplied
-  inputs only; rung 6 remains unimplemented (KU-029).
+- **No device-bound lock/key anchor.** The standalone `avb key-check` consumes
+  caller-supplied inputs only, and the wizard's SR-013 check, while fed by a
+  probed lock state and a catalog-anchored key, still trusts a caller-supplied
+  catalog (ADR-013). Rung 6 remains unimplemented (KU-029).
 - **No catalog-bound safety preflight.** `cairn plan` evaluates its available
   provenance evidence, and the catalog now anchors AVB keys and rollback
   bounds, but absent identity, tool, and lock/key facts remain UNKNOWN and
   `cairn plan` is therefore non-executable (KU-031).
 - **No external review of the recovery vault.** The vault crypto (format v2,
   ADR-029) and the M6 drill have only this project's own review and tests;
-  external sign-off is an explicit T15 acceptance condition (KU-032), and no
-  real-device write may depend on the vault until it lands. The review package
+  external sign-off is an explicit T15 acceptance condition (KU-032). The real
+  transport landed at the repository owner's explicit risk (ADR-032), but
+  supported real-device use still waits on this review. The review package
   is `docs/REVIEW_BUNDLE.md`.
 - **No real-device super image fixtures.** The official AOSP `lpmake` is now
   built from pinned source in CI (`tools/oracle/`), and the super-metadata
@@ -463,8 +510,10 @@ push, confirm CI green.
    findings, decide whether an EDL fallback is in scope, and keep OEM counter
    policy out until it has a source. KU-030 stays open for the generic/OEM paths.
 2. **T09 — Device-bound lock/key anchor.** The contextual `avb key-check` is
-   implemented, but rung 6 still needs a fresh device lock-state observation and
-   a hardware finding or catalog record that anchors the expected key.
+   implemented, and the wizard now feeds SR-013 from a probed lock state plus a
+   caller or catalog-anchored key (KU-029 code half). Rung 6 still needs a
+   hardware finding or catalog source that makes the key device-bound rather
+   than caller-supplied.
 3. **T11 — Wire the safety engine into the CLI.** `cairn plan` should evaluate
    all six current rules and refuses an executable result for any `FALSE` or
    un-overridden `UNKNOWN`. Remaining work is catalog-bound collection and binding
@@ -482,8 +531,9 @@ push, confirm CI green.
 5. **T14 — Journal and executor (landed, simulator-gated).** The hash-chained
    write-ahead journal, idempotency classes, reconcile-on-resume, and the
    crash-at-every-journal-point harness are in `cairn.executor`, wired to the CLI as
-   `cairn execute` (ADR-027). Every write verb reaches the transcript simulator
-   only; a real fastboot binary is refused. The T26 slice added the journal
+   `cairn execute` (ADR-027). At that slice, every write verb reached the
+   transcript simulator only; the real fastboot path landed later behind the full
+   gate stack (ADR-032, T31-T33). The T26 slice added the journal
    growth policy (a journal nearing its 32 MiB limit is rotated at resume time
    to a verified continuation chain — `.r1`, `.r2`, … files whose session
    records chain to the predecessor's head hash; predecessors are kept as
@@ -491,8 +541,8 @@ push, confirm CI green.
    executor reads `snapshot-update-status` and `current-slot` through the
    transport's read-only seam, journals a `reconciled` record, and aborts on a
    mid-merge state (SR-010 FALSE; UNKNOWN is journaled as a warning in the
-   simulator-only executor). Remaining work: the real-device transport (blocked
-   behind T15 and the M6 gate).
+   simulator and aborts a real run, ADR-032). Remaining work: adaptive transfer
+   and the failure classifier.
 5a. **T29/T30 — Device catalog and lock/key anchoring (landed, schema half).**
    `cairn.catalog` defines the strict, source-cited catalog schema KU-031
    asked for: device entries bind `product` + `fingerprint_sha256` (+ optional
@@ -504,7 +554,11 @@ push, confirm CI green.
    matched catalog entry and prints its citation; `cairn wizard --catalog`
    anchors the AVB stage the same way and binds the catalog sha256 and
    citation into the stage payload (which the approval bundle's evidence
-   snapshot covers). The catalog is caller-supplied anchoring input, never
+   snapshot covers). The wizard's `avb` stage also feeds the anchored key and the
+   probed lock state into SR-013 as a lock/key check; an invalid signature with
+   a matching key is FALSE; a locked mismatch is FALSE; a locked match is TRUE;
+   an unlocked mismatch and stale, inferred, unknown, or absent lock evidence
+   are UNKNOWN. The catalog is caller-supplied anchoring input, never
    device evidence (ADR-013); the lock state still comes from the caller or a
    device probe. The catalog rollback-bounds slice bound SR-004's stored-value
    question to catalog evidence: a cited per-location bound proves safety or a
@@ -522,10 +576,11 @@ push, confirm CI green.
    600,000 iterations, pinned inside the MACed document, v1 files refused)
    and prepared `docs/REVIEW_BUNDLE.md` for the KU-032 reviewers. The drill
    proves the same-device round trip and the cross-device refusal in the
-   simulator. Remaining work before the M6 gate opens a real-device transport:
-   external crypto review of the vault and external safety review of the drill
-   (KU-032), real scrubbed transcripts and hardware findings, and the Virtual
-   A/B / dynamic-partition state machines.
+   simulator. Remaining work before the M6 gate opens *supported* real-device
+   use: external crypto review of the vault and external safety review of the
+   drill (KU-032) and real scrubbed transcripts and hardware findings; the VAB
+   and dynamic-partition state machines landed (T16-T18) and the wizard's
+   `recovery` stage now feeds SR-008/SR-009 from real evidence.
 7. **T16 — Virtual A/B merge-state gate (landed).** `cairn.vab` reads
    `snapshot-update-status` with one read-only getvar and classifies it
    tri-state: `none` passes, `snapshotted`/`merging`/`merge_pending` are a
@@ -608,11 +663,27 @@ push, confirm CI green.
     the results through the finding process (KU-033's hardware half), the
     external reviews (KU-032), and the executor's journal growth policy and
     slot/VAB reconciliation.
+14. **T31-T33 — Wizard VAB/recovery stages and the real transport (landed,
+    ADR-032).** The wizard's stage order is now doctor → inspect → provenance →
+    probe → AVB → rollback → vab → recovery → plan → approval. The `vab` stage
+    runs the SR-010 merge-state read and the SR-011 dynamic-partition mode check
+    (mode derived from the package's `update-super` command or `--mode`); the
+    `recovery` stage verifies `--recovery-asset`/`--recovery-sha256` with
+    `--last-resort` (SR-008) and opens `--vault` with a passphrase file, binding
+    it against the probe stage's device identity (SR-009; a foreign vault is
+    FALSE). `cairn execute --real` runs an approved plan on the real device
+    through `cairn.executor.real_transport.RealFastbootTransport` behind every
+    existing gate plus a TRUE-verdict requirement and an abort on UNKNOWN
+    pre-write reconciliation. The repository owner authorized real-device use on
+    a sacrificial phone before KU-032; supported use still waits for the
+    external reviews. Remaining work: vault-coverage enforcement against the
+    plan's erase targets, and the real flash runbook execution on hardware.
 
 The **guided session orchestrator** (`cairn wizard`) landed as the M11 spine in
 front of T14. It persists an atomically written, byte-bounded, strict JSON session
 with a canonical state hash and no raw serial or transcript. Its read-only stages
-are doctor → inspect → provenance → probe → AVB → rollback → plan → approval. It
+are doctor → inspect → provenance → probe → AVB → rollback → vab → recovery →
+plan → approval. It
 reuses only fresh successful doctor, probe, and rollback observations with matching
 input fingerprints; it reloads package and index bytes before a session-based
 approval is issued or verified. A simulated transcript is explicitly `SIMULATED`,

@@ -17,11 +17,12 @@ risk.
 > back.
 
 **Status: alpha.** The full preflight → plan → safety-gate → approve → execute →
-journal pipeline is implemented and tested (627 tests, 7 CI jobs including two
-official AOSP oracles). Every write path is gated to the transcript simulator
-(ADR-027); a real-device write transport does not exist and will not exist until
-the M6 gate passes (external reviews + hardware evidence, tracked in
-[KNOWN_UNKNOWNS.md](docs/KNOWN_UNKNOWNS.md)).
+journal pipeline is implemented and tested (739 tests, 7 CI jobs including two
+official AOSP oracles). The local dashboard executes only the transcript simulator
+(ADR-027). The CLI exposes a real fastboot transport behind the full gate stack
+(ADR-032) and a gated Samsung Heimdall path (ADR-033/034); supported real-device
+use still waits on the KU-032 external crypto/safety reviews and broader hardware
+evidence, tracked in [KNOWN_UNKNOWNS.md](docs/KNOWN_UNKNOWNS.md).
 
 ---
 
@@ -283,16 +284,17 @@ Safety properties that are tested, not just claimed:
 - ✅ Safety engine (13 rules) with override policy
 - ✅ Approval keygen/issue/verify with full input binding
 - ✅ Simulator-gated executor with crash-safe journal, resume, and VAB
-  reconciliation
+  reconciliation; real fastboot transport behind the full gate stack (ADR-032)
 - ✅ Recovery vault (encrypted, device-bound) + M6 drill (simulated)
 - ✅ Virtual A/B merge-state and dynamic-partition gates; modeled
   snapshot cancel/merge flows
 - ✅ Super-metadata parser, differentially tested against pinned-source AOSP lpmake
 - ✅ Resumable preflight wizard with strict session persistence
-- ⏳ Real-device write transport — **blocked behind the M6 gate** (external
-  crypto/safety review + real hardware evidence; see
-  [REVIEW_BUNDLE.md](docs/REVIEW_BUNDLE.md))
-- ⏳ Samsung / EDL / MediaTek backends — research-only, no hardware yet
+- ✅ Samsung Galaxy A06 detect/inspect/plan/real-execute path behind gates
+  (ADR-033/034, HF-0001–HF-0003); one partition per Download-Mode entry
+- ⏳ Supported real-device use — **blocked on the KU-032 external reviews** and a
+  fastboot-class hardware corpus (see [REVIEW_BUNDLE.md](docs/REVIEW_BUNDLE.md))
+- ⏳ EDL / MediaTek backends — research-only, no hardware yet
 
 ## Command surface
 
@@ -312,7 +314,7 @@ is in [docs/STATE.md §4](docs/STATE.md).
 | `cairn catalog` | validate source-cited device catalogs |
 | `cairn rollback` | read / check rollback counters |
 | `cairn vab` | status / dynpart / cancel / merge (cancel & merge simulator-only) |
-| `cairn execute` | run an approved plan in the simulator with a write-ahead journal |
+| `cairn execute` | run an approved plan in the simulator, or `--real` behind the full gate stack, with a write-ahead journal |
 | `cairn recovery` | backup / verify / restore / drill |
 | `cairn ui` | local workbench dashboard on `127.0.0.1` (loopback only; tri-state evidence view) |
 
@@ -335,14 +337,14 @@ src/cairn/
   safety/        safety rule engine and override policy
   approval/      HMAC approval tokens and input binding
   wizard/        resumable preflight stages, strict session persistence
-  executor/      simulator-gated executor, hash-chained write-ahead journal
+  executor/      simulator + gated real fastboot transports, hash-chained write-ahead journal
   recovery/      encrypted device-bound vault, asset checks, M6 drill
   vab/           merge-state gate, dynamic-partition gate, snapshot flows, super metadata
   ui/            loopback-only local dashboard (ADR-031) over the audited core
   sim/           transcript schema and fault-injecting fastboot simulator
 docs/            specification, safety rules, ADRs, known unknowns, hardware findings
 tools/           mutation harness and AOSP oracle builders
-tests/           627 tests; fixtures from scrubbed real transcripts
+tests/           739 tests; fixtures from scrubbed real transcripts
 ```
 
 ## Development
@@ -352,7 +354,7 @@ uv sync
 uv run ruff format .        # format
 uv run ruff check .         # lint
 uv run mypy src             # strict types
-uv run pytest -q            # 627 tests
+uv run pytest -q            # 739 tests
 python tools/mutation_check.py   # safety-rule mutation harness (48/48 killed)
 ```
 

@@ -38,7 +38,9 @@ from cairn.wizard.stages import (
     stage_plan,
     stage_probe,
     stage_provenance,
+    stage_recovery,
     stage_rollback,
+    stage_vab,
 )
 
 
@@ -132,9 +134,9 @@ def run_wizard(
         elif name == "probe" and result.outcome in (StageOutcome.FAIL, StageOutcome.BLOCKED):
             if not options.stored:
                 skip_rollback = True
-        elif (name in ("avb", "rollback") and result.outcome is StageOutcome.FAIL) or (
-            name == "plan" and result.outcome is not StageOutcome.PASS
-        ):
+        elif (
+            name in ("avb", "rollback", "vab", "recovery") and result.outcome is StageOutcome.FAIL
+        ) or (name == "plan" and result.outcome is not StageOutcome.PASS):
             stop = True
 
     session = _sync(session, run, now)
@@ -169,6 +171,10 @@ def _run_stage(
         return stage_avb(run, now=now)
     if name == "rollback":
         return stage_rollback(run, runner=runner, now=now)
+    if name == "vab":
+        return stage_vab(run, runner=runner, now=now)
+    if name == "recovery":
+        return stage_recovery(run, now=now)
     if name == "plan":
         return stage_plan(run, runner=runner, now=now)
     if name == "approval":

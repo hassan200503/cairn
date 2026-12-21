@@ -17,7 +17,7 @@ from cairn.approval import (
     issue_approval,
     write_approval_key,
 )
-from cairn.cli import EXIT_FAILED, EXIT_OK, EXIT_UNKNOWN, main
+from cairn.cli import EXIT_FAILED, EXIT_OK, EXIT_UNKNOWN, EXIT_USAGE, main
 from cairn.core.tristate import Tri
 from cairn.executor import Journal, JournalKind, staged_image_path
 from cairn.package.archive import load_package
@@ -120,7 +120,17 @@ def _ready_session(path: Path, package: Path, index: Path) -> Path:
                 at=now,
                 duration_ms=0,
             )
-            for name in ("doctor", "inspect", "provenance", "probe", "avb", "rollback", "plan")
+            for name in (
+                "doctor",
+                "inspect",
+                "provenance",
+                "probe",
+                "avb",
+                "rollback",
+                "vab",
+                "recovery",
+                "plan",
+            )
         ),
         StageRecord(
             stage="approval",
@@ -371,3 +381,226 @@ def test_transport_refuses_real_fastboot(simulated: bool) -> None:
 
     with pytest.raises(ExecutorRefused, match="M6 gate"):
         SimulatedFastbootTransport(("fastboot",), simulated=simulated)
+
+
+# ---------------------------------------------------------------------------
+# `cairn execute --real`: the real-device write path (ADR-032)
+# ---------------------------------------------------------------------------
+
+
+class _RealFakeTransport:
+    """Fake WriteTransport with a read seam, standing in for real fastboot."""
+
+    simulated = False
+
+    def __init__(self) -> None:
+        self.written: list[tuple[str, ...]] = []
+        self.read_calls: list[str] = []
+
+    def run_write(self, step, *, image_path, timeout_s):
+        from cairn.tools.runner import ToolResult
+
+        argv = (step.action.value, step.partition or "", str(image_path or ""))
+        self.written.append(argv)
+        return ToolResult(argv=argv, exit_code=0, stdout="OKAY", stderr="", duration_s=0.0)
+
+    def read_var(self, name: str, *, timeout_s: float):
+        from cairn.tools.runner import ToolResult
+
+        self.read_calls.append(name)
+        value = "a" if name == "current-slot" else "none"
+        return ToolResult(
+            argv=("fastboot", "getvar", name),
+            exit_code=0,
+            stdout=f"(bootloader) {name}: {value}\nOKAY\n",
+            stderr="",
+            duration_s=0.0,
+        )
+
+
+@pytest.fixture
+def real_env(monkeypatch, tmp_path: Path):
+    """Patch fastboot preparation so `--real` finds a usable (fake) binary."""
+    import cairn.cli as cli_module
+    from cairn.adapters.prepare import PreparedFastboot
+
+    transport = _RealFakeTransport()
+
+    class _FakeRealTransport:
+        @classmethod
+        def from_prepared(cls, prepared):
+            assert prepared.simulated is False
+            return transport
+
+    prepared = PreparedFastboot(
+        client=None,  # type: ignore[arg-type]
+        tool_payload={"kind": "fastboot", "simulated": False},
+        tool_report=None,
+        simulated=False,
+        prefix=(str(tmp_path / "fastboot.exe"),),
+        extra_env=None,
+        label="fake real fastboot",
+    )
+    monkeypatch.setattr(cli_module, "prepare_fastboot", lambda **_kw: prepared)
+    monkeypatch.setattr(cli_module, "RealFastbootTransport", _FakeRealTransport)
+    return transport
+
+
+def test_execute_real_refuses_contradictory_or_missing_target(tmp_path: Path) -> None:
+    package = _package(tmp_path / "factory.zip")
+    index = _index(tmp_path / "index.json", package)
+    state = _ready_session(tmp_path / "wizard.json", package, index)
+
+    both = _run(
+        [
+            "execute",
+            "--state",
+            str(state),
+            "--real",
+            "--simulate",
+            str(tmp_path / "t.json"),
+            "--token",
+            str(tmp_path / "token.json"),
+            "--key",
+            str(tmp_path / "approval.key"),
+        ]
+    )
+    assert both == EXIT_USAGE
+
+    neither = _run(
+        [
+            "execute",
+            "--state",
+            str(state),
+            "--token",
+            str(tmp_path / "token.json"),
+            "--key",
+            str(tmp_path / "approval.key"),
+        ]
+    )
+    assert neither == EXIT_USAGE
+
+
+def test_execute_real_refuses_a_simulated_wizard_session(tmp_path: Path, capsys) -> None:
+    package = _package(tmp_path / "factory.zip")
+    index = _index(tmp_path / "index.json", package)
+    state = _ready_session(tmp_path / "wizard.json", package, index)
+    session = load_session(state)
+    simulated_probe = session.stage("probe")
+    assert simulated_probe is not None
+    save_session(
+        state,
+        session.replace(
+            stages=(
+                *(
+                    StageRecord(
+                        stage=record.stage,
+                        title=record.title,
+                        outcome=(
+                            StageOutcome.SIMULATED if record.stage == "probe" else record.outcome
+                        ),
+                        detail=record.detail,
+                        at=record.at,
+                        duration_ms=record.duration_ms,
+                        input_fingerprint=record.input_fingerprint,
+                        evidence_ids=record.evidence_ids,
+                        warnings=record.warnings,
+                        payload=record.payload,
+                    )
+                    for record in session.stages
+                ),
+            ),
+            outcome=SessionOutcome.SIMULATED,
+        ),
+    )
+
+    exit_code = _run(
+        [
+            "execute",
+            "--state",
+            str(state),
+            "--real",
+            "--token",
+            str(tmp_path / "token.json"),
+            "--key",
+            str(tmp_path / "approval.key"),
+        ]
+    )
+    assert exit_code == EXIT_UNKNOWN
+    assert "READY or CLEARED" in capsys.readouterr().err
+
+
+def test_execute_real_refuses_an_unknown_safety_verdict(tmp_path: Path, capsys) -> None:
+    package = _package(tmp_path / "factory.zip")
+    index = _index(tmp_path / "index.json", package)
+    state = _ready_session(tmp_path / "wizard.json", package, index)
+    session = load_session(state)
+    pre_safety = dict(session.pre_safety or {})
+    pre_safety["verdict"] = "UNKNOWN"
+    bundle = session.bundle
+    assert bundle is not None
+    from dataclasses import replace as dc_replace
+
+    save_session(
+        state,
+        session.replace(
+            pre_safety=pre_safety,
+            bundle=dc_replace(bundle, pre_safety=pre_safety),
+        ),
+    )
+
+    exit_code = _run(
+        [
+            "execute",
+            "--state",
+            str(state),
+            "--real",
+            "--token",
+            str(tmp_path / "token.json"),
+            "--key",
+            str(tmp_path / "approval.key"),
+        ]
+    )
+    assert exit_code == EXIT_UNKNOWN
+    assert "TRUE safety verdict" in capsys.readouterr().err
+
+
+def test_execute_real_runs_the_approved_plan_on_the_device(
+    tmp_path: Path, capsys, real_env
+) -> None:
+    package = _package(tmp_path / "factory.zip")
+    index = _index(tmp_path / "index.json", package)
+    state = _ready_session(tmp_path / "wizard.json", package, index)
+    key_path = tmp_path / "approval.key"
+    token_path = tmp_path / "token.json"
+    _issue_token(package, index, key_path, token_path)
+
+    exit_code = _run(
+        [
+            "execute",
+            "--state",
+            str(state),
+            "--real",
+            "--token",
+            str(token_path),
+            "--key",
+            str(key_path),
+            "--nonce",
+            _NONCE,
+            "--device-fingerprint",
+            _FINGERPRINT,
+            "--staging-dir",
+            str(tmp_path / "stage"),
+            "--json",
+        ]
+    )
+
+    assert exit_code == EXIT_OK
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["verdict"] == "TRUE"
+    assert payload["completed"] is True
+    assert payload["simulated"] is False
+    journal = Journal.load(Path(f"{state}.journal"))
+    assert journal.records[0].payload["simulated"] is False
+    assert journal.records[-1].kind is JournalKind.COMPLETED
+    assert real_env.written  # the fake device received write verbs

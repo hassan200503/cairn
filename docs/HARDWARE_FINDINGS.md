@@ -1,6 +1,8 @@
 # Hardware Findings
 
-**Status:** no hardware findings yet. This file starts empty on purpose.
+**Status:** three observed findings (HF-0001, HF-0002, HF-0003), all from one
+Samsung Galaxy A06 lab device. Every other device-dependent claim remains a
+hypothesis.
 
 Every real-device run produces a finding, even a boring one. Findings feed the
 catalog, the simulators, and the safety rules. A rule that depends on device behavior
@@ -16,7 +18,8 @@ and has no finding ID is `UNKNOWN`.
 - Scrub screenshots, logs, and transcripts before committing. Replace unique
   identifiers with stable placeholders.
 - Use sacrificial devices. Never a daily driver.
-- Read-only probes are allowed before M6. Writes are not.
+- Read-only probes are allowed before M6. Supported writes are not; a real write
+  before the M6 gate is an explicit owner risk decision recorded as a finding.
 
 ---
 
@@ -77,7 +80,60 @@ finding only as a warning, never as a pass.
 
 | ID | Date | Device | Category | Summary | Status |
 | --- | --- | --- | --- | --- | --- |
-| - | - | - | - | No findings recorded yet | - |
+| HF-0001 | 2026-11-28 | Samsung Galaxy A06 (SM-A06x, model unverified; lab ID a06-lab1) | capability | Samsung Download Mode exposes only a CDC/Modem serial interface (Odin protocol); no fastboot and no adb. Cairn's read-only fastboot probe cannot enumerate it. Also surfaced an adb version-parse bug (fixed in the same change). | observed |
+| HF-0002 | 2026-11-28 | Samsung Galaxy A06 (lab ID a06-lab1), host-side package observation | format | The `.tar.md5` firmware archives shipped by samfw.com for this device are plain USTAR tars with no per-member digests; download integrity is a single md5sum-format line (`<32-hex>  <archive name>`) appended after the tar's end-of-archive blocks. The package inspector assumed a per-member appended-digest layout and refused every real archive; it now verifies the whole-archive line (fail closed) and accepts publisher-supplied whole-file MD5 for archives stripped of the line. | observed |
+| HF-0003 | 2026-11-30 | Samsung Galaxy A06 (lab ID a06-lab1), real flash session | capability | This Loke grants at most one cleanly confirmed file transfer per Download-Mode entry and ~3 file-transfer sequences (~90 MiB) per flash session; sequence 4's begin is confirmed but its data is USB-NAKed indefinitely. 22 of 23 partitions were flashed partition-per-entry (journals real8–real59) and the device booted normally afterward; super/userdata cannot pass through Heimdall on this device (needs hundreds of sequences) and userdata was completed by a recovery factory reset. | observed |
+
+### HF-0001 detail
+
+```yaml
+id: HF-0001
+date: 2026-11-28
+status: observed
+category: capability
+device:
+  model: Samsung Galaxy A06
+  codename: unknown (SM-A06x series)
+  region: unknown
+  firmware_build: unknown
+  bootloader_lock: locked   # Download Mode screen: "OEM LOCK: ON(L)"
+  slots: unknown
+  dynamic_partitions: unknown
+host:
+  os: Windows 11
+  platform_tools: 37.0.3-16887417
+  cable_port: direct USB, direct port
+commands:
+  - cmd: fastboot devices
+    expected: unknown
+    observed: "no devices listed while the phone sits on the Download Mode screen"
+  - cmd: adb devices
+    expected: unknown
+    observed: "empty list; Download Mode exposes no adb interface"
+  - cmd: cairn probe (read-only getvar all)
+    expected: unknown
+    observed: "fastboot timed out; 0 of 25 facts readable; probe failed read-only"
+  - cmd: Get-PnpDevice (present only)
+    expected: unknown
+    observed: "VID_04E8 PID_685D enumerates as 'SAMSUNG Mobile USB CDC Composite Device' + Modem serial class, no fastboot/adb interface"
+result:
+  max_verification_level: V0
+  writes_performed: none
+  artifacts: []   # session-local; no transcript captured (probe requires a fastboot interface)
+safety_impact: >
+  The real fastboot transport (ADR-032) can never reach this device or any
+  Samsung in Download Mode: the Odin protocol is a different interface. Any
+  future Samsung support (M9) needs its own transport and gates. Do not point
+  the wizard at a Samsung and expect evidence; SR-012/SR-013 stay UNKNOWN and
+  the plan stays non-executable.
+source_refs: [SAFETY_RULES SR-012, SAFETY_RULES SR-013, ADR-032, ROADMAP M9]
+notes: >
+  First real-device observation on this host. Side effect: `cairn doctor` with
+  platform-tools 37.0.3 reported `adb-tool: FALSE, version 1.0.41 is below
+  37.0.3` because adb's first output line is the frozen wire-protocol version;
+  parse_tool_version now prefers the line-start platform-tools "Version" line,
+  with a regression test. Serials and PnP instance IDs scrubbed; lab ID only.
+```
 
 ---
 
@@ -119,3 +175,78 @@ on debuggable, unlocked devices. Record the refusal if you test it.
 3. Add or update a simulator fixture.
 4. If a safety rule changes, add a mutation test.
 5. Link the finding in the release report.
+
+### HF-0002 detail
+
+```yaml
+id: HF-0002
+date: 2026-11-28
+status: observed
+category: format
+device:
+  model: Samsung Galaxy A06 (lab ID a06-lab1)   # host-side observation; no device writes
+  codename: unknown
+  firmware_build: A065FXXS7BYJ1 (binary U7), region AFR
+host:
+  os: Windows 11
+  source: samfw.com download of official Samsung firmware
+observations:
+  - "BL/AP/CP/CSC .tar.md5 files are USTAR tars; every member header is standard ustar"
+  - "no per-member digests anywhere: the 512-byte padding after member data is zeros"
+  - "after the end-of-archive zero blocks sits one md5sum-format line: <32-hex>  <archive-name-without-.md5>"
+  - "verified: md5(tar bytes before the line) == the appended digest for BL (3e150dfc...) and structure holds across AP/CP/CSC"
+result:
+  max_verification_level: V0
+  writes_performed: none
+safety_impact: >
+  Package integrity is established at whole-archive level only. A distributor
+  archive without the appended line is 'unverified' and the plan builder
+  refuses it unless the publisher's whole-file MD5 is supplied and matches.
+  A per-member digest assumption silently accepted garbage; this closes it.
+source_refs: [SAFETY_RULES SR-021, ADR-033]
+notes: >
+  Found when the first real inspect run refused preloader.img.lz4. The old
+  per-member layout survives in some older packages; if one appears, the
+  walker reports it honestly rather than accepting unknown padding bytes.
+```
+
+### HF-0003 detail
+
+```
+id: HF-0003
+date: 2026-11-30
+status: observed
+category: capability
+device:
+  model: Samsung Galaxy A06 (lab ID a06-lab1)
+  codename: unknown
+  firmware_build: pre-flash version unverified (binary floor U5 per Download screen); flashed to A065FXXS7BYJ1 (U7) partitions
+host:
+  os: Windows 11
+  source: Heimdall v2.1.0 custom build (64-bit patches) + v1.4.2 pinned release
+observations:
+  - "per Download-Mode entry, Loke reliably confirms at most ONE file transfer cleanly; a second transfer in the same entry degrades (end-of-transfer confirmation never arrives, exit 1 with upload evidence intact)"
+  - "per flash SESSION, this Loke accepts at most ~3 file-transfer sequences (~90 MiB at 1 MiB x 30 MiB): sequence 4's begin is confirmed but its first part is USB-NAKed forever (libusb -7, transferred 0/1048576, stable across retries spanning >5 minutes)"
+  - "boot (64 MiB raw, 3 sequences) and prism (146.7 MiB sparse, 1 sequence) are the complete set of multi-sequence successes; every >3-sequence transfer dies at the same boundary class"
+  - "single-sequence begins above ~1 GiB are rejected by the device (it allocates sequenceTotalByteCount); 146.7 MiB confirmed OK"
+  - "sparse-vs-raw is NOT the failure variable: raw multi-sequence transfers die identically to sparse ones at sequence >= 4"
+  - "22 of 23 partitions were flashed partition-per-entry across power-cycles (journals real8-real59); the device then booted normally, so the pre-existing super was compatible with the flashed U7 boot/vbmeta/vbmeta_system/vendor_boot chain"
+  - "consequence: super (9.65 GiB, 322 sequences) and userdata (16 GiB, 573 sequences) can never pass through Heimdall's file-transfer path on this Loke; userdata was completed by the standard recovery factory reset instead, which reformats it without a host write"
+result:
+  max_verification_level: V0
+  writes_performed: 22 partitions (real, journaled)
+safety_impact: >
+  Samsung transports must treat per-entry and per-session transfer budgets as
+  device-enforced limits, not tuning knobs. Flash plans for Samsung devices
+  must be partition-per-entry with a stop-after of one, and any partition whose
+  image exceeds ~3 sequences must be routed to the vendor tool (Smart Switch
+  emergency recovery) or completed by a recovery-side wipe rather than
+  retried. The executor's stop-after and journal resume are the safety
+  mechanism that makes this cadence usable; do not remove them to 'save time'.
+source_refs: [SAFETY_RULES SR-008, ADR-033, ADR-034]
+notes: >
+  Established over ~60 real flash attempts on one device with manual
+  power-cycles between attempts. The budget is the device's, not the client's:
+  begin-confirmation arrives for sequence 4, the data never does. Serials and
+  PnP instance IDs scrubbed; lab ID only.
+```
