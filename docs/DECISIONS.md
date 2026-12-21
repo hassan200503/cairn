@@ -38,6 +38,7 @@ Decisions are append-only. To change one, add a new ADR that supersedes it.
 | ADR-032 | The real fastboot transport exists behind the full gate stack, and a real run requires a TRUE verdict | Accepted | 2026-11-28 |
 | ADR-033 | Samsung devices flash through a pinned Heimdall process, with a Samsung-only rule subset | Accepted | 2026-11-30 |
 | ADR-034 | Samsung real flashes run partition-per-entry, and oversized partitions are completed off-device | Accepted | 2026-11-30 |
+| ADR-035 | Phase 1 uses a stdlib service layer, SQLite job store, and SSE event stream | Accepted | 2026-12-21 |
 
 ---
 
@@ -765,3 +766,36 @@ any boot-blocking mismatch of super is completed with Samsung Smart Switch
 emergency recovery — the vendor's own tool — rather than improvised protocol
 work. The flash invocation is now tee'd to `<journal>_flash_live.log`
 (ToolRunner `tee_path`) so long transfers are observable while they run.
+
+## ADR-035 - Phase 1 uses a stdlib service layer, SQLite job store, and SSE event stream
+
+Date: 2026-12-21
+
+**Context.** The local dashboard's endpoint logic lived in `cairn.ui.app` and ran
+synchronously inside the HTTP handler. Productization needs a reusable
+application layer, durable job state, and a live progress channel without
+changing the audited core or adding a Python runtime dependency. The front end
+will be replaced in a later slice; the service contract must outlive it.
+
+**Decision.** The endpoint operations move to `cairn.service.app`; `cairn.ui.app`
+becomes a thin HTTP adapter and the CLI imports tool resolution from
+`cairn.tools.resolve` instead of the UI. `cairn.jobs` adds a stdlib `sqlite3`
+job store in WAL mode with `jobs` and `job_events` tables, an in-process
+`JobManager` with a bounded worker pool, per-device locks keyed by a hash of the
+device fingerprint/serial (raw serials are never persisted), and an append-only
+event log streamed over Server-Sent Events at
+`GET /api/jobs/<id>/events`. The loopback API adds `POST /api/jobs`,
+`GET /api/jobs`, `GET /api/jobs/<id>`, and `POST /api/jobs/<id>/cancel`; every
+API route requires the injected `X-Cairn-Token`. Job request bodies are held in
+memory only and are never written to SQLite, because they may carry passphrases,
+serials, or approval material. A queued or running job found at startup is
+marked failed as interrupted; only the journal-backed executor may resume a
+write, and it does so through its explicit operator flow. The allowed job kinds
+are `doctor`, `probe`, `plan`, `wizard`, and the simulator-only `execute`.
+
+**Consequences.** The service layer and job store add no Python runtime
+dependencies and are covered by unit and HTTP/SSE tests. The dashboard gains a
+Jobs panel, and future front ends can call the same operations. Jobs are not
+resumable across a server restart and the worker pool is single-process only;
+multi-process or remote workers would need a new ADR. The premium front-end
+replacement and one-click workflow composition remain the next Phase 1 slice.

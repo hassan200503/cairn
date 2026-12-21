@@ -47,7 +47,10 @@ button.run:disabled{opacity:.5;cursor:wait}
   border:1px solid var(--green)}
 .pill.FALSE,.pill.FAIL{background:var(--red-bg);color:var(--red);border:1px solid var(--red)}
 .pill.UNKNOWN,.pill.BLOCKED{background:var(--amber-bg);color:var(--amber);border:1px solid var(--amber)}
-.pill.SKIPPED,.pill.SIMULATED,.pill.info{background:var(--gray-bg);color:var(--gray);border:1px solid var(--gray)}
+.pill.SKIPPED,.pill.SIMULATED,.pill.info,.pill.queued,.pill.running{background:var(--gray-bg);color:var(--gray);border:1px solid var(--gray)}
+.pill.succeeded{background:var(--green-bg);color:var(--green);border:1px solid var(--green)}
+.pill.failed{background:var(--red-bg);color:var(--red);border:1px solid var(--red)}
+.pill.cancelled{background:var(--amber-bg);color:var(--amber);border:1px solid var(--amber)}
 table{width:100%;border-collapse:collapse;font-size:13px;margin-top:8px}
 th,td{text-align:left;padding:6px 10px;border-bottom:1px solid var(--line)}
 th{color:var(--muted);font-weight:600;font-size:12px}
@@ -86,6 +89,7 @@ footer{color:var(--muted);font-size:12px;text-align:center;padding:18px}
   <button data-t="wizard">Preflight Wizard</button>
   <button data-t="checks">Checks</button>
   <button data-t="recovery">Recovery</button>
+  <button data-t="jobs">Jobs</button>
   <button data-t="execute">Execute (SIM)</button>
 </nav>
 <main>
@@ -251,6 +255,27 @@ footer{color:var(--muted);font-size:12px;text-align:center;padding:18px}
   <div id="rec_out"></div>
 </section>
 
+<section id="jobs" class="hidden">
+  <div class="card"><h2>Background jobs<span class="sub">durable queue &#8226; per-device serialization</span></h2>
+    <div class="grid">
+      <div><label>kind</label><select id="job_kind">
+        <option value="probe">probe</option>
+        <option value="doctor">doctor</option>
+        <option value="plan">plan</option>
+        <option value="wizard">wizard</option>
+        <option value="execute">execute (SIM)</option>
+      </select></div>
+    </div>
+    <label>request JSON</label><textarea id="job_request" rows="4">{}</textarea>
+    <button class="run" onclick="submitJob()">Queue job</button>
+    <button class="run" onclick="refreshJobs()" style="background:var(--panel2);border:1px solid var(--line)">Refresh</button>
+    <p class="muted">Jobs are recorded in the local SQLite store. A server restart fails
+    queued or running jobs closed instead of resuming them; click a row to stream its events.</p>
+    <div id="job_out"></div>
+    <pre id="job_events" class="hidden"></pre>
+  </div>
+</section>
+
 <section id="execute" class="hidden">
   <div class="card"><h2>Execute approved plan<span class="sub">transcript simulator only (ADR-027)</span></h2>
     <div class="grid">
@@ -287,6 +312,7 @@ const activateTab=t=>{
 };
 document.querySelectorAll("nav button").forEach(b=>b.onclick=()=>{
   activateTab(b.dataset.t);
+  if(b.dataset.t==="jobs")refreshJobs();
   history.replaceState(null,"","#"+b.dataset.t);
 });
 // Hash routing so a specific tab can be linked or captured headlessly.
@@ -295,6 +321,10 @@ activateTab(location.hash.slice(1)||"overview");
 async function api(name,body){
   const r=await fetch("/api/"+name,{method:"POST",headers:{"Content-Type":"application/json",
     "X-Cairn-Token":CAIRN_TOKEN},body:JSON.stringify(body||{})});
+  return await r.json();
+}
+async function apiGet(path){
+  const r=await fetch(path,{headers:{"X-Cairn-Token":CAIRN_TOKEN}});
   return await r.json();
 }
 const pill=s=>s?`<span class="pill ${s}">${s}</span>`:"";
@@ -436,6 +466,51 @@ async function runDrill(){
   out("rec_out",card("M6 drill <span class='pill SIMULATED'>SIMULATED</span>",rows+
     `<div class="verdict ${r.verdict}">${r.verdict}</div>
      <p class="muted">same-device restored: ${r.same_device_restored} · cross-device refused: ${r.cross_device_refused}</p>`));
+}
+let jobStream=null;
+function renderJobs(jobs){
+  if(!jobs.length){out("job_out","<p class='muted'>No jobs yet.</p>");return;}
+  out("job_out",`<table><tr><th>id</th><th>kind</th><th>state</th><th>progress</th><th>message</th></tr>`+
+    jobs.map(j=>`<tr onclick="watchJob('${esc(j.id)}')" style="cursor:pointer">
+      <td>${esc(j.id.slice(0,8))}</td><td>${esc(j.kind)}</td><td>${pill(j.state)}</td>
+      <td>${j.progress}%</td><td>${esc(j.message)}</td></tr>`).join("")+`</table>`);
+}
+async function refreshJobs(){
+  const r=await apiGet("/api/jobs");
+  if(r.error)return showError("job_out",r.error);
+  renderJobs(r.jobs||[]);
+}
+async function submitJob(){
+  let request;
+  try{request=JSON.parse($("job_request").value||"{}");}
+  catch(e){return showError("job_out","request JSON: "+e.message);}
+  const r=await api("jobs",{kind:$("job_kind").value,request});
+  if(r.error)return showError("job_out",r.error);
+  $("job_events").classList.remove("hidden");
+  $("job_events").textContent="";
+  await refreshJobs();
+  watchJob(r.job.id);
+}
+async function watchJob(id){
+  if(jobStream){jobStream.abort();}
+  const controller=new AbortController();jobStream=controller;
+  const pre=$("job_events");pre.classList.remove("hidden");pre.textContent="";
+  try{
+    const r=await fetch(`/api/jobs/${encodeURIComponent(id)}/events?after=0`,{
+      headers:{"X-Cairn-Token":CAIRN_TOKEN},signal:controller.signal});
+    if(!r.ok){pre.textContent=(await r.json()).error||"stream failed";return;}
+    const reader=r.body.getReader();const decoder=new TextDecoder();
+    while(true){
+      const {done,value}=await reader.read();
+      if(done)break;
+      pre.textContent+=decoder.decode(value,{stream:true});
+      pre.scrollTop=pre.scrollHeight;
+    }
+  }catch(e){
+    if(e.name!=="AbortError")pre.textContent+="\nstream error: "+e.message;
+  }
+  if(jobStream===controller)jobStream=null;
+  refreshJobs();
 }
 async function runExecute(){
   out("ex_out","<div class='card muted'>executing in simulator…</div>");

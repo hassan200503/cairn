@@ -2,21 +2,26 @@
 
 The server binds the loopback interface exclusively — the workbench is a local
 single-user tool, not a network service — and refuses request bodies above
-1 MiB. It serves the embedded dashboard and the JSON API; there is no auth
-because there is no network exposure, and every endpoint is read-only or
-simulator-gated by construction (ADR-031).
+1 MiB. It serves the embedded dashboard, the JSON API, and the durable job
+event stream (SSE). A per-process token injected into the dashboard and a
+loopback Host/Origin check protect the API from cross-site requests; every
+operation is read-only or simulator-gated by construction (ADR-031).
 """
 
 from __future__ import annotations
 
 import hmac
 import json
+import os
 import secrets
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
-from cairn.ui.app import MAX_BODY_BYTES, dispatch
+from cairn.jobs import TERMINAL_STATES, JobManager, JobStore
+from cairn.service.app import ServiceError, dispatch, submit_job
+from cairn.ui.app import MAX_BODY_BYTES
 
 _STATIC_DIR = Path(__file__).parent / "static"
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -38,15 +43,23 @@ _SECURITY_HEADERS = {
 
 class _Server(ThreadingHTTPServer):
     cairn_token: str | None = None
+    jobs: JobManager | None = None
 
 
 class _Handler(BaseHTTPRequestHandler):
     server_version = "cairn-ui"
+    protocol_version = "HTTP/1.1"
 
     def log_message(self, format: str, *args: object) -> None:
         # Quiet by default; a flashing workbench should not splatter request
         # lines (which can carry paths) into arbitrary terminals.
         pass
+
+    def handle(self) -> None:
+        try:
+            super().handle()
+        except (ConnectionResetError, BrokenPipeError):
+            self.close_connection = True
 
     def _send_security_headers(self) -> None:
         for name, value in _SECURITY_HEADERS.items():
@@ -92,13 +105,11 @@ class _Handler(BaseHTTPRequestHandler):
         supplied = self.headers.get("X-Cairn-Token", "")
         return hmac.compare_digest(supplied, token)
 
-    def do_GET(self) -> None:
-        if not self._host_and_origin_allowed():
-            self._send_json(403, {"error": "forbidden host or origin"})
-            return
-        if self.path not in ("/", "/index.html"):
-            self._send_json(404, {"error": "not found"})
-            return
+    def _jobs(self) -> JobManager | None:
+        jobs = getattr(self.server, "jobs", None)
+        return jobs if isinstance(jobs, JobManager) else None
+
+    def _serve_dashboard(self) -> None:
         try:
             body = (_STATIC_DIR / "index.html").read_bytes()
         except OSError:
@@ -114,18 +125,182 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def do_POST(self) -> None:
-        if not self.path.startswith("/api/"):
+    def _stream_job_events(self, job_id: str, after: int) -> None:
+        jobs = self._jobs()
+        if jobs is None:
+            self._send_json(503, {"error": "the job manager is not running"})
+            return
+        job = jobs.get_job(job_id)
+        if job is None:
+            self._send_json(404, {"error": f"unknown job {job_id}"})
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "keep-alive")
+        self.send_header("X-Accel-Buffering", "no")
+        self._send_security_headers()
+        self.end_headers()
+        self.close_connection = True
+        seq = after
+        try:
+            while True:
+                version = jobs.version
+                for event in jobs.list_events(job_id, after_seq=seq):
+                    data = json.dumps(
+                        event.payload,
+                        sort_keys=True,
+                        separators=(",", ":"),
+                        default=str,
+                    )
+                    frame = f"id: {event.seq}\nevent: {event.kind}\ndata: {data}\n\n"
+                    self.wfile.write(frame.encode("utf-8"))
+                    self.wfile.flush()
+                    seq = event.seq
+                current = jobs.get_job(job_id)
+                if current is None:
+                    break
+                if current.state in TERMINAL_STATES:
+                    for event in jobs.list_events(job_id, after_seq=seq):
+                        data = json.dumps(
+                            event.payload,
+                            sort_keys=True,
+                            separators=(",", ":"),
+                            default=str,
+                        )
+                        frame = f"id: {event.seq}\nevent: {event.kind}\ndata: {data}\n\n"
+                        self.wfile.write(frame.encode("utf-8"))
+                        self.wfile.flush()
+                        seq = event.seq
+                    data = json.dumps(
+                        current.to_dict(),
+                        sort_keys=True,
+                        separators=(",", ":"),
+                        default=str,
+                    )
+                    self.wfile.write(f"event: done\ndata: {data}\n\n".encode())
+                    self.wfile.flush()
+                    break
+                if not jobs.wait_for_change(version, timeout=15.0):
+                    self.wfile.write(b": keepalive\n\n")
+                    self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            return
+
+    def _serve_api_get(self, target: str) -> None:
+        jobs = self._jobs()
+        if jobs is None:
+            self._send_json(503, {"error": "the job manager is not running"})
+            return
+        parsed = urlsplit(target)
+        path = parsed.path
+        query = parse_qs(parsed.query)
+        if path == "/api/jobs":
+            raw_limit = query.get("limit", ["50"])[0]
+            try:
+                limit = int(raw_limit)
+            except ValueError:
+                self._send_json(400, {"error": "limit must be an integer"})
+                return
+            jobs_payload = {"jobs": [job.to_dict() for job in jobs.list_jobs(limit=limit)]}
+            self._send_json(200, jobs_payload)
+            return
+        if not path.startswith("/api/jobs/"):
             self._send_json(404, {"error": "not found"})
             return
-        name = self.path.removeprefix("/api/").strip("/")
+        parts = path.removeprefix("/api/jobs/").split("/")
+        job_id = parts[0]
+        if not job_id:
+            self._send_json(404, {"error": "not found"})
+            return
+        if len(parts) == 1:
+            job = jobs.get_job(job_id)
+            if job is None:
+                self._send_json(404, {"error": f"unknown job {job_id}"})
+                return
+            job_payload = {
+                "job": job.to_dict(),
+                "events": [event.to_dict() for event in jobs.list_events(job_id)],
+            }
+            self._send_json(200, job_payload)
+            return
+        if len(parts) == 2 and parts[1] == "events":
+            raw_after = query.get("after", [self.headers.get("Last-Event-ID", "0")])[0]
+            try:
+                after = max(0, int(raw_after))
+            except ValueError:
+                self._send_json(400, {"error": "after must be an integer"})
+                return
+            self._stream_job_events(job_id, after)
+            return
+        self._send_json(404, {"error": "not found"})
+
+    def do_GET(self) -> None:
+        if not self._host_and_origin_allowed():
+            self._send_json(403, {"error": "forbidden host or origin"})
+            return
+        parsed = urlsplit(self.path)
+        if parsed.path in ("/", "/index.html"):
+            self._serve_dashboard()
+            return
+        if parsed.path.startswith("/api/"):
+            if not self._token_allowed():
+                self._send_json(403, {"error": "missing or invalid X-Cairn-Token"})
+                return
+            self._serve_api_get(self.path)
+            return
+        self._send_json(404, {"error": "not found"})
+
+    def _post_jobs(self, body: dict[str, object]) -> None:
+        jobs = self._jobs()
+        if jobs is None:
+            self._send_json(503, {"error": "the job manager is not running"})
+            return
+        try:
+            job = submit_job(jobs, body)
+        except ServiceError as exc:
+            self._send_json(exc.status, {"error": str(exc)})
+            return
+        self._send_json(202, {"job": job.to_dict()})
+
+    def _cancel_job(self, job_id: str) -> None:
+        jobs = self._jobs()
+        if jobs is None:
+            self._send_json(503, {"error": "the job manager is not running"})
+            return
+        current = jobs.get_job(job_id)
+        if current is None:
+            self._send_json(404, {"error": f"unknown job {job_id}"})
+            return
+        cancelled = jobs.cancel(job_id)
+        if cancelled is None:
+            self._send_json(
+                409,
+                {
+                    "cancelled": False,
+                    "job": current.to_dict(),
+                    "error": "only a queued job can be cancelled",
+                },
+            )
+            return
+        self._send_json(200, {"cancelled": True, "job": cancelled.to_dict()})
+
+    def do_POST(self) -> None:
+        parsed = urlsplit(self.path)
+        if not parsed.path.startswith("/api/"):
+            self.close_connection = True
+            self._send_json(404, {"error": "not found"})
+            return
+        name = parsed.path.removeprefix("/api/").strip("/")
         length_header = self.headers.get("Content-Length")
         try:
             length = int(length_header) if length_header is not None else 0
         except ValueError:
+            self.close_connection = True
             self._send_json(400, {"error": "invalid Content-Length"})
             return
         if length < 0 or length > MAX_BODY_BYTES:
+            self.close_connection = True
             self._send_json(413, {"error": "request body is too large"})
             return
         raw = self.rfile.read(length) if length else b"{}"
@@ -143,16 +318,51 @@ class _Handler(BaseHTTPRequestHandler):
         if not isinstance(body, dict):
             self._send_json(400, {"error": "request body must be a JSON object"})
             return
+        if name == "jobs":
+            self._post_jobs(body)
+            return
+        if name.startswith("jobs/") and name.endswith("/cancel"):
+            job_id = name.removeprefix("jobs/").removesuffix("/cancel").strip("/")
+            if not job_id or "/" in job_id:
+                self._send_json(404, {"error": "not found"})
+                return
+            self._cancel_job(job_id)
+            return
         status, payload = dispatch("POST", name, body)
         self._send_json(status, payload)
 
 
-def serve(port: int = 8722, *, open_browser: bool = True) -> None:
-    """Serve the dashboard on the loopback interface and open a browser."""
+def _job_handler(kind: str, request: dict[str, object]) -> tuple[int, dict[str, object]]:
+    return dispatch("POST", kind, dict(request))
+
+
+def _default_state_dir() -> Path:
+    configured = os.environ.get("CAIRN_STATE_DIR")
+    return Path(configured) if configured else Path.home() / ".cairn"
+
+
+def serve(
+    port: int = 8722,
+    *,
+    open_browser: bool = True,
+    state_dir: Path | None = None,
+) -> None:
+    """Serve the dashboard and job API on the loopback interface."""
+    directory = state_dir if state_dir is not None else _default_state_dir()
+    directory.mkdir(parents=True, exist_ok=True)
+    store = JobStore(directory / "jobs.sqlite3")
+    manager = JobManager(store, _job_handler, workers=2)
+    try:
+        manager.start()
+    except Exception:
+        manager.close()
+        raise
     server = _Server(("127.0.0.1", port), _Handler)
     server.cairn_token = secrets.token_urlsafe(32)
+    server.jobs = manager
     url = f"http://127.0.0.1:{server.server_address[1]}/"
     print(f"cairn ui: serving the local workbench at {url} (loopback only)")
+    print(f"cairn ui: job store {store.path}")
     print("read-only checks and simulator-gated writes; close with Ctrl+C")
     if open_browser:
         webbrowser.open(url)
@@ -162,6 +372,7 @@ def serve(port: int = 8722, *, open_browser: bool = True) -> None:
         pass
     finally:
         server.server_close()
+        manager.close()
 
 
 if __name__ == "__main__":
@@ -170,5 +381,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Serve the Cairn local workbench")
     parser.add_argument("--port", type=int, default=8722)
     parser.add_argument("--no-browser", action="store_true")
+    parser.add_argument("--state-dir", type=Path, help="directory for the job store")
     arguments = parser.parse_args()
-    serve(arguments.port, open_browser=not arguments.no_browser)
+    serve(
+        arguments.port,
+        open_browser=not arguments.no_browser,
+        state_dir=arguments.state_dir,
+    )

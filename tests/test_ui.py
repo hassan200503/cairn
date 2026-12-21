@@ -587,6 +587,16 @@ def test_dashboard_posts_execute_approval_errors_to_the_execute_panel() -> None:
     assert 'showError("chk_out","approval: ' not in html
 
 
+def test_dashboard_has_a_jobs_panel_and_sse_watcher() -> None:
+    html = (Path(__file__).parents[1] / "src" / "cairn" / "ui" / "static" / "index.html").read_text(
+        encoding="utf-8"
+    )
+    assert 'id="jobs"' in html
+    assert "refreshJobs()" in html
+    assert "watchJob(" in html
+    assert "/api/jobs/" in html
+
+
 def test_server_sets_security_headers(server: _Server) -> None:
     with urllib.request.urlopen(f"{server.url}/", timeout=10) as resp:
         assert "frame-ancestors 'none'" in resp.headers["Content-Security-Policy"]

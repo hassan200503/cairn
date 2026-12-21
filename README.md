@@ -17,7 +17,7 @@ risk.
 > back.
 
 **Status: alpha.** The full preflight → plan → safety-gate → approve → execute →
-journal pipeline is implemented and tested (739 tests, 7 CI jobs including two
+journal pipeline is implemented and tested (756 tests, 7 CI jobs including two
 official AOSP oracles). The local dashboard executes only the transcript simulator
 (ADR-027). The CLI exposes a real fastboot transport behind the full gate stack
 (ADR-032) and a gated Samsung Heimdall path (ADR-033/034); supported real-device
@@ -82,9 +82,11 @@ invents a fact to pass a gate:
 
 `cairn ui` serves the same audited core as a loopback-only dashboard with
 tri-state colour semantics — green `TRUE` = proven, red `FALSE` = unsafe and
-never overridable, amber `UNKNOWN` = blocks. Screenshots below are real
-headless-browser captures of the dashboard running the demo transcript
-simulator (ADR-027: every write is SIMULATED).
+never overridable, amber `UNKNOWN` = blocks. It also exposes a durable background
+job queue with an SSE event stream (ADR-035; `--state-dir` selects the SQLite job
+store location). Screenshots below are real headless-browser captures of the
+dashboard running the demo transcript simulator (ADR-027: every write is
+SIMULATED).
 
 The preflight wizard tab — the hero path, resumable and read-only:
 
@@ -316,7 +318,7 @@ is in [docs/STATE.md §4](docs/STATE.md).
 | `cairn vab` | status / dynpart / cancel / merge (cancel & merge simulator-only) |
 | `cairn execute` | run an approved plan in the simulator, or `--real` behind the full gate stack, with a write-ahead journal |
 | `cairn recovery` | backup / verify / restore / drill |
-| `cairn ui` | local workbench dashboard on `127.0.0.1` (loopback only; tri-state evidence view) |
+| `cairn ui` | local workbench dashboard on `127.0.0.1` (loopback only; tri-state evidence view, durable job queue, SSE stream) |
 
 Exit codes: `0` ok, `1` failed, `2` usage, `3` blocked or UNKNOWN.
 
@@ -340,11 +342,13 @@ src/cairn/
   executor/      simulator + gated real fastboot transports, hash-chained write-ahead journal
   recovery/      encrypted device-bound vault, asset checks, M6 drill
   vab/           merge-state gate, dynamic-partition gate, snapshot flows, super metadata
-  ui/            loopback-only local dashboard (ADR-031) over the audited core
+  service/       application service layer over the audited core (ADR-035)
+  jobs/          durable SQLite job store, worker pool, per-device locks, events
+  ui/            loopback-only local dashboard (ADR-031) with token-protected API and SSE
   sim/           transcript schema and fault-injecting fastboot simulator
 docs/            specification, safety rules, ADRs, known unknowns, hardware findings
 tools/           mutation harness and AOSP oracle builders
-tests/           739 tests; fixtures from scrubbed real transcripts
+tests/           756 tests; fixtures from scrubbed real transcripts
 ```
 
 ## Development
@@ -354,7 +358,7 @@ uv sync
 uv run ruff format .        # format
 uv run ruff check .         # lint
 uv run mypy src             # strict types
-uv run pytest -q            # 739 tests
+uv run pytest -q            # 756 tests
 python tools/mutation_check.py   # safety-rule mutation harness (48/48 killed)
 ```
 

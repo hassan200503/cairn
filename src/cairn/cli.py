@@ -135,6 +135,7 @@ from cairn.samsung.plan import (
 )
 from cairn.sim.transcript import TRANSCRIPT_ENV
 from cairn.tools.manifest import TOOL_MANIFEST
+from cairn.tools.resolve import resolve_fastboot, resolve_tool
 from cairn.tools.runner import ToolRunner
 from cairn.vab import (
     DynPartRead,
@@ -242,6 +243,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-browser",
         action="store_true",
         help="do not open a browser window automatically",
+    )
+    ui.add_argument(
+        "--state-dir",
+        type=Path,
+        help="directory for the durable job store (default: CAIRN_STATE_DIR or ~/.cairn)",
     )
 
     doctor = subparsers.add_parser(
@@ -1473,7 +1479,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return EXIT_USAGE
         from cairn.ui import serve
 
-        serve(args.port, open_browser=not args.no_browser)
+        serve(args.port, open_browser=not args.no_browser, state_dir=args.state_dir)
         return EXIT_OK
 
     if args.command == "doctor":
@@ -3928,17 +3934,11 @@ def _exit_code_for_tri(state: Tri) -> int:
 
 
 def _resolve_fastboot(explicit: Path | None) -> Path | None:
-    return _resolve_tool("fastboot", explicit, "CAIRN_FASTBOOT")
+    return resolve_fastboot(explicit)
 
 
 def _resolve_tool(name: str, explicit: Path | None, env_var: str) -> Path | None:
-    if explicit is not None:
-        return explicit
-    env_value = os.environ.get(env_var)
-    if env_value:
-        return Path(env_value)
-    found = shutil.which(name)
-    return Path(found) if found is not None else None
+    return resolve_tool(name, explicit, env_var)
 
 
 def _fact_payload(fact: ProbedFact) -> dict[str, object]:

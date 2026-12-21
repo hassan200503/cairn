@@ -10,17 +10,20 @@ Everything here is verifiable against the repository. If a claim in this file
 cannot be checked from the code, the tests, the fixtures, or a cited source, it
 does not belong here; it belongs in [`KNOWN_UNKNOWNS.md`](KNOWN_UNKNOWNS.md).
 
-**Last updated:** 2026-12-21, after Phase 0 truth-and-safety hardening. The real
-fastboot transport (ADR-032) and the Samsung Heimdall path (ADR-033/034,
-HF-0001–HF-0003) are in the working tree. Phase 0 fixed the executor's real-run
-completion reason to report V0 instead of a false V2, made every transport declare
-`simulated` and made the executor refuse a contradictory request/transport pair,
-removed the raw serial from the UI probe response, fixed the UI execute error
-panel, and added loopback Host/Origin checks, an injected request token, CSP and
-security headers to the local dashboard. The KU-032 external crypto/safety reviews
-remain open; real-device use before them is the operator's explicit risk decision,
-not a supported configuration. All checks green: 739 passed / 7 skipped, ruff/mypy
-clean, mutation harness 48/48.
+**Last updated:** 2026-12-21, after Phase 1a (application service layer, durable
+job queue, and SSE event stream). The real fastboot transport (ADR-032) and the
+Samsung Heimdall path (ADR-033/034, HF-0001–HF-0003) are committed. Phase 0 fixed
+the executor's real-run completion reason to report V0 instead of a false V2,
+made every transport declare `simulated` and made the executor refuse a
+contradictory request/transport pair, removed the raw serial from the UI probe
+response, fixed the UI execute error panel, and added loopback Host/Origin checks,
+an injected request token, CSP and security headers to the local dashboard.
+Phase 1a extracted the endpoint operations into `cairn.service.app` (ADR-035),
+added the stdlib SQLite `cairn.jobs` store with an in-process worker pool,
+per-device locks, and an SSE job stream, and added a Jobs panel to the dashboard.
+The KU-032 external crypto/safety reviews remain open; real-device use before them
+is the operator's explicit risk decision, not a supported configuration. All checks
+green: 756 passed / 7 skipped, ruff/mypy clean, mutation harness 48/48.
 
 **How to maintain it:** update this file in the *same commit* as the code change
 it describes. If a slice changes what is implemented, this file changes with it.
@@ -33,7 +36,7 @@ If it gets stale, the next model will trust it and be wrong.
 1. [`STATE.md`](STATE.md) — this file.
 2. [`SPEC_V2.md`](SPEC_V2.md) — the reviewed v2 specification.
 3. [`SAFETY_RULES.md`](SAFETY_RULES.md) — rule IDs, defaults, provenance requirements.
-4. [`DECISIONS.md`](DECISIONS.md) — architecture decision records (ADR-001 … ADR-022).
+4. [`DECISIONS.md`](DECISIONS.md) — architecture decision records (ADR-001 … ADR-035).
 5. [`KNOWN_UNKNOWNS.md`](KNOWN_UNKNOWNS.md) — everything not yet known.
 6. [`EXECUTION_PLAN.md`](EXECUTION_PLAN.md) — workstreams T01…T33.
 7. [`ROADMAP.md`](ROADMAP.md) — milestones M0…M12.
@@ -85,7 +88,9 @@ src/cairn/
   executor/      simulator + gated real fastboot transports, hash-chained write-ahead journal
   recovery/      encrypted device-bound vault, SR-008/SR-009 asset checks, M6 drill
   vab/           Virtual A/B merge-state (SR-010), dynamic-partition mode (SR-011), snapshot flows, super metadata parser
-  ui/            loopback-only local dashboard (ADR-031): JSON API over the audited core, static single-file SPA
+  service/       application service layer (ADR-035): typed operation dispatch over the audited core, job submission
+  jobs/          durable SQLite job store, in-process worker pool, per-device locks, event log (ADR-035)
+  ui/            loopback-only local dashboard (ADR-031): thin HTTP adapter, token-protected API, SSE job stream, static SPA
 ```
 
 Design notes, in the order the reader should meet them:
@@ -110,6 +115,11 @@ Design notes, in the order the reader should meet them:
   pre-reboot facts after a reboot.
 - **Errors are typed.** Every error derives from `cairn.core.errors.CairnError`
   and carries a stable `code` (for example `AVB_ERROR`, `SAFETY_ENGINE_ERROR`).
+- **The service layer owns operations, not transports.** `cairn.service.app`
+  composes the same core building blocks for the CLI, the dashboard, and the job
+  worker; `cairn.ui` parses HTTP and `cairn.jobs` owns durable scheduling. Job
+  request bodies stay in memory because they may carry secrets, and a restart
+  fails queued or running jobs closed instead of resuming them (ADR-035).
 
 ---
 
@@ -144,7 +154,7 @@ Design notes, in the order the reader should meet them:
 | `cairn recovery verify VAULT [--passphrase-file F]` | verify a vault's MAC and recorded plaintext hashes | 0 verified / 1 tampered or wrong passphrase |
 | `cairn recovery restore VAULT --partition P --simulate TRANSCRIPT [--journal PATH] [--staging-dir DIR] --product PR --serial-sha256 H --device-fingerprint H [--passphrase-file F]` | restore a vault entry to its bound device identity in the simulator only; any other identity is REFUSED, never overridable (ADR-027, ADR-028) | 0 / 1 refused or failed / 2 usage / 3 simulator refused |
 | `cairn recovery drill --partition P --asset IMG --expected-sha256 H --vault VAULT --last-resort TEXT --simulate TRANSCRIPT --other-serial-sha256 H --other-fingerprint H --product PR --serial-sha256 H --device-fingerprint H [--passphrase-file F] [--json]` | run the M6 drill: verify, back up, restore same-device, refuse cross-device; the report is labelled SIMULATED and is not device evidence | 0 drill TRUE / 1 drill FAILED / 2 usage |
-| `cairn ui [--port P] [--no-browser]` | serve the local workbench dashboard on the loopback interface only (ADR-031): tri-state evidence view over doctor, probe, wizard, plan, execute, avb, rollback, vab, catalog, and recovery; this dashboard executes only the transcript simulator (ADR-027), while the CLI exposes the gated real fastboot path separately (ADR-032) | n/a (server) |
+| `cairn ui [--port P] [--no-browser] [--state-dir DIR]` | serve the local workbench dashboard on the loopback interface only (ADR-031): tri-state evidence view over doctor, probe, wizard, plan, execute, avb, rollback, vab, catalog, and recovery, plus the durable job API and SSE stream (ADR-035); this dashboard executes only the transcript simulator (ADR-027), while the CLI exposes the gated real fastboot path separately (ADR-032) | n/a (server) |
 | `cairn vab status [--fastboot PATH] [--serial S] [--simulate TRANSCRIPT]` | read-only `getvar snapshot-update-status` and SR-010 merge-state verdict: `none` passes, a mid-merge state is a never-overridable FALSE, anything unrecognized is UNKNOWN | 0 TRUE / 1 FALSE / 2 usage / 3 UNKNOWN |
 | `cairn vab dynpart --mode fastbootd\|bootloader [--fastboot PATH] [--serial S] [--simulate TRANSCRIPT]` | read-only SR-011 mode check: three getvars (`is-userspace`, `dynamic-partition`, `super-partition-name`) are compared with the job's required mode; a fastbootd job from the bootloader is FALSE, unreadable facts are UNKNOWN | 0 TRUE / 1 FALSE / 2 usage / 3 UNKNOWN |
 | `cairn vab cancel --simulate TRANSCRIPT --acknowledgment TEXT --recovery-asset IMG --recovery-sha256 H --last-resort TEXT [--json]` | cancel an in-progress snapshot: exact typed acknowledgment, verified recovery assets, stated last-resort path, and a matching merge state are all required; simulator only (ADR-027) | 0 / 1 refused or failed / 2 usage / 3 simulator error |
@@ -400,10 +410,11 @@ Local baseline at the time of writing:
 uv run ruff format --check .   # clean
 uv run ruff check .            # clean
 uv run mypy src                # clean
-uv run pytest -q               # 739 passed, 7 skipped
+uv run pytest -q               # 756 passed, 7 skipped
 ```
 
-The 739-test baseline above was confirmed locally on 2026-12-21 after Phase 0
+The 756-test baseline above was confirmed locally on 2026-12-21 after Phase 1a
+(service extraction, SQLite job store/worker/SSE, Jobs panel) and Phase 0
 hardening (transport simulation declaration, real-run V0 wording, UI security and
 serial redaction). The prior 698 baseline was the 2026-11-28 real-transport slice.
 

@@ -89,25 +89,29 @@ Update the relevant doc in the same change:
 
 - The canonical snapshot is `docs/STATE.md`; read it first and update it in the
   same commit as any change to what is implemented.
-- All commands are read-only on real devices. The only write paths are the
-  transcript simulator (`cairn execute`, `cairn recovery restore|drill`), and
-  every write is labelled `SIMULATED` (ADR-027, ADR-028).
+- Commands are read-only on real devices except the explicitly gated write
+  paths: the transcript simulator (`cairn execute`, `cairn recovery restore|drill`),
+  the CLI real fastboot transport (`cairn execute --real`, ADR-032), and the
+  Samsung Heimdall path (`cairn samsung execute`, ADR-033/034). Every simulated
+  write is labelled `SIMULATED` (ADR-027, ADR-028); the dashboard and its job
+  API remain simulator-only.
 - The AVB parser, signature and chain checks, contextual expected-key check,
   Rollback Oracle v0, vendor-specific device stored-index reader, safety engine,
   planner, package inspection, hash index, Host Doctor, sparse validation,
-  simulator, preflight wizard, approval binding, the simulator-gated executor
-  with its write-ahead journal, the recovery kit (encrypted device-bound
-  vault, SR-008/SR-009, M6 drill), the Virtual A/B merge-state gate
+  simulator, preflight wizard, approval binding, the journaled executor with
+  simulator and gated real fastboot transports, the recovery kit (encrypted
+  device-bound vault, SR-008/SR-009, M6 drill), the Virtual A/B merge-state gate
   (SR-010, `cairn vab status`), the dynamic-partition mode gate
-  (SR-011, `cairn vab dynpart`), and the modeled snapshot cancel/merge
-  flows (`cairn vab cancel|merge`, simulator-only with typed approval), the
-  super-metadata parser with its pinned-source `lpmake` oracle and
-  differential tests, and the mutation harness (48/48 mutants killed)
-  have landed in slices. `cairn plan` safety-gates
-  its structural dry run and refuses FALSE or UNKNOWN rules; `cairn execute` runs
-  an approved plan end to end in the fastboot simulator only (ADR-027). The
-  external crypto/safety review of the vault (KU-032) must land before any
-  real-device write transport exists.
+  (SR-011, `cairn vab dynpart`), the modeled snapshot cancel/merge flows
+  (`cairn vab cancel|merge`, simulator-only with typed approval), the
+  super-metadata parser with its pinned-source `lpmake` oracle and differential
+  tests, the Samsung detect/PIT/inspect/plan/execute path (SR-021..023), the
+  application service layer with a durable SQLite job queue and SSE stream
+  (ADR-035), and the mutation harness (48/48 mutants killed) have landed in
+  slices. `cairn plan` safety-gates its structural dry run and refuses FALSE or
+  UNKNOWN rules. The external crypto/safety review of the vault (KU-032) must
+  land before real-device use is a supported configuration; real writes before
+  it are the operator's explicit risk decision.
 
 - Testing duty: run `python tools/mutation_check.py` after any change to
   safety-rule or approval-binding logic; every rule and every binding check
