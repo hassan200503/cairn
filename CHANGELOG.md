@@ -6,6 +6,20 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Hardware finding HF-0004: read-only ADB-mode observation of a Samsung Galaxy
+  A05 (SM-A055F), with locked bootloader, green verified boot, dynamic
+  partitions, no A/B slot, and no fastboot interface.
+- Hardware finding HF-0005: read-only PIT capture from a Samsung Galaxy A06 in
+  Download Mode after the documented Zadig WinUSB driver swap; the 57-entry PIT
+  digest matches the committed fixture.
+
+### Documentation
+
+- Updated `docs/STATE.md`, `docs/ROADMAP.md`, and `README.md` for HF-0004 and
+  HF-0005, including the Windows WinUSB driver requirement for Heimdall.
+
 ## [0.3.1] - 2026-12-22
 
 ### Added

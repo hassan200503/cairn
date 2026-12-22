@@ -10,9 +10,11 @@ Everything here is verifiable against the repository. If a claim in this file
 cannot be checked from the code, the tests, the fixtures, or a cited source, it
 does not belong here; it belongs in [`KNOWN_UNKNOWNS.md`](KNOWN_UNKNOWNS.md).
 
-**Last updated:** 2026-12-22, release preparation for v0.3.1 (refreshed
-README/screenshots, version bump, and installer rebuild on top of the Phase 1b
-follow-up). The
+**Last updated:** 2026-12-22, after v0.3.1: two read-only hardware findings were
+added (HF-0004 Galaxy A05 in ADB mode; HF-0005 A06 PIT read after the documented
+WinUSB driver swap). v0.3.1 release preparation (refreshed README/screenshots,
+version bump, and installer rebuild on top of the Phase 1b follow-up) is the
+last code release. The
 real fastboot transport (ADR-032) and the Samsung Heimdall path (ADR-033/034,
 HF-0001–HF-0003, HF-0005, plus the HF-0004 ADB-mode observation of a Galaxy A05)
 are committed. Phase 0 fixed the executor's real-run completion
