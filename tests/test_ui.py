@@ -529,8 +529,9 @@ def test_recovery_refuses_a_bad_serial_hash(tmp_path: Path) -> None:
 
 
 class _Server:
-    def __init__(self) -> None:
+    def __init__(self, demo_dir: Path | None = None) -> None:
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        self.server.demo_dir = demo_dir
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
 
@@ -566,8 +567,8 @@ class _Server:
 
 
 @pytest.fixture
-def server() -> _Server:
-    handle = _Server()
+def server(tmp_path: Path) -> _Server:
+    handle = _Server(tmp_path / "demo")
     yield handle
     handle.close()
 
@@ -624,6 +625,23 @@ def test_server_serves_the_hashed_frontend_assets(server: _Server) -> None:
     with urllib.request.urlopen(f"{server.url}/favicon.svg", timeout=10) as resp:
         assert resp.status == 200
         assert "image/svg+xml" in resp.headers["Content-Type"]
+
+
+def test_demo_endpoint_builds_a_working_one_click_preflight(server: _Server) -> None:
+    status, demo = server.post("/api/demo", b"{}")
+    assert status == 200
+    assert demo["serial"] == "SIM123"
+    status, result = dispatch("POST", "wizard", dict(demo))
+    assert status == 200
+    assert result["outcome"] == "simulated"
+    stages = {stage["stage"]: stage["outcome"] for stage in result["stages"]}
+    assert stages["provenance"] == "pass"
+    assert stages["probe"] == "simulated"
+    safety = result["pre_safety"]
+    assert safety["verdict"] == "UNKNOWN"
+    rules = {rule["rule_id"]: rule["state"] for rule in safety["rules"]}
+    assert rules["SR-010"] == "TRUE"
+    assert rules["SR-011"] == "TRUE"
 
 
 def test_server_refuses_static_path_traversal(server: _Server) -> None:

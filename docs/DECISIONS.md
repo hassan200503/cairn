@@ -822,11 +822,16 @@ per-process token is injected into a `<meta name="cairn-token">` element instead
 of an inline script, allowing the CSP to tighten to `script-src 'self'` while
 styles retain `'unsafe-inline'` for React style attributes. CI runs
 `npm ci`, `npm run build`, and a `git diff --exit-code -- src/cairn/ui/static`
-check so committed assets cannot drift from source.
+check so committed assets cannot drift from source. The workbench exposes
+`POST /api/demo`, which synthesizes a labelled synthetic package, hash index, and
+transcript under the server's state directory and runs them through the existing
+read-only wizard for the Overview's one-click demo preflight; it adds no safety
+logic and no write path. A committed `playwright-core` smoke (`frontend/e2e/smoke.mjs`,
+`npm run e2e`) drives the built workbench against local Chrome in CI.
 
 **Consequences.** Node 24 and npm are required only to rebuild the UI, not to
 run Cairn. The React shell renders the same service operations and simulator
 boundary, with a responsive sidebar, a guided overview, dedicated check pages,
-and a live SSE job timeline. One-click workflow composition, file-picker
-integration, and any desktop shell (Tauri/pywebview) remain separate slices and
-require their own decisions.
+and a live SSE job timeline. The synthetic demo preflight is composed; real
+file-picker/upload integration and any desktop shell (Tauri/pywebview) remain
+separate slices and require their own decisions.

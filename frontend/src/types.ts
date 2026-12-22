@@ -100,6 +100,14 @@ export interface WizardResult {
   error?: string;
 }
 
+export interface DemoWorkspace {
+  package: string;
+  index: string;
+  state: string;
+  simulate: string;
+  serial: string;
+}
+
 export interface AvbResult {
   state?: string;
   reason?: string;

@@ -19,9 +19,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from cairn.core.errors import CairnError
 from cairn.jobs import TERMINAL_STATES, JobManager, JobStore
 from cairn.service.app import ServiceError, dispatch, submit_job
 from cairn.ui.app import MAX_BODY_BYTES
+from cairn.ui.demo import prepare_demo_workspace
 
 _STATIC_DIR = Path(__file__).parent / "static"
 _STATIC_ROOT = _STATIC_DIR.resolve()
@@ -54,6 +56,7 @@ _SECURITY_HEADERS = {
 class _Server(ThreadingHTTPServer):
     cairn_token: str | None = None
     jobs: JobManager | None = None
+    demo_dir: Path | None = None
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -118,6 +121,18 @@ class _Handler(BaseHTTPRequestHandler):
     def _jobs(self) -> JobManager | None:
         jobs = getattr(self.server, "jobs", None)
         return jobs if isinstance(jobs, JobManager) else None
+
+    def _serve_demo(self) -> None:
+        directory = getattr(self.server, "demo_dir", None)
+        if not isinstance(directory, Path):
+            self._send_json(503, {"error": "the demo workspace is not configured"})
+            return
+        try:
+            payload = prepare_demo_workspace(directory / f"run-{secrets.token_hex(8)}")
+        except (OSError, CairnError) as exc:
+            self._send_json(500, {"error": f"the demo workspace could not be created: {exc}"})
+            return
+        self._send_json(200, payload)
 
     def _serve_dashboard(self) -> None:
         try:
@@ -354,6 +369,9 @@ class _Handler(BaseHTTPRequestHandler):
         if not isinstance(body, dict):
             self._send_json(400, {"error": "request body must be a JSON object"})
             return
+        if name == "demo":
+            self._serve_demo()
+            return
         if name == "jobs":
             self._post_jobs(body)
             return
@@ -396,6 +414,7 @@ def serve(
     server = _Server(("127.0.0.1", port), _Handler)
     server.cairn_token = secrets.token_urlsafe(32)
     server.jobs = manager
+    server.demo_dir = directory / "demo"
     url = f"http://127.0.0.1:{server.server_address[1]}/"
     print(f"cairn ui: serving the local workbench at {url} (loopback only)")
     print(f"cairn ui: job store {store.path}")

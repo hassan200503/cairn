@@ -94,7 +94,8 @@ Update the relevant doc in the same change:
   the CLI real fastboot transport (`cairn execute --real`, ADR-032), and the
   Samsung Heimdall path (`cairn samsung execute`, ADR-033/034). Every simulated
   write is labelled `SIMULATED` (ADR-027, ADR-028); the React workbench
-  (`frontend/`, ADR-036) and its job API remain simulator-only.
+  (`frontend/`, ADR-036), its one-click synthetic demo preflight, its committed
+  browser E2E, and its job API remain simulator-only.
 - The AVB parser, signature and chain checks, contextual expected-key check,
   Rollback Oracle v0, vendor-specific device stored-index reader, safety engine,
   planner, package inspection, hash index, Host Doctor, sparse validation,

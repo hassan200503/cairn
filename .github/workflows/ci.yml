@@ -38,6 +38,27 @@ jobs:
         working-directory: frontend
       - run: git diff --exit-code -- src/cairn/ui/static
 
+  e2e:
+    name: Browser e2e (workbench)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          enable-cache: true
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: uv sync --locked
+      - run: npm ci
+        working-directory: frontend
+      - run: npm run e2e
+        working-directory: frontend
+        env:
+          CAIRN_E2E_BROWSER: chrome
+
   sparse-oracle:
     name: Sparse oracle (AOSP libsparse)
     runs-on: ubuntu-latest

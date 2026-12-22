@@ -10,7 +10,8 @@ Everything here is verifiable against the repository. If a claim in this file
 cannot be checked from the code, the tests, the fixtures, or a cited source, it
 does not belong here; it belongs in [`KNOWN_UNKNOWNS.md`](KNOWN_UNKNOWNS.md).
 
-**Last updated:** 2026-12-21, after Phase 1b (premium React workbench shell). The
+**Last updated:** 2026-12-22, after the Phase 1b follow-up (one-click demo
+preflight and browser E2E). The
 real fastboot transport (ADR-032) and the Samsung Heimdall path (ADR-033/034,
 HF-0001–HF-0003) are committed. Phase 0 fixed the executor's real-run completion
 reason to report V0 instead of a false V2, made every transport declare
@@ -24,10 +25,14 @@ job stream. Phase 1b replaced the single-file dashboard with a React 19 + Vite 8
 + TypeScript 7 workbench built from `frontend/` into `src/cairn/ui/static/`
 (ADR-036), moved the injected token into a meta element, tightened CSP to
 `script-src 'self'`, added path-contained asset serving, and exposed a guided
-overview, dedicated check pages, and a live job timeline. The KU-032 external
+overview, dedicated check pages, and a live job timeline. The follow-up added a
+one-click synthetic demo preflight (`POST /api/demo` plus the Overview control)
+and a committed Playwright-core browser smoke (`frontend/e2e/smoke.mjs`) in CI.
+The Windows installer was rebuilt (`CairnSetup-0.3.0.exe`, unsigned) and its
+packaged binary smoke-tested on loopback with the demo preflight. The KU-032 external
 crypto/safety reviews remain open; real-device use before them is the operator's
 explicit risk decision, not a supported configuration. All checks green:
-758 passed / 7 skipped, ruff/mypy clean; the mutation harness remains 48/48 from
+759 passed / 7 skipped, ruff/mypy clean; the mutation harness remains 48/48 from
 the prior slice and was not rerun because no safety-rule or approval-binding logic
 changed.
 
@@ -134,6 +139,12 @@ Design notes, in the order the reader should meet them:
   with path containment and immutable caching for hashed assets. The API token
   is injected into `<meta name="cairn-token">`, so scripts are restricted to
   `'self'`; the UI still adds no safety logic and remains simulator-only.
+  The Overview's one-click demo calls `POST /api/demo`, which synthesizes a
+  clearly labelled demo package, hash index, and transcript under the server's
+  state directory, then submits them through the same read-only wizard path.
+  The browser smoke (`frontend/e2e/smoke.mjs`, `npm run e2e`) drives the built
+  workbench in local Chrome and checks the demo verdict, probe facts, SSE job
+  stream, and every page.
 
 ---
 
@@ -424,20 +435,13 @@ Local baseline at the time of writing:
 uv run ruff format --check .   # clean
 uv run ruff check .            # clean
 uv run mypy src                # clean
-uv run pytest -q               # 758 passed, 7 skipped
+uv run pytest -q               # 759 passed, 7 skipped
 ```
 
-The 758-test baseline above was confirmed locally on 2026-12-21 after Phase 1b
-(React workbench shell, asset serving, tightened CSP) and Phase 1a (service
-extraction, SQLite job store/worker/SSE). The prior 698 baseline was the
-2026-11-28 real-transport slice.
-
-The latest merged CI run is the catalog rollback-bounds slice (pull request
-[#17](https://github.com/hassan200503/cairn/pull/17), merge `4e042c8`), green
-across all seven jobs. The catalog signing and local UI slices postdate that
-run; later slices' CI runs must be green before merge. The 670-test baseline
-above was confirmed locally on the catalog key-rotation slice (rotation
-semantics tests in `tests/test_catalog.py`, KU-018).
+The 759-test baseline above was confirmed locally on 2026-12-22 after the
+one-click demo preflight and browser E2E follow-up; the prior 758 baseline was
+Phase 1b (React workbench shell, asset serving, tightened CSP). CI also runs
+the browser E2E job, whose first run lands with this slice.
 
 The seven local skips are environmental, not gaps in coverage:
 
@@ -453,18 +457,20 @@ The seven local skips are environmental, not gaps in coverage:
   builds it in a dedicated Ubuntu job. The golden-fixture and negative tests
   run everywhere.
 
-CI (`.github/workflows/ci.yml`) runs eight jobs on every push to `main`:
+CI (`.github/workflows/ci.yml`) runs nine jobs on every push to `main`:
 
 1. `Lint, format, and types` (ubuntu) — ruff check, ruff format check, mypy.
 2. `Frontend build and types` (ubuntu) — `npm ci`, `npm run build`, and a clean
    diff check for `src/cairn/ui/static`.
-3. `Sparse oracle (AOSP libsparse)` (ubuntu) — installs libsparse, runs the oracle.
-4. `Super oracle (AOSP lpmake from pinned source)` (ubuntu) — builds `lpmake`
+3. `Browser e2e (workbench)` (ubuntu) — `npm ci`, then `npm run e2e` against
+   the loopback server, covering the demo preflight, probe, SSE jobs, and pages.
+4. `Sparse oracle (AOSP libsparse)` (ubuntu) — installs libsparse, runs the oracle.
+5. `Super oracle (AOSP lpmake from pinned source)` (ubuntu) — builds `lpmake`
    per `tools/oracle/PINNED.md`, runs the super-metadata differential tests.
-5. `Test (ubuntu-latest, Python 3.12)`
-6. `Test (ubuntu-latest, Python 3.14)`
-7. `Test (windows-latest, Python 3.12)`
-8. `Test (windows-latest, Python 3.14)`
+6. `Test (ubuntu-latest, Python 3.12)`
+7. `Test (ubuntu-latest, Python 3.14)`
+8. `Test (windows-latest, Python 3.12)`
+9. `Test (windows-latest, Python 3.14)`
 
 The cloud Windows runners have no USB controllers, so the Host Doctor verdict
 there is legitimately `FALSE`. Integration tests assert on checks, never on a

@@ -3,7 +3,7 @@ import { apiGet, apiPost } from "../api";
 import { Button, Card, EmptyState, Pill, ProgressBar, Spinner, formatTime } from "../components";
 import { Icon } from "../icons";
 import type { PageId } from "../nav";
-import type { JobListResult, StatePayload } from "../types";
+import type { DemoWorkspace, JobListResult, StatePayload, WizardResult } from "../types";
 
 const WORKFLOW: Array<{
   step: string;
@@ -48,6 +48,9 @@ export function OverviewPage({ navigate }: { navigate: (page: PageId) => void })
   const [jobs, setJobs] = useState<JobListResult["jobs"]>([]);
   const [jobsLoading, setJobsLoading] = useState(true);
   const [jobsError, setJobsError] = useState<string | null>(null);
+  const [demoLoading, setDemoLoading] = useState(false);
+  const [demoError, setDemoError] = useState<string | null>(null);
+  const [demoResult, setDemoResult] = useState<WizardResult | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -73,6 +76,21 @@ export function OverviewPage({ navigate }: { navigate: (page: PageId) => void })
     };
   }, []);
 
+  async function runDemoPreflight() {
+    setDemoLoading(true);
+    setDemoError(null);
+    setDemoResult(null);
+    try {
+      const workspace = await apiPost<DemoWorkspace>("demo");
+      const result = await apiPost<WizardResult>("wizard", { ...workspace });
+      setDemoResult(result);
+    } catch (error) {
+      setDemoError(error instanceof Error ? error.message : "Demo preflight failed");
+    } finally {
+      setDemoLoading(false);
+    }
+  }
+
   return (
     <div className="page page-overview">
       <section className="hero">
@@ -94,6 +112,14 @@ export function OverviewPage({ navigate }: { navigate: (page: PageId) => void })
             </Button>
             <Button variant="secondary" icon="device" onClick={() => navigate("device")}>
               Probe a device
+            </Button>
+            <Button
+              variant="ghost"
+              icon="play"
+              loading={demoLoading}
+              onClick={() => void runDemoPreflight()}
+            >
+              Run demo preflight
             </Button>
           </div>
           {stateError && <p className="inline-error">{stateError}</p>}
@@ -155,6 +181,48 @@ export function OverviewPage({ navigate }: { navigate: (page: PageId) => void })
           </p>
         </div>
       </div>
+
+      {(demoLoading || demoError || demoResult) && (
+        <Card
+          className="demo-card"
+          title="Demo preflight"
+          subtitle="SYNTHETIC package + SIM123 transcript; read-only and SIMULATED"
+          icon="wizard"
+          actions={
+            demoResult ? (
+              <>
+                <Pill value={demoResult.outcome ?? "UNKNOWN"} />
+                <Pill value={demoResult.pre_safety?.verdict ?? "UNKNOWN"} />
+              </>
+            ) : undefined
+          }
+        >
+          {demoLoading && <Spinner label="Running the synthetic preflight..." />}
+          {demoError && (
+            <p className="inline-error" role="alert">
+              {demoError}
+            </p>
+          )}
+          {demoResult && (
+            <div className="demo-result">
+              <p className="muted">
+                {demoResult.pre_safety?.blocking?.length
+                  ? `Blocking rules: ${demoResult.pre_safety.blocking.join(", ")}.`
+                  : "No blocking rules were reported."}{" "}
+                Missing evidence stays UNKNOWN; the demo proves the pipeline, not a device.
+              </p>
+              <div className="demo-stage-grid">
+                {(demoResult.stages ?? []).map((stage) => (
+                  <div className="demo-stage" key={stage.stage}>
+                    <span>{stage.title ?? stage.stage}</span>
+                    <Pill value={stage.outcome} />
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </Card>
+      )}
 
       <section className="section-block">
         <div className="section-heading">

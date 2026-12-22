@@ -17,9 +17,9 @@ risk.
 > back.
 
 **Status: alpha.** The full preflight → plan → safety-gate → approve → execute →
-journal pipeline is implemented and tested (758 tests, 8 CI jobs including two
-official AOSP oracles and the frontend build gate). The local React workbench
-executes only the transcript simulator (ADR-027). The CLI exposes a real fastboot
+journal pipeline is implemented and tested (759 tests, 9 CI jobs including two
+official AOSP oracles, the frontend build gate, and browser E2E). The local React
+workbench executes only the transcript simulator (ADR-027). The CLI exposes a real fastboot
 transport behind the full gate stack (ADR-032) and a gated Samsung Heimdall path
 (ADR-033/034); supported real-device use still waits on the KU-032 external
 crypto/safety reviews and broader hardware evidence, tracked in
@@ -87,7 +87,10 @@ never overridable, amber `UNKNOWN` = blocks. The shell has guided stages, dedica
 check pages, and a durable background job queue with an SSE event stream
 (ADR-035; `--state-dir` selects the SQLite job store location). The UI is built
 from `frontend/` (React 19 + Vite 8 + TypeScript 7, ADR-036); built assets are
-committed so running Cairn never needs Node. Screenshots below are real
+committed so running Cairn never needs Node. The Overview's **Run demo preflight**
+button builds a clearly labelled synthetic package, hash index, and transcript
+through `POST /api/demo`, then runs the same read-only wizard (simulator-only,
+ADR-027). Screenshots below are real
 headless-browser captures of the workbench running the demo transcript simulator
 (ADR-027: every write is SIMULATED).
 
@@ -366,7 +369,7 @@ src/cairn/
 frontend/        React 19 + Vite 8 + TypeScript 7 workbench source (ADR-036)
 docs/            specification, safety rules, ADRs, known unknowns, hardware findings
 tools/           mutation harness and AOSP oracle builders
-tests/           758 tests; fixtures from scrubbed real transcripts
+tests/           759 tests; fixtures from scrubbed real transcripts
 ```
 
 ## Development
@@ -376,7 +379,7 @@ uv sync
 uv run ruff format .        # format
 uv run ruff check .         # lint
 uv run mypy src             # strict types
-uv run pytest -q            # 758 tests
+uv run pytest -q            # 759 tests
 python tools/mutation_check.py   # safety-rule mutation harness (48/48 killed)
 ```
 
@@ -387,15 +390,16 @@ files under `src/cairn/ui/static/` with the source:
 cd frontend
 npm ci
 npm run build               # typechecks and writes src/cairn/ui/static/
+npm run e2e                 # browser smoke: needs local Chrome; starts its own server
 ```
 
 Node 24 and npm are required only to rebuild the UI, not to run Cairn.
 
-CI (`.github/workflows/ci.yml`) runs eight jobs on every push: lint + types, the
-frontend build and committed-asset check, the AOSP libsparse oracle, the AOSP
-lpmake differential oracle (built from pinned source), and the test matrix on
-Ubuntu and Windows, Python 3.12 and 3.14. A change is not done until all gates pass
-and the docs are updated in the same commit.
+CI (`.github/workflows/ci.yml`) runs nine jobs on every push: lint + types, the
+frontend build and committed-asset check, the browser E2E smoke, the AOSP
+libsparse oracle, the AOSP lpmake differential oracle (built from pinned source),
+and the test matrix on Ubuntu and Windows, Python 3.12 and 3.14. A change is not
+done until all gates pass and the docs are updated in the same commit.
 
 ## Scope order
 
