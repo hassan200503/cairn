@@ -1,7 +1,8 @@
 # Hardware Findings
 
-**Status:** three observed findings (HF-0001, HF-0002, HF-0003), all from one
-Samsung Galaxy A06 lab device. Every other device-dependent claim remains a
+**Status:** four observed findings (HF-0001–HF-0004). HF-0001–HF-0003 are from
+one Samsung Galaxy A06 lab device; HF-0004 is a read-only ADB observation of a
+second Samsung model (Galaxy A05). Every other device-dependent claim remains a
 hypothesis.
 
 Every real-device run produces a finding, even a boring one. Findings feed the
@@ -83,6 +84,7 @@ finding only as a warning, never as a pass.
 | HF-0001 | 2026-11-28 | Samsung Galaxy A06 (SM-A06x, model unverified; lab ID a06-lab1) | capability | Samsung Download Mode exposes only a CDC/Modem serial interface (Odin protocol); no fastboot and no adb. Cairn's read-only fastboot probe cannot enumerate it. Also surfaced an adb version-parse bug (fixed in the same change). | observed |
 | HF-0002 | 2026-11-28 | Samsung Galaxy A06 (lab ID a06-lab1), host-side package observation | format | The `.tar.md5` firmware archives shipped by samfw.com for this device are plain USTAR tars with no per-member digests; download integrity is a single md5sum-format line (`<32-hex>  <archive name>`) appended after the tar's end-of-archive blocks. The package inspector assumed a per-member appended-digest layout and refused every real archive; it now verifies the whole-archive line (fail closed) and accepts publisher-supplied whole-file MD5 for archives stripped of the line. | observed |
 | HF-0003 | 2026-11-30 | Samsung Galaxy A06 (lab ID a06-lab1), real flash session | capability | This Loke grants at most one cleanly confirmed file transfer per Download-Mode entry and ~3 file-transfer sequences (~90 MiB) per flash session; sequence 4's begin is confirmed but its data is USB-NAKed indefinitely. 22 of 23 partitions were flashed partition-per-entry (journals real8–real59) and the device booted normally afterward; super/userdata cannot pass through Heimdall on this device (needs hundreds of sequences) and userdata was completed by a recovery factory reset. | observed |
+| HF-0004 | 2026-12-22 | Samsung Galaxy A05 (SM-A055F, lab ID a05-lab1) | capability | In ADB mode the A05 enumerates (product `a05m`, device `a05mxx`) and answers read-only `adb shell getprop`; `fastboot devices` is empty and Samsung exposes no fastboot interface. Bootloader is locked, verified boot is green, dynamic partitions are enabled, and there is no A/B slot (MediaTek mt6768, Android 15). Read-only observation only; no writes. | observed |
 
 ### HF-0001 detail
 
@@ -208,6 +210,63 @@ notes: >
   Found when the first real inspect run refused preloader.img.lz4. The old
   per-member layout survives in some older packages; if one appears, the
   walker reports it honestly rather than accepting unknown padding bytes.
+```
+
+### HF-0004 detail
+
+```yaml
+id: HF-0004
+date: 2026-12-22
+status: observed
+category: capability
+device:
+  model: Samsung Galaxy A05 (SM-A055F)
+  codename: a05m (product name a05mxx)
+  region: unknown
+  firmware_build: A055FXXSKDZL1 (Android 15, SDK 35, security patch 2026-11-05)
+  bootloader_lock: locked
+  slots: 1
+  dynamic_partitions: true
+host:
+  os: Windows 11
+  platform_tools: 37.0.3-16887417
+  cable_port: direct USB
+commands:
+  - cmd: adb devices -l
+    expected: unknown
+    observed: "one device in state 'device' (serial redacted by adb; model SM_A055F, product a05mxx, device a05m)"
+  - cmd: adb shell getprop ro.product.model / ro.build.fingerprint
+    expected: unknown
+    observed: "SM-A055F; samsung/a05mxx/a05m:15/AP3A.240905.015.A2/A055FXXSKDZL1:user/release-keys"
+  - cmd: adb shell getprop ro.boot.flash.locked / ro.boot.verifiedbootstate / ro.boot.vbmeta.device_state
+    expected: unknown
+    observed: "1 / green / locked"
+  - cmd: adb shell getprop ro.boot.dynamic_partitions / ro.boot.slot_suffix / ro.build.ab_update
+    expected: unknown
+    observed: "true / empty / empty"
+  - cmd: fastboot devices
+    expected: unknown
+    observed: "empty list; the device answers ADB, not fastboot"
+  - cmd: cairn doctor --adb <platform-tools>\\adb.exe --json
+    expected: unknown
+    observed: "verdict UNKNOWN; fastboot-tool and adb-tool TRUE; link-soak UNKNOWN because no fastboot device was detected"
+result:
+  max_verification_level: V0
+  writes_performed: none
+  artifacts: []   # read-only getprop output only; no transcript captured (probe requires a fastboot interface)
+safety_impact: >
+  A second Samsung model is observed, but only in ADB mode. It exposes no
+  fastboot interface, so cairn probe --capture cannot build evidence for it and
+  SR-012/SR-013 remain UNKNOWN. Real flashing for this model must use the
+  Download Mode/Heimdall path (Odin), which on this model is not yet observed;
+  M9 still needs a second model with Download Mode PIT/detect evidence. The
+  locked bootloader and green verified boot mean a userdata factory reset will
+  not remove a FRP lock; no lock-screen or FRP bypass was attempted.
+source_refs: [SAFETY_RULES SR-012, SAFETY_RULES SR-013, ADR-032, ROADMAP M9]
+notes: >
+  Read-only observation on a connected phone. `adb devices -l` reported no
+  serial; no persistent identifiers were recorded. Heimdall is not installed on
+  this host, so the Download Mode path could not be checked.
 ```
 
 ### HF-0003 detail

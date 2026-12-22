@@ -14,7 +14,8 @@ does not belong here; it belongs in [`KNOWN_UNKNOWNS.md`](KNOWN_UNKNOWNS.md).
 README/screenshots, version bump, and installer rebuild on top of the Phase 1b
 follow-up). The
 real fastboot transport (ADR-032) and the Samsung Heimdall path (ADR-033/034,
-HF-0001–HF-0003) are committed. Phase 0 fixed the executor's real-run completion
+HF-0001–HF-0003, plus the HF-0004 ADB-mode observation of a Galaxy A05) are
+committed. Phase 0 fixed the executor's real-run completion
 reason to report V0 instead of a false V2, made every transport declare
 `simulated` and made the executor refuse a contradictory request/transport pair,
 removed the raw serial from the UI probe response, fixed the UI execute error
@@ -496,7 +497,9 @@ These are the reasons the remaining work cannot simply be "finished":
 - **Hardware findings are narrow.** `docs/HARDWARE_FINDINGS.md` holds HF-0001,
   HF-0002, and HF-0003, all from one Samsung Galaxy A06 (Download Mode speaks
   only the Odin CDC protocol; the A06 `.tar.md5` layout and the Loke transfer
-  budget are observed). Every other device-dependent claim is still a hypothesis,
+  budget are observed), plus HF-0004, a read-only ADB-mode observation of a
+  Galaxy A05 (SM-A055F, Android 15, locked bootloader, dynamic partitions, no
+  A/B slot, no fastboot interface). Every other device-dependent claim is still a hypothesis,
   and G0 ("simulator replays a real transcript") is still not met: a
   fastboot-class device has not been probed yet.
 - **No real vendor packages.** T08 golden packages, T10 golden plans, and a T09
@@ -537,7 +540,9 @@ These are the reasons the remaining work cannot simply be "finished":
 - **EDL, MediaTek, and Samsung backends** are research-only; no hardware, no
   vendor DA files, no legal review. The Samsung Download Mode path has simulator
   coverage and a gated real Heimdall execute path, but only one Galaxy A06 model
-  has been observed (HF-0001–HF-0003), so M9 still requires two real models.
+  has been observed in Download Mode (HF-0001–HF-0003). HF-0004 adds a second
+  Samsung model (Galaxy A05) in ADB mode only, with no fastboot interface, so M9
+  still requires Download Mode evidence from a second model.
 - **Distribution is not signing-hardened.** The Windows installer is unsigned
   (KU-034), and release packaging is manual: there is no tag-triggered release
   workflow. Signed catalog *distribution* and key-rotation/revocation delivery

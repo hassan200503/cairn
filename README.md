@@ -84,7 +84,7 @@ intentionally gated on the items below.
 | Safety catalog | Strict schema, bounds, HMAC signing, and rotation tests implemented | Populate with real packages and scrubbed device probes; bind remaining safety inputs (KU-031) |
 | Real fastboot writes | Implemented behind the full gate stack (`cairn execute --real`, ADR-032) | KU-032 external crypto and safety reviews; real M6 recovery drill; hardware-bound key anchor (KU-029); generic/OEM rollback policy (KU-030) |
 | Samsung Download Mode | Detect, PIT, package inspection, plan, simulator, and gated real execute (`cairn samsung`, ADR-033/034) | Two real models plus simulator acceptance; resolve Knox and Maintenance Mode unknowns (KU-006–KU-008); G0 fastboot-class hardware evidence |
-| Hardware proof | One Samsung Galaxy A06 observation (HF-0001–HF-0003) | G0 real fastboot transcript; M7 three Verified devices and pilot reliability numbers |
+| Hardware proof | One Samsung Galaxy A06 Download Mode observation (HF-0001–HF-0003) and one Galaxy A05 ADB-mode observation (HF-0004) | G0 real fastboot transcript; M7 three Verified devices and pilot reliability numbers |
 | Windows installer | Built, per-user, Start Menu + PATH integration | Authenticode code signing, Windows version resource, reproducible builds (KU-034) |
 | Catalog distribution | Detached HMAC signatures and key-rotation behavior tested (ADR-030) | Signed catalog update/rotation distribution and asymmetric-signing decision (KU-018) |
 
@@ -354,7 +354,7 @@ Safety properties that are tested, not just claimed:
 | Resumable preflight wizard | Implemented; read-only stages with strict sessions |
 | Application service layer and durable job queue | Implemented; SQLite store, worker pool, per-device locks, SSE events (ADR-035) |
 | React workbench (`cairn ui`) | Implemented; loopback-only, simulator-only, one-click demo preflight, committed browser E2E (ADR-036) |
-| Samsung Download Mode path | Detect, PIT, package inspection, plan, simulator, and gated real execute (ADR-033/034); HF-0001–HF-0003 |
+| Samsung Download Mode path | Detect, PIT, package inspection, plan, simulator, and gated real execute (ADR-033/034); HF-0001–HF-0003, plus HF-0004 (A05, ADB mode only) |
 | Windows installer | Implemented; per-user, unsigned (KU-034) |
 | Supported real-device flashing | **Gated** on KU-032, M6 hardware evidence, catalog corpus, and M7 pilot |
 
