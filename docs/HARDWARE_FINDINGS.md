@@ -1,9 +1,9 @@
 # Hardware Findings
 
-**Status:** four observed findings (HF-0001–HF-0004). HF-0001–HF-0003 are from
-one Samsung Galaxy A06 lab device; HF-0004 is a read-only ADB observation of a
-second Samsung model (Galaxy A05). Every other device-dependent claim remains a
-hypothesis.
+**Status:** five observed findings (HF-0001–HF-0005). HF-0001–HF-0003 and
+HF-0005 are from Samsung Galaxy A06 lab devices; HF-0004 is a read-only ADB
+observation of a second Samsung model (Galaxy A05). Every other device-dependent
+claim remains a hypothesis.
 
 Every real-device run produces a finding, even a boring one. Findings feed the
 catalog, the simulators, and the safety rules. A rule that depends on device behavior
@@ -85,6 +85,7 @@ finding only as a warning, never as a pass.
 | HF-0002 | 2026-11-28 | Samsung Galaxy A06 (lab ID a06-lab1), host-side package observation | format | The `.tar.md5` firmware archives shipped by samfw.com for this device are plain USTAR tars with no per-member digests; download integrity is a single md5sum-format line (`<32-hex>  <archive name>`) appended after the tar's end-of-archive blocks. The package inspector assumed a per-member appended-digest layout and refused every real archive; it now verifies the whole-archive line (fail closed) and accepts publisher-supplied whole-file MD5 for archives stripped of the line. | observed |
 | HF-0003 | 2026-11-30 | Samsung Galaxy A06 (lab ID a06-lab1), real flash session | capability | This Loke grants at most one cleanly confirmed file transfer per Download-Mode entry and ~3 file-transfer sequences (~90 MiB) per flash session; sequence 4's begin is confirmed but its data is USB-NAKed indefinitely. 22 of 23 partitions were flashed partition-per-entry (journals real8–real59) and the device booted normally afterward; super/userdata cannot pass through Heimdall on this device (needs hundreds of sequences) and userdata was completed by a recovery factory reset. | observed |
 | HF-0004 | 2026-12-22 | Samsung Galaxy A05 (SM-A055F, lab ID a05-lab1) | capability | In ADB mode the A05 enumerates (product `a05m`, device `a05mxx`) and answers read-only `adb shell getprop`; `fastboot devices` is empty and Samsung exposes no fastboot interface. Bootloader is locked, verified boot is green, dynamic partitions are enabled, and there is no A/B slot (MediaTek mt6768, Android 15). Read-only observation only; no writes. | observed |
+| HF-0005 | 2026-12-22 | Samsung Galaxy A06 (lab ID a06-lab2) | capability | In Download Mode the A06 first binds to Samsung's `dg_ssudbus` driver. Heimdall v1.4.2 `detect` succeeds, but `print-pit` fails with libusb error -12. After the documented Zadig WinUSB swap (select `SAMSUNG USB`, USB ID 04E8:685D, target `WinUSB`), `detect` and `print-pit` succeed; the 57-entry PIT digest matches the committed fixture. No writes. | observed |
 
 ### HF-0001 detail
 
@@ -308,4 +309,62 @@ notes: >
   power-cycles between attempts. The budget is the device's, not the client's:
   begin-confirmation arrives for sequence 4, the data never does. Serials and
   PnP instance IDs scrubbed; lab ID only.
+```
+
+### HF-0005 detail
+
+```yaml
+id: HF-0005
+date: 2026-12-22
+status: observed
+category: capability
+device:
+  model: Samsung Galaxy A06 (exact model string not exposed by Download Mode PIT)
+  codename: unknown
+  region: unknown
+  firmware_build: unknown
+  bootloader_lock: unknown
+  slots: unknown
+  dynamic_partitions: unknown
+host:
+  os: Windows 11
+  platform_tools: 37.0.3-16887417 (adb, fastboot)
+  heimdall: v1.4.2 (cairn-tools/heimdall/heimdall-windows.exe)
+  cable_port: direct USB
+commands:
+  - cmd: PnP before swap
+    expected: unknown
+    observed: "SAMSUNG Mobile USB CDC Composite Device, VID_04E8 PID_685D, service dg_ssudbus"
+  - cmd: cairn samsung detect --heimdall heimdall-windows.exe
+    expected: unknown
+    observed: "heimdall v1.4.2: Samsung Download Mode device detected"
+  - cmd: cairn samsung pit --heimdall heimdall-windows.exe --json (before swap)
+    expected: unknown
+    observed: "failed: libusb error -12 (WinUSB driver not bound)"
+  - cmd: Zadig 2.9.788 (elevated, zadig.ini list_all=true, include_hubs=true)
+    expected: unknown
+    observed: "selected item 'SAMSUNG USB' with USB ID 04E8:685D; current driver dg_ssudbus (v2.21.4.0); target WinUSB (v6.1.7600.16385); clicked Replace Driver"
+  - cmd: PnP after swap
+    expected: unknown
+    observed: "USBDevice 'SAMSUNG USB', service=WinUSB"
+  - cmd: cairn samsung pit --heimdall heimdall-windows.exe --json (after swap)
+    expected: unknown
+    observed: "57 partitions, digest d18ce6eab646ea45a46710b3f2ae587093c058a7e7db9ac0c2efa0f434e708aa; matches tests/fixtures/samsung/a06_pit.txt"
+result:
+  max_verification_level: V0
+  writes_performed: none
+  artifacts: []   # PIT digest matches the committed fixture; no new transcript committed
+safety_impact: >
+  Heimdall's read-only detect is not proof of device access: under the Samsung
+  driver detect succeeds while print-pit fails with libusb error -12. The
+  documented WinUSB swap is required on Windows and removes the Samsung driver,
+  so Odin and Smart Switch cannot see the phone in Download Mode until the
+  Samsung driver is reinstalled. No write, unlock, or FRP action was attempted;
+  M9 still needs Download Mode evidence from a second model.
+source_refs: [ADR-033, HF-0002, ROADMAP M9]
+notes: >
+  Observed on a freshly connected A06 in Download Mode. The host driver swap
+  was done with explicit operator consent through Zadig; the original Samsung
+  driver can be restored from Device Manager (uninstall device, rescan) or the
+  Samsung driver installer. Serials and PnP instance IDs scrubbed; lab ID only.
 ```

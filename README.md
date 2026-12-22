@@ -354,7 +354,7 @@ Safety properties that are tested, not just claimed:
 | Resumable preflight wizard | Implemented; read-only stages with strict sessions |
 | Application service layer and durable job queue | Implemented; SQLite store, worker pool, per-device locks, SSE events (ADR-035) |
 | React workbench (`cairn ui`) | Implemented; loopback-only, simulator-only, one-click demo preflight, committed browser E2E (ADR-036) |
-| Samsung Download Mode path | Detect, PIT, package inspection, plan, simulator, and gated real execute (ADR-033/034); HF-0001–HF-0003, plus HF-0004 (A05, ADB mode only) |
+| Samsung Download Mode path | Detect, PIT, package inspection, plan, simulator, and gated real execute (ADR-033/034); HF-0001–HF-0003 and HF-0005, plus HF-0004 (A05, ADB mode only) |
 | Windows installer | Implemented; per-user, unsigned (KU-034) |
 | Supported real-device flashing | **Gated** on KU-032, M6 hardware evidence, catalog corpus, and M7 pilot |
 
