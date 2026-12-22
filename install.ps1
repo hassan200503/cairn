@@ -1,6 +1,5 @@
 # Cairn installer for Windows. Installs the cairn-flash CLI as an isolated uv
-# tool. Everything Cairn does is read-only until the M6 gate; this script only
-# builds and installs the CLI and never touches a device.
+# tool. This script only builds and installs the CLI and never touches a device.
 $ErrorActionPreference = "Stop"
 
 if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
@@ -26,4 +25,4 @@ try {
 cairn version
 Write-Host ""
 Write-Host "Cairn installed. Try: cairn levels ; cairn --help"
-Write-Host "Read-only commands are safe on real devices. Writes exist only in the transcript simulator (ADR-027)."
+Write-Host "Read-only commands are safe on real devices. The workbench is simulator-only; real CLI write paths are gated (see docs/FLASH_RUNBOOK.md)."

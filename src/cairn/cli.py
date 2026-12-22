@@ -133,6 +133,7 @@ from cairn.samsung.plan import (
     load_plan,
     write_plan,
 )
+from cairn.sim.invocation import fastboot_simulator_prefix
 from cairn.sim.transcript import TRANSCRIPT_ENV
 from cairn.tools.manifest import TOOL_MANIFEST
 from cairn.tools.resolve import resolve_fastboot, resolve_tool
@@ -576,11 +577,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     execute = subparsers.add_parser(
         "execute",
-        help="execute an approved plan in the transcript simulator only",
+        help="execute an approved plan in the simulator or, gated, on a real device",
         description=(
-            "Run an approved, safety-gated plan against the fastboot transcript "
-            "simulator with a write-ahead journal. Real-device writes are refused "
-            "until the recovery kit and the M6 gate land."
+            "Run an approved, safety-gated plan with a write-ahead journal. "
+            "--simulate replays a transcript without touching hardware; --real "
+            "writes through fastboot only after a TRUE safety verdict, a fresh "
+            "session that observed the device, an approval bound to that device, "
+            "and successful pre-write reconciliation (ADR-032)."
         ),
     )
     execute.add_argument(
@@ -1539,7 +1542,7 @@ def _run_doctor(args: argparse.Namespace) -> int:
     fastboot_label: str
 
     if simulated:
-        fastboot_prefix = (sys.executable, "-m", "cairn.sim.fastboot_sim")
+        fastboot_prefix = fastboot_simulator_prefix()
         fastboot_extra_env = {TRANSCRIPT_ENV: str(args.simulate)}
         fastboot_label = "simulated transcript"
     else:
@@ -1607,7 +1610,7 @@ def _run_probe(args: argparse.Namespace) -> int:
     tool: dict[str, object]
 
     if simulated:
-        prefix = (sys.executable, "-m", "cairn.sim.fastboot_sim")
+        prefix = fastboot_simulator_prefix()
         extra_env = {TRANSCRIPT_ENV: str(args.simulate)}
         source = EvidenceSource.INFERRED
         tool = {
@@ -3638,7 +3641,7 @@ def _prepare_fastboot(
     runner = ToolRunner()
     simulate = getattr(args, "simulate", None)
     if simulate is not None:
-        prefix = (sys.executable, "-m", "cairn.sim.fastboot_sim")
+        prefix = fastboot_simulator_prefix()
         extra_env = {TRANSCRIPT_ENV: str(simulate)}
         tool: dict[str, object] = {
             "kind": "simulated",

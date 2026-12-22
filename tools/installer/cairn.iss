@@ -1,11 +1,11 @@
 ; Inno Setup script for the Cairn flashing workbench.
 ;
-; The installer ships the PyInstaller onefile console build (dist\cairn.exe).
+; The installer ships the PyInstaller onedir console build (dist\cairn\cairn.exe).
 ; It installs per-user (no admin), adds the install directory to the user PATH,
 ; and creates a "Cairn Workbench" shortcut that opens the local dashboard.
 
 #define CairnName "Cairn"
-; The onefile exe carries no Windows version resource; the build script passes
+; The bundled exe carries no Windows version resource; the build script passes
 ; /DCairnVersion=<version from pyproject> explicitly.
 #ifndef CairnVersion
 #define CairnVersion "0.0.0-dev"
@@ -39,7 +39,7 @@ Name: "addpath"; Description: "Add Cairn to the user PATH (recommended)"; \
     Flags: checkedonce
 
 [Files]
-Source: "dist\cairn.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\cairn\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{group}\Cairn Workbench"; Filename: "{app}\{#CairnExe}"; \

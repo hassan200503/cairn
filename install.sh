@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Cairn installer for Linux/macOS. Installs the cairn-flash CLI as an isolated
-# uv tool. Everything Cairn does is read-only until the M6 gate; this script
-# only builds and installs the CLI and never touches a device.
+# uv tool. This script only builds and installs the CLI and never touches a device.
 set -euo pipefail
 
 if ! command -v git >/dev/null 2>&1; then
@@ -27,4 +26,4 @@ repo="$(cd "$(dirname "${BASH_SOURCE[0]:-.}")" && pwd)"
 cairn version
 echo
 echo "Cairn installed. Try: cairn levels ; cairn --help"
-echo "Read-only commands are safe on real devices. Writes exist only in the transcript simulator (ADR-027)."
+echo "Read-only commands are safe on real devices. The workbench is simulator-only; real CLI write paths are gated (see docs/FLASH_RUNBOOK.md)."

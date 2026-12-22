@@ -10,8 +10,9 @@ Everything here is verifiable against the repository. If a claim in this file
 cannot be checked from the code, the tests, the fixtures, or a cited source, it
 does not belong here; it belongs in [`KNOWN_UNKNOWNS.md`](KNOWN_UNKNOWNS.md).
 
-**Last updated:** 2026-12-22, after the Phase 1b follow-up (one-click demo
-preflight and browser E2E). The
+**Last updated:** 2026-12-22, release preparation for v0.3.1 (refreshed
+README/screenshots, version bump, and installer rebuild on top of the Phase 1b
+follow-up). The
 real fastboot transport (ADR-032) and the Samsung Heimdall path (ADR-033/034,
 HF-0001–HF-0003) are committed. Phase 0 fixed the executor's real-run completion
 reason to report V0 instead of a false V2, made every transport declare
@@ -28,11 +29,14 @@ job stream. Phase 1b replaced the single-file dashboard with a React 19 + Vite 8
 overview, dedicated check pages, and a live job timeline. The follow-up added a
 one-click synthetic demo preflight (`POST /api/demo` plus the Overview control)
 and a committed Playwright-core browser smoke (`frontend/e2e/smoke.mjs`) in CI.
-The Windows installer was rebuilt (`CairnSetup-0.3.0.exe`, unsigned) and its
-packaged binary smoke-tested on loopback with the demo preflight. The KU-032 external
+The Windows installer was rebuilt for 0.3.1 (`CairnSetup-0.3.1.exe`, unsigned) as a
+PyInstaller onedir bundle and smoke-tested on loopback: bundled UI assets,
+`/api/demo`, `/api/wizard` simulated stages, and the browser smoke all pass from the
+packaged binary. Frozen dispatch uses a hidden launcher flag instead of `python -m`,
+which PyInstaller does not support. The KU-032 external
 crypto/safety reviews remain open; real-device use before them is the operator's
 explicit risk decision, not a supported configuration. All checks green:
-759 passed / 7 skipped, ruff/mypy clean; the mutation harness remains 48/48 from
+764 passed / 7 skipped, ruff/mypy/format clean; the mutation harness remains 48/48 from
 the prior slice and was not rerun because no safety-rule or approval-binding logic
 changed.
 
@@ -47,7 +51,7 @@ If it gets stale, the next model will trust it and be wrong.
 1. [`STATE.md`](STATE.md) — this file.
 2. [`SPEC_V2.md`](SPEC_V2.md) — the reviewed v2 specification.
 3. [`SAFETY_RULES.md`](SAFETY_RULES.md) — rule IDs, defaults, provenance requirements.
-4. [`DECISIONS.md`](DECISIONS.md) — architecture decision records (ADR-001 … ADR-035).
+4. [`DECISIONS.md`](DECISIONS.md) — architecture decision records (ADR-001 … ADR-036).
 5. [`KNOWN_UNKNOWNS.md`](KNOWN_UNKNOWNS.md) — everything not yet known.
 6. [`EXECUTION_PLAN.md`](EXECUTION_PLAN.md) — workstreams T01…T33.
 7. [`ROADMAP.md`](ROADMAP.md) — milestones M0…M12.
@@ -435,13 +439,14 @@ Local baseline at the time of writing:
 uv run ruff format --check .   # clean
 uv run ruff check .            # clean
 uv run mypy src                # clean
-uv run pytest -q               # 759 passed, 7 skipped
+uv run pytest -q               # 764 passed, 7 skipped
 ```
 
-The 759-test baseline above was confirmed locally on 2026-12-22 after the
-one-click demo preflight and browser E2E follow-up; the prior 758 baseline was
-Phase 1b (React workbench shell, asset serving, tightened CSP). CI also runs
-the browser E2E job, whose first run lands with this slice.
+The 764-test baseline above was confirmed locally on 2026-12-22 after the frozen
+simulator-dispatch tests for v0.3.1; the prior 759 baseline included the
+one-click demo preflight, and the prior 758 baseline was Phase 1b (React
+workbench shell, asset serving, tightened CSP). CI also runs the browser E2E
+job, which is green on `main` alongside the other eight jobs.
 
 The seven local skips are environmental, not gaps in coverage:
 
@@ -530,7 +535,13 @@ These are the reasons the remaining work cannot simply be "finished":
 - **No Pixel verifier oracle.** `pixel_factory_image_verify.py` has not been
   run against our output.
 - **EDL, MediaTek, and Samsung backends** are research-only; no hardware, no
-  vendor DA files, no legal review.
+  vendor DA files, no legal review. The Samsung Download Mode path has simulator
+  coverage and a gated real Heimdall execute path, but only one Galaxy A06 model
+  has been observed (HF-0001–HF-0003), so M9 still requires two real models.
+- **Distribution is not signing-hardened.** The Windows installer is unsigned
+  (KU-034), and release packaging is manual: there is no tag-triggered release
+  workflow. Signed catalog *distribution* and key-rotation/revocation delivery
+  remain unstarted (KU-018, ADR-030).
 
 ---
 

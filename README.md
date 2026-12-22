@@ -1,148 +1,164 @@
 # Cairn
 
-**Mark the path. Verify the state.**
+**Fail-safe Android flashing: plan, prove, journal, recover.**
 
 [![CI](https://github.com/hassan200503/cairn/actions/workflows/ci.yml/badge.svg)](https://github.com/hassan200503/cairn/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/hassan200503/cairn?sort=semver)](https://github.com/hassan200503/cairn/releases/latest)
 ![Python](https://img.shields.io/badge/python-3.12%20%7C%203.13%20%7C%203.14-blue)
 ![License](https://img.shields.io/badge/license-Apache--2.0-green)
 ![Status](https://img.shields.io/badge/status-alpha-orange)
 
-Cairn is a fail-safe Android flashing workbench. It refuses unsafe jobs before the
-first write, verifies every write at a stated level, journals every step so an
-interrupted job can resume, and checks that a recovery path exists before taking
-risk.
+Cairn is a local-first Android flashing workbench for repair technicians, ROM
+developers, and device labs. It refuses unsafe jobs before the first write, labels
+the verification level of every write (V0–V3), journals every step for resumable
+recovery, and checks the path back to a known state before taking risk.
+
+Cairn is not a wrapper around a single flashing script. It is an auditable workflow
+built around **named evidence**, **fail-closed safety rules**, a **crash-safe
+executor**, and a **device-bound recovery vault** — available through a CLI, a
+loopback-only React workbench, and a per-user Windows installer.
 
 > Cairn (n.): a stack of stones that marks a proven path across uncertain ground.
 > Every flash leaves a cairn behind: evidence of where you have been and how to get
 > back.
 
-**Status: alpha.** The full preflight → plan → safety-gate → approve → execute →
-journal pipeline is implemented and tested (759 tests, 9 CI jobs including two
-official AOSP oracles, the frontend build gate, and browser E2E). The local React
-workbench executes only the transcript simulator (ADR-027). The CLI exposes a real fastboot
-transport behind the full gate stack (ADR-032) and a gated Samsung Heimdall path
-(ADR-033/034); supported real-device use still waits on the KU-032 external
-crypto/safety reviews and broader hardware evidence, tracked in
-[KNOWN_UNKNOWNS.md](docs/KNOWN_UNKNOWNS.md).
+<p align="center">
+  <img src="docs/screenshots/ui-overview.png" alt="Cairn Workbench overview with one-click demo preflight" width="900">
+</p>
+<p align="center"><em>The Cairn Workbench v0.3.1 with the one-click synthetic demo preflight (simulator-only).</em></p>
+
+**Current release: v0.3.1 (alpha).** The preflight → plan → safety gate → approve
+→ journaled execute pipeline is implemented and tested, as are the recovery kit, the
+resumable wizard, the service/job layer, the React workbench with browser E2E, a
+gated real fastboot transport, and a gated Samsung Download Mode path.
+**Cairn is not yet supported for general real-device flashing.** See
+[Deployment readiness](#deployment-readiness) for the exact remaining gates.
 
 ---
 
-## Table of contents
+## Contents
 
-- [Why](#why)
-- [The promise](#the-promise)
+- [Why Cairn](#why-cairn)
+- [Deployment readiness](#deployment-readiness)
 - [Screenshots](#screenshots)
 - [Install](#install)
 - [Quickstart](#quickstart)
 - [Verification levels](#verification-levels)
 - [The safety model](#the-safety-model)
 - [What is implemented](#what-is-implemented)
-- [Command surface](#command-surface)
-- [Repository map](#repository-map)
+- [Architecture](#architecture)
 - [Development](#development)
-- [Scope order](#scope-order)
-- [What Cairn will never do](#what-cairn-will-never-do)
+- [Scope and non-goals](#scope-and-non-goals)
 - [Documentation](#documentation)
 - [License](#license)
 
-## Why
+## Why Cairn
 
-Phones are physical devices on cables. "Almost impossible to fail" is a direction,
-not a state. A failed flash has three failure domains — the package, the host link,
-and the device's own state — and most flashing tools reason about only the first.
-Cairn measures and reports all three, and it refuses to guess:
+Phones are physical devices on cables. A failed flash has three failure domains —
+the package, the host link, and the device's own state — and most flashing tools
+reason about only the first. Cairn measures and reports all three and refuses to
+guess:
 
-- unsafe jobs are refused **before** any write, with named rules and citations;
-- every write is verified at a **named level** (V0–V3), never a bare "verified";
-- every interruption is **resumable or provably safe** via a hash-chained journal;
-- a recovery path is **checked before risk is taken**, and critical partitions are
-  backed up into an encrypted, device-bound vault first.
+- **Refuse before write.** Unsafe jobs stop with named safety rules, citations, and
+  an evidence snapshot — before any write verb runs.
+- **Say how strong the proof is.** Every write is reported as V0, V1, V2, or V3.
+  The word "verified" never appears without a level.
+- **Survive interruption.** A hash-chained, fsync-per-record write-ahead journal
+  makes resume deterministic and never re-runs an interrupted reboot blindly.
+- **Check recovery first.** Critical partitions are backed up into an encrypted,
+  device-bound vault, and recovery readiness is a gate before wipe or relock.
 
-It does not promise that nothing can go wrong. It promises to **fail safe, not fail
-never**, and to never hide which of the two happened.
+Cairn does not promise that nothing can go wrong. It promises to **fail safe, not
+fail never**, and to never hide which of the two happened.
+
+## Deployment readiness
+
+Cairn has a complete, tested simulator workflow and explicit, gated paths for real
+hardware. Full deployment as a supported real-device flashing product is
+intentionally gated on the items below.
+
+| Area | State in v0.3.1 | What remains before full deployment |
+| --- | --- | --- |
+| Local workbench and demo | Ready for evaluation; simulator-only | Real file-picker/upload or desktop shell; explainer and link model (M11) |
+| CLI diagnostics, planning, AVB, rollback, VAB, recovery | Implemented and tested; read-only on real devices | Real vendor package corpus and golden plans; nested factory-zip support (KU-026); slot/retrofit modeling (KU-028) |
+| Safety catalog | Strict schema, bounds, HMAC signing, and rotation tests implemented | Populate with real packages and scrubbed device probes; bind remaining safety inputs (KU-031) |
+| Real fastboot writes | Implemented behind the full gate stack (`cairn execute --real`, ADR-032) | KU-032 external crypto and safety reviews; real M6 recovery drill; hardware-bound key anchor (KU-029); generic/OEM rollback policy (KU-030) |
+| Samsung Download Mode | Detect, PIT, package inspection, plan, simulator, and gated real execute (`cairn samsung`, ADR-033/034) | Two real models plus simulator acceptance; resolve Knox and Maintenance Mode unknowns (KU-006–KU-008); G0 fastboot-class hardware evidence |
+| Hardware proof | One Samsung Galaxy A06 observation (HF-0001–HF-0003) | G0 real fastboot transcript; M7 three Verified devices and pilot reliability numbers |
+| Windows installer | Built, per-user, Start Menu + PATH integration | Authenticode code signing, Windows version resource, reproducible builds (KU-034) |
+| Catalog distribution | Detached HMAC signatures and key-rotation behavior tested (ADR-030) | Signed catalog update/rotation distribution and asymmetric-signing decision (KU-018) |
+
+In short, the critical path to supported real-device deployment is: **external
+review of the recovery vault and M6 drill (KU-032) → real hardware M6 evidence →
+a populated, signed device catalog → M7 hardware pilot** — followed by installer
+signing and catalog distribution hardening for public release packaging.
+
+The boundary between simulation and hardware is explicit in every interface:
+
+- **Workbench (`cairn ui`)**: executes only the transcript simulator. Every write
+  is labelled `SIMULATED` and is never device evidence (ADR-027).
+- **CLI**: read-only commands are safe on real devices. The only real write paths
+  are `cairn execute --real` (ADR-032) and `cairn samsung execute --real`
+  (ADR-033/034), each behind its complete safety-gate stack. They are not a
+  supported production configuration until KU-032 and the M6/M7 gates are complete;
+  read [docs/FLASH_RUNBOOK.md](docs/FLASH_RUNBOOK.md) before invoking them.
 
 ## Screenshots
 
-The read-only preflight wizard runs eight stages over a package, a hash index, and
-a device probe — simulated here by replaying a recorded transcript, and labeled as
-such at every line:
+All workbench screenshots below are real headless-browser captures of the v0.3.1
+build serving the loopback dashboard. The demo preflight, probe replay, recovery
+drill, and execution shown here use the transcript simulator (ADR-027); the UI
+never touches a real device.
+
+| Jobs — durable SQLite queue and live SSE timeline | Preflight Wizard — resumable read-only stages |
+| --- | --- |
+| <img src="docs/screenshots/ui-jobs.png" alt="Cairn Workbench jobs page with durable queue and SSE stream" width="420"> | <img src="docs/screenshots/ui-wizard.png" alt="Cairn Workbench preflight wizard with safety verdict" width="420"> |
+| Queue simulated work and watch per-job events stream over SSE. | Missing evidence stays an explicit `UNKNOWN` block with named rules and reasons. |
+
+| Device Probe — read-only getvar evidence | Recovery Kit — vault backup and M6 drill |
+| --- | --- |
+| <img src="docs/screenshots/ui-probe.png" alt="Cairn Workbench device probe facts with tri-state evidence pills" width="420"> | <img src="docs/screenshots/ui-recovery.png" alt="Cairn Workbench M6 recovery drill result" width="420"> |
+| Probe facts are rendered as tri-state evidence from a live device or a scrubbed transcript. | The drill proves same-device restore and unconditional cross-device refusal in the simulator. |
+
+| Execute (Sim) — approved plan with journal | Mobile overview — responsive workbench |
+| --- | --- |
+| <img src="docs/screenshots/ui-execute.png" alt="Cairn Workbench simulator execute with hash-chained journal" width="420"> | <img src="docs/screenshots/ui-mobile.png" alt="Cairn Workbench mobile layout" width="180"> |
+| An approved plan runs in the transcript simulator with per-step verification levels and a hash-chained journal. | The same workbench shell adapts to narrow displays. |
+
+The CLI renders the same safety model and evidence. `cairn wizard` runs the
+read-only preflight stages; `cairn plan` prints a vendor-order dry run plus a separate
+safety report in which every unevaluated rule is an explicit block:
 
 <p align="center">
-  <img src="docs/screenshots/wizard-preflight.svg" alt="cairn wizard preflight output">
+  <img src="docs/screenshots/wizard-preflight.svg" alt="cairn wizard preflight output" width="760">
 </p>
-
-`cairn plan` produces a canonical-hash vendor-order dry run plus a separate safety
-report. Every rule it cannot evaluate is an explicit `UNKNOWN` block — Cairn never
-invents a fact to pass a gate:
-
 <p align="center">
-  <img src="docs/screenshots/plan-safety.svg" alt="cairn plan safety report">
-</p>
-
-### The local workbench UI
-
-`cairn ui` serves the same audited core as a loopback-only React workbench with
-tri-state colour semantics — green `TRUE` = proven, red `FALSE` = unsafe and
-never overridable, amber `UNKNOWN` = blocks. The shell has guided stages, dedicated
-check pages, and a durable background job queue with an SSE event stream
-(ADR-035; `--state-dir` selects the SQLite job store location). The UI is built
-from `frontend/` (React 19 + Vite 8 + TypeScript 7, ADR-036); built assets are
-committed so running Cairn never needs Node. The Overview's **Run demo preflight**
-button builds a clearly labelled synthetic package, hash index, and transcript
-through `POST /api/demo`, then runs the same read-only wizard (simulator-only,
-ADR-027). Screenshots below are real
-headless-browser captures of the workbench running the demo transcript simulator
-(ADR-027: every write is SIMULATED).
-
-The overview — the fail-safe promise, guided path, safety semantics, and recent
-jobs:
-
-<p align="center">
-  <img src="docs/screenshots/ui-overview.png" alt="Cairn UI: overview and guided path" width="820">
-</p>
-
-The jobs page — the durable queue plus a live SSE timeline from a simulated probe:
-
-<p align="center">
-  <img src="docs/screenshots/ui-jobs.png" alt="Cairn UI: durable job queue and SSE timeline" width="820">
-</p>
-
-The preflight wizard page — the hero path, resumable and read-only; missing
-evidence remains an explicit `UNKNOWN` block with named rules:
-
-<p align="center">
-  <img src="docs/screenshots/ui-wizard.png" alt="Cairn UI: preflight wizard stages" width="820">
-</p>
-
-The device probe page — read-only `getvar` facts with tri-state evidence pills:
-
-<p align="center">
-  <img src="docs/screenshots/ui-probe.png" alt="Cairn UI: device probe facts" width="820">
-</p>
-
-The recovery page — vault backup plus the M6 drill, which proves the same-device
-restore and the cross-device refusal (both green) in the simulator:
-
-<p align="center">
-  <img src="docs/screenshots/ui-recovery.png" alt="Cairn UI: M6 recovery drill" width="820">
-</p>
-
-The execute page — an approved plan running in the transcript simulator with a
-hash-chained journal:
-
-<p align="center">
-  <img src="docs/screenshots/ui-execute.png" alt="Cairn UI: simulator execute with journal" width="820">
+  <img src="docs/screenshots/plan-safety.svg" alt="cairn plan safety report" width="760">
 </p>
 
 ## Install
 
-**Windows installer (recommended):** download `CairnSetup-<version>.exe` from the
-latest [GitHub release](https://github.com/hassan200503/cairn/releases/latest)
-and run it. It installs per-user (no admin), adds Cairn to your PATH, and puts a
-**Cairn Workbench** shortcut in the Start Menu that opens the local dashboard.
-The installer is unsigned (KU-034): SmartScreen will ask for confirmation on
-first run. Rebuild it yourself from source with `tools/installer/build.ps1`
-(requires PyInstaller and Inno Setup 6).
+**Windows installer (recommended for the workbench):** download
+`CairnSetup-<version>.exe` from the
+[latest release](https://github.com/hassan200503/cairn/releases/latest) and verify
+it against `SHA256SUMS.txt`. The installer is per-user (no admin required), adds
+Cairn to the user PATH, and creates a **Cairn Workbench** Start Menu shortcut that
+opens the local dashboard at `http://127.0.0.1:8722`.
+
+> The installer is unsigned (KU-034), so SmartScreen will show an "unknown
+> publisher" warning on first run. Rebuild it yourself with
+> `tools/installer/build.ps1` if you need to verify the artifact from source
+> (requires PyInstaller and Inno Setup 6).
+
+**Wheel from the release** (Python 3.12–3.14):
+
+```console
+# Install the downloaded wheel as an isolated tool:
+uv tool install ./cairn_flash-<version>-py3-none-any.whl
+
+# or install into the active environment:
+python -m pip install cairn_flash-<version>-py3-none-any.whl
+```
 
 **From source** — requires Python 3.12+ and [uv](https://docs.astral.sh/uv/):
 
@@ -163,75 +179,91 @@ cd cairn
 ```
 
 Both scripts install the CLI as an isolated `uv tool` and run `cairn version` to
-confirm. Upgrade with `git pull` and re-running the script (`--force` is included).
+confirm. Upgrade with `git pull` and re-run the script (`--force` is included).
 
-**Manual install** (or inside a development checkout):
+**Development checkout:**
 
 ```console
-uv tool install --from . cairn-flash      # install the CLI from source
-# or
-uv sync                                   # dev environment with test tooling
+uv sync                    # development environment with test tooling
 uv run cairn version
 ```
 
-Releases are tagged on GitHub with built wheels and sdists under
-[Releases](https://github.com/hassan200503/cairn/releases).
+Release artifacts (Windows installer, wheel, source distribution, and checksums) are
+published under [Releases](https://github.com/hassan200503/cairn/releases).
 
 ## Quickstart
 
-Everything below is read-only on a real device. The only write paths are
-simulator-gated and labeled `SIMULATED`.
+Start the local workbench:
 
 ```console
-# What is this host? WSL/VM detection, USB controllers, tool versions, link soak.
+cairn ui
+# open http://127.0.0.1:8722
+```
+
+The server binds to loopback only. Click **Run demo preflight** on the overview to
+generate a clearly labelled synthetic package, hash index, and probe transcript and
+run the read-only wizard through the same service layer as the CLI. The workbench
+has no real-device write path.
+
+A read-only CLI tour:
+
+```console
+# Host readiness: WSL/VM detection, USB controllers, tool versions, link soak.
 cairn doctor [--serial <serial>] [--soak 5]
 
-# What is this device? Read-only getvar probe; never writes.
+# Read-only fastboot probe; never writes.
 cairn probe [--serial <serial>] [--fastboot <path>]
 
-# Record the full read-only probe checklist from a real device into a
-# scrubbed transcript plus a hardware-finding draft (serials cannot survive).
+# Record the full read-only probe checklist into a scrubbed transcript and a
+# hardware-finding draft (raw serials are scrubbed or the command fails).
 cairn probe --capture ./capture-out
 
-# What is this package? Inspect without extracting; hash every entry.
+# Package facts without extracting: entries, hashes, archive/OTA metadata.
 cairn inspect factory.zip --hash
 cairn provenance factory.zip --index index.json
 
-# Should this job run at all? Vendor-order dry run + safety report.
+# Vendor-order structural dry run plus a separate fail-closed safety report.
 cairn plan factory.zip --index index.json
 
-# Trust chain: AVB headers, digests, signatures, chained keys.
+# AVB trust: headers, digests, signatures, chains, and catalog-anchored keys.
 cairn avb info vbmeta.img
 cairn avb verify vbmeta.img --key key.avbpubkey --chain boot=boot.img
-cairn avb key-check vbmeta.img --key key.avbpubkey --lock-state locked
-# ...or anchor the expected key from a source-cited device catalog:
-cairn catalog check catalog.json
 cairn avb key-check vbmeta.img --catalog catalog.json --product shiba --lock-state locked
 
-# Rollback safety: can this package lower the anti-rollback counter?
+# Rollback safety, Virtual A/B merge state, and dynamic-partition mode.
 cairn rollback read --serial <serial>
-cairn rollback check vbmeta.img --device --serial <serial>
-
-# Virtual A/B state gates.
 cairn vab status --serial <serial>
 cairn vab dynpart --mode fastbootd --serial <serial>
 
-# The full resumable preflight: doctor → inspect → provenance → probe →
-# avb → rollback → plan → approval, persisted to a strict session file.
+# Resumable read-only preflight persisted to a strict session file.
 cairn wizard factory.zip --index index.json --state session.json --serial <serial> \
     --vbmeta vbmeta.img --catalog catalog.json
 
-# Execute an approved plan — in the transcript simulator only (ADR-027):
-cairn approval issue ... && cairn execute --state session.json --simulate writes.json ...
+# Execute an approved plan in the transcript simulator (every write labelled SIMULATED).
+cairn approval issue --session session.json --key approval.key ...
+cairn execute --state session.json --simulate writes.json --token token.json --key approval.key ...
 
-# Recovery kit: back up critical partitions, verify, drill the M6 gate.
+# Recovery kit: encrypted device-bound backup, verification, and the M6 drill.
 cairn recovery backup --partition persist --asset persist.img --out vault.json \
     --product shiba --serial-sha256 <hex> --device-fingerprint <hex> --passphrase-file pf.txt
+cairn recovery verify vault.json --passphrase-file pf.txt
 cairn recovery drill --partition persist --asset persist.img --expected-sha256 <hex> \
     --vault vault.json --last-resort "EDL 9008 + signed factory image" \
-    --simulate writes.json --other-serial-sha256 <hex> --other-fingerprint <hex> \
-    --product shiba --serial-sha256 <hex> --device-fingerprint <hex> --passphrase-file pf.txt
+    --simulate writes.json --product shiba \
+    --serial-sha256 <hex> --device-fingerprint <hex> \
+    --other-serial-sha256 <hex> --other-fingerprint <hex> --passphrase-file pf.txt
+
+# Samsung Download Mode path (detect/PIT/package are read-only; execute is gated).
+cairn samsung detect
+cairn samsung pit > a06_pit.txt
+cairn samsung inspect --bl BL_A065F.tar.md5 --ap AP_A065F.tar.md5
+cairn samsung plan --bl BL_A065F.tar.md5 --ap AP_A065F.tar.md5 \
+    --pit a06_pit.txt --images-dir images --out plan.json
+cairn samsung execute --plan plan.json --simulate --journal journal.jsonl
 ```
+
+Use `cairn <command> --help` for exact flags and `--json` output. Exit codes are
+`0` ok, `1` failed, `2` usage, and `3` blocked or `UNKNOWN`.
 
 ## Verification levels
 
@@ -239,15 +271,17 @@ The word "verified" is never printed without a level.
 
 | Level | Meaning |
 | --- | --- |
-| V0 | Transport acknowledged the write. |
-| V1 | Host-side source hash matched the manifest, and the device acknowledged. |
-| V2 | Device read-back hash matched the source (where the device supports it). |
-| V3 | Post-boot identity was confirmed (bootloader slot signals, adb fingerprint, or a user-confirmed first boot). |
+| **V0** | Transport acknowledged the write. |
+| **V1** | Host-side source hash matched the manifest, and the device acknowledged. |
+| **V2** | Device read-back hash matched the source (where the device supports it). |
+| **V3** | Post-boot identity was confirmed (bootloader slot signals, adb fingerprint, or a user-confirmed first boot). |
 
-Fastboot tops out at V1 for general partitions: there is no generic partition
-read-back in the fastboot protocol, and AOSP's `fetch` is restricted to
-`vendor_boot` on debuggable, unlocked devices. The report says so instead of
-pretending otherwise.
+Fastboot generally tops out at **V1** for arbitrary partitions: there is no generic
+partition read-back in the fastboot protocol, and AOSP `fetch` is restricted to
+`vendor_boot` on debuggable, unlocked devices. A completed real fastboot run through
+Cairn is therefore reported as **V0**, not V2 — every step exited `OKAY`, and the
+partition contents were not read back. The report says so instead of pretending
+otherwise.
 
 <p align="center">
   <img src="docs/screenshots/levels.svg" alt="cairn levels output" width="480">
@@ -257,130 +291,133 @@ pretending otherwise.
 
 Cairn's engine reasons over **tri-state facts** (`TRUE`, `FALSE`, `UNKNOWN`) with
 provenance, observation time, and freshness bounds. `FALSE` is never overridable;
-`UNKNOWN` blocks. The rules (full definitions in
-[SAFETY_RULES.md](docs/SAFETY_RULES.md)):
+`UNKNOWN` blocks unless a rule explicitly permits a typed override. Full rule
+definitions and sources are in [SAFETY_RULES.md](docs/SAFETY_RULES.md).
 
 | Rule | Gate | Block behavior |
 | --- | --- | --- |
-| SR-001/002 | package/device identity, hash-index provenance | UNKNOWN blocks |
-| SR-003 | AVB chain of trust verified | UNKNOWN blocks |
-| SR-004/005 | rollback index cannot decrease | unknown stored index is a hard stop |
-| SR-008 | recovery assets verified before wipe/relock | FALSE/UNKNOWN block |
-| SR-009 | critical partitions backed up in the device-bound vault | no backup, no wipe/relock |
-| SR-010 | Virtual A/B merge state is `none` | mid-merge is never overridable |
-| SR-011 | dynamic-partition mode matches the job | bootloader-vs-fastbootd mismatch blocks |
-| SR-013 | lock state known and trusted-key checks pass | UNKNOWN blocks |
-| SR-018 | approval token binds plan, package, device, and tools | any byte change invalidates |
+| SR-001 | Device identity matches the package | UNKNOWN blocks, typed override only |
+| SR-002 | Package provenance matches the hash index | UNKNOWN blocks with typed override |
+| SR-003 | AVB chain of trust and VBMeta digest | No override |
+| SR-004 | Rollback Oracle cannot lower a counter | No override |
+| SR-008 | Recovery assets verified before wipe or relock | No override for bootchain risk |
+| SR-009 | Critical partitions backed up in the device-bound vault | No backup, no wipe or relock |
+| SR-010 | Virtual A/B merge state is `none` | Mid-merge is never overridable |
+| SR-011 | Dynamic-partition mode matches the job | Mode/evidence mismatch blocks |
+| SR-012 | Tools are pinned and supported | No override |
+| SR-013 | Lock state is known and the AVB key matches | Locked mismatch is FALSE; unknown blocks |
+| SR-018 | Approval token binds plan, package, device, and tools | Any byte change invalidates |
+| SR-021 | Samsung recovery path is reachable and accepted | Typed service-risk acceptance only |
+| SR-022 | Package is not below the Knox binary floor | Unknown floor blocks |
+| SR-023 | No protected Samsung partition is a write target | No override |
 
 Safety properties that are tested, not just claimed:
 
-- **Approval binding** (SR-018): the token HMAC-signs the plan hash, evidence
-  snapshot, archive hash, every package entry hash, the device binding, and tool
-  identities. The executor re-verifies every staged image against the binding at
-  execution time (TOCTOU guard).
-- **Write-ahead journal**: append-only, hash-chained, fsync-per-record; a crash at
-  *every* journal point is covered by a harness that proves each resume reaches the
-  exact uninterrupted final state. Interrupted reboots are never re-run blindly.
-  Long plans rotate to verified continuation journals instead of growing unbounded.
-- **Pre-write reconciliation**: before the first write, the executor reads
-  `snapshot-update-status` and `current-slot` and aborts on a mid-merge device.
-- **Recovery vault** (format v2, ADR-029): PBKDF2-HMAC-SHA256 (600k iterations),
-  encrypt-then-MAC, device-bound, restore-only-same-device — a cross-device restore
-  is refused unconditionally, never overridably.
-- **Mutation testing**: every safety rule and every approval-binding check is
-  proven killed by the suite (`python tools/mutation_check.py`, currently 48/48).
-- **Official oracles in CI**: the sparse-image parser is differentially tested
-  against AOSP `libsparse`, and the super-metadata parser against `lpmake` built
-  from pinned AOSP source.
+- **Approval binding (SR-018).** The token HMAC-signs the plan hash, evidence
+  snapshot, archive hash, every package entry hash, device binding, and tool
+  identities. The executor re-verifies every staged image against the binding
+  immediately before writing (TOCTOU guard).
+- **Write-ahead journal.** Append-only, hash-chained, fsync-per-record. A harness
+  crashes execution at every journal point and proves each resume reaches the exact
+  uninterrupted final state. Interrupted reboots are never re-run blindly; long
+  plans rotate to verified continuation journals.
+- **Pre-write reconciliation.** Before the first write, the executor reads
+  `snapshot-update-status` and `current-slot` and aborts on a mid-merge device or
+  unresolved state. A real run (`--real`) also requires a `TRUE` safety verdict, a
+  fresh session that observed the device, and an approval token bound to that device.
+- **Recovery vault (format v2, ADR-029).** PBKDF2-HMAC-SHA256 (600,000 iterations),
+  encrypt-then-MAC, device-bound, and restore-only-same-device. Cross-device restore
+  is refused unconditionally and is never overridable.
+- **Mutation checks.** Registered safety-rule evaluators and approval-binding checks
+  are exercised by `tools/mutation_check.py`, which fails if a weakened rule survives.
+- **Differential oracles in CI.** The sparse parser is tested against AOSP
+  `libsparse`, and the super-metadata parser against AOSP `lpmake` built from pinned
+  source. The OTA/fastboot/package parsers and AVB fixtures are generated from pinned
+  upstream references.
 
 ## What is implemented
 
-- ✅ Host Doctor (WSL/VM, USB, drivers, power policy, link soak)
-- ✅ Read-only fastboot transport + full probe-capture with serial scrubbing
-- ✅ fastboot-info v1 parser, factory/OTA zip inspection (no extraction)
-- ✅ Offline hash-index provenance
-- ✅ AVB parser, signature + chain verification, contextual expected-key check,
-  catalog-anchored keys
-- ✅ Vendor-order planner with canonical plan hash
-- ✅ Rollback oracle + vendor stored-index reader
-- ✅ Safety engine (13 rules) with override policy
-- ✅ Approval keygen/issue/verify with full input binding
-- ✅ Simulator-gated executor with crash-safe journal, resume, and VAB
-  reconciliation; real fastboot transport behind the full gate stack (ADR-032)
-- ✅ Recovery vault (encrypted, device-bound) + M6 drill (simulated)
-- ✅ Virtual A/B merge-state and dynamic-partition gates; modeled
-  snapshot cancel/merge flows
-- ✅ Super-metadata parser, differentially tested against pinned-source AOSP lpmake
-- ✅ Resumable preflight wizard with strict session persistence
-- ✅ Samsung Galaxy A06 detect/inspect/plan/real-execute path behind gates
-  (ADR-033/034, HF-0001–HF-0003); one partition per Download-Mode entry
-- ⏳ Supported real-device use — **blocked on the KU-032 external reviews** and a
-  fastboot-class hardware corpus (see [REVIEW_BUNDLE.md](docs/REVIEW_BUNDLE.md))
-- ⏳ EDL / MediaTek backends — research-only, no hardware yet
-
-## Command surface
-
-Run `cairn --help`, or `<command> --help` for each. The full table with exit codes
-is in [docs/STATE.md §4](docs/STATE.md).
-
-| Command | Purpose |
+| Capability | Status |
 | --- | --- |
-| `cairn doctor` | read-only host checks + bounded `getvar` link soak |
-| `cairn probe` | read-only `getvar all` probe; `--capture DIR` records the finding checklist with serial scrubbing |
-| `cairn inspect` | read-only factory/OTA zip inspection |
-| `cairn provenance` | match a package against a local hash index |
-| `cairn plan` | vendor-order dry run + full safety report |
-| `cairn wizard` | resumable read-only preflight session |
-| `cairn approval` | keygen / issue / verify / inspect approval tokens |
-| `cairn avb` | info / digest / verify / key-check |
-| `cairn catalog` | validate source-cited device catalogs |
-| `cairn rollback` | read / check rollback counters |
-| `cairn vab` | status / dynpart / cancel / merge (cancel & merge simulator-only) |
-| `cairn execute` | run an approved plan in the simulator, or `--real` behind the full gate stack, with a write-ahead journal |
-| `cairn recovery` | backup / verify / restore / drill |
-| `cairn ui` | local workbench dashboard on `127.0.0.1` (loopback only; tri-state evidence view, durable job queue, SSE stream) |
+| Host Doctor: WSL/VM, USB, drivers, power policy, link soak | Implemented |
+| Read-only fastboot transport, probe, and scrubbed capture | Implemented |
+| `fastboot-info.txt` parser and factory/OTA zip inspection without extraction | Implemented; nested factory zips reported, not opened (KU-026) |
+| Offline hash-index provenance | Implemented |
+| AVB parser, signatures, chain verification, expected-key and catalog-anchored checks | Implemented; device-bound key anchor pending (KU-029) |
+| Vendor-order planner with canonical plan hash | Implemented; slot/retrofit semantics pending (KU-028) |
+| Rollback Oracle and vendor stored-index reader | Implemented where the device exposes an observed variable (KU-030) |
+| Safety engine and approval binding | Implemented; typed overrides logged with evidence |
+| Journaled executor with crash-safe resume | Simulator and gated real fastboot transport (ADR-032) |
+| Recovery vault and M6 drill | Implemented; simulator-only drill, external review pending (KU-032) |
+| Virtual A/B merge gate, dynamic-partition gate, snapshot cancel/merge | Implemented; cancel/merge are simulator-only |
+| Super-metadata parser | Implemented; differentially tested against pinned-source AOSP `lpmake` |
+| Resumable preflight wizard | Implemented; read-only stages with strict sessions |
+| Application service layer and durable job queue | Implemented; SQLite store, worker pool, per-device locks, SSE events (ADR-035) |
+| React workbench (`cairn ui`) | Implemented; loopback-only, simulator-only, one-click demo preflight, committed browser E2E (ADR-036) |
+| Samsung Download Mode path | Detect, PIT, package inspection, plan, simulator, and gated real execute (ADR-033/034); HF-0001–HF-0003 |
+| Windows installer | Implemented; per-user, unsigned (KU-034) |
+| Supported real-device flashing | **Gated** on KU-032, M6 hardware evidence, catalog corpus, and M7 pilot |
 
-Exit codes: `0` ok, `1` failed, `2` usage, `3` blocked or UNKNOWN.
-
-## Repository map
+## Architecture
 
 ```text
 src/cairn/
-  core/          tri-state logic, evidence graph, verification levels, errors
-  tools/         bounded subprocess runner and pinned tool manifest
+  core/          tri-state logic, evidence graph, verification levels, typed errors
+  tools/         bounded subprocess runner, pinned tool manifest, tool resolution
   sparse/        AOSP sparse format primitives, validation, libsparse oracle
-  adapters/      read-only device transports + probe capture (scrubbed transcripts)
-  catalog/       device catalog: source-cited anchoring records
+  adapters/      read-only device transports and scrubbed probe capture
+  catalog/       source-cited device/package catalog and detached HMAC signatures
   host/          Host Doctor: drivers, USB, power, virtualization, link soak
   package/       fastboot-info and factory/OTA package inspection
-  plan/          read-only vendor-order planner and plan hash
-  provenance/    hash index, AVB parsing, chain verification, lock/key trust
-  rollback/      rollback oracle + vendor stored-index reader
-  safety/        safety rule engine and override policy
+  plan/          read-only vendor-order planner and canonical plan hash
+  provenance/    hash index, AVB parsing, chain verification, lock/key checks
+  rollback/      rollback oracle and vendor stored-index readers
+  safety/        tri-state safety rule engine and override policy
   approval/      HMAC approval tokens and input binding
-  wizard/        resumable preflight stages, strict session persistence
-  executor/      simulator + gated real fastboot transports, hash-chained write-ahead journal
+  wizard/        resumable read-only preflight stages and strict sessions
+  executor/      simulator + gated real fastboot transports, hash-chained journal
   recovery/      encrypted device-bound vault, asset checks, M6 drill
   vab/           merge-state gate, dynamic-partition gate, snapshot flows, super metadata
-  service/       application service layer over the audited core (ADR-035)
-  jobs/          durable SQLite job store, worker pool, per-device locks, events
-  ui/            loopback-only local dashboard (ADR-031) with token-protected API and SSE
-  sim/           transcript schema and fault-injecting fastboot simulator
+  samsung/       Samsung Download Mode detect, PIT, package, plan, gated Heimdall path
+  service/       typed application service layer over the audited core (ADR-035)
+  jobs/          durable SQLite job store, worker pool, per-device locks, SSE events
+  ui/            loopback-only HTTP adapter, token-protected API, SSE, static React build
+  sim/           transcript schema, recorder/replayer, fault-injecting fastboot simulator
 frontend/        React 19 + Vite 8 + TypeScript 7 workbench source (ADR-036)
-docs/            specification, safety rules, ADRs, known unknowns, hardware findings
-tools/           mutation harness and AOSP oracle builders
-tests/           759 tests; fixtures from scrubbed real transcripts
+docs/            specification, safety rules, ADRs, unknowns, hardware findings, runbooks
+tools/           mutation harness, installer build, AOSP oracle builders
+tests/           764 tests with scrubbed fixtures, golden oracles, and crash coverage
 ```
+
+The main design rule is separation of authority:
+
+- The **audited core** (`core`, `safety`, `approval`, `executor`, `recovery`,
+  `vab`, and parsers) owns every decision. The CLI, service layer, job worker, and
+  web API call the same functions.
+- The **service layer** (`service/`) exposes typed operations and job submission; it
+  does not add safety logic or bypass the core.
+- The **UI** (`ui/` and `frontend/`) parses HTTP, renders tri-state evidence, and
+  streams job events. It never owns a real write path; its execute form is bound to
+  the transcript simulator.
+- The **job worker** keeps request bodies in memory because they may contain
+  secrets, and a restart fails queued or running jobs closed rather than resuming
+  them implicitly (ADR-035).
+
+Release and design decisions are recorded in [DECISIONS.md](docs/DECISIONS.md)
+(ADR-001 through ADR-036).
 
 ## Development
 
+A change is not done until all quality gates pass and the canonical docs are updated
+in the same commit.
+
 ```console
 uv sync
-uv run ruff format .        # format
-uv run ruff check .         # lint
-uv run mypy src             # strict types
-uv run pytest -q            # 759 tests
-python tools/mutation_check.py   # safety-rule mutation harness (48/48 killed)
+uv run ruff check .
+uv run ruff format --check .
+uv run mypy src
+uv run pytest -q                 # 764 passed, 7 skipped locally
+python tools/mutation_check.py   # safety-rule and approval-binding mutation harness
 ```
 
 Rebuild the workbench UI only when `frontend/` changes; commit the regenerated
@@ -389,19 +426,19 @@ files under `src/cairn/ui/static/` with the source:
 ```console
 cd frontend
 npm ci
-npm run build               # typechecks and writes src/cairn/ui/static/
-npm run e2e                 # browser smoke: needs local Chrome; starts its own server
+npm run build                    # typechecks and writes src/cairn/ui/static/
+npm run e2e                      # browser smoke; needs local Chrome, starts its own server
 ```
 
-Node 24 and npm are required only to rebuild the UI, not to run Cairn.
+Node 24 and npm are required only to rebuild the UI, not to run Cairn. CI
+(`.github/workflows/ci.yml`) runs nine jobs on every push: lint/format/types, the
+frontend build and committed-asset check, the browser E2E smoke, the AOSP `libsparse`
+oracle, the AOSP `lpmake` differential oracle, and the test matrix on Ubuntu and
+Windows with Python 3.12 and 3.14.
 
-CI (`.github/workflows/ci.yml`) runs nine jobs on every push: lint + types, the
-frontend build and committed-asset check, the browser E2E smoke, the AOSP
-libsparse oracle, the AOSP lpmake differential oracle (built from pinned source),
-and the test matrix on Ubuntu and Windows, Python 3.12 and 3.14. A change is not
-done until all gates pass and the docs are updated in the same commit.
+## Scope and non-goals
 
-## Scope order
+Planned scope order:
 
 1. Qualcomm/fastboot class (AOSP-documented; proves the core).
 2. `adb sideload` and `update_engine` (cheap, safe, broad).
@@ -413,27 +450,28 @@ Samsung's 2026 Maintenance Mode gate, and the fact that Download Mode may be
 unreachable when Android cannot boot, make Samsung a recovery-risk market rather
 than a first target. That is recorded, not hand-waved.
 
-## What Cairn will never do
-
-No FRP bypass. No IMEI changes. No carrier-lock circumvention. No loader
-authentication bypass. No signature-check defeat. No cross-device data transplant.
-Restoring a device's own backed-up data to that same device is allowed and is
-exactly what the vault and drill exist for.
+Cairn will never implement FRP bypass, IMEI changes, carrier-lock circumvention,
+loader authentication bypass, signature-check defeat, or cross-device data
+transplant. Restoring a device's own backed-up data to that same device is allowed
+and is exactly what the recovery vault and drill exist for.
 
 ## Documentation
 
 | Document | Contents |
 | --- | --- |
-| [docs/STATE.md](docs/STATE.md) | canonical current state — start here |
+| [docs/STATE.md](docs/STATE.md) | canonical current state, blockers, and next steps — start here |
 | [docs/SPEC_V2.md](docs/SPEC_V2.md) | the reviewed v2 specification |
 | [docs/SAFETY_RULES.md](docs/SAFETY_RULES.md) | every rule, its tri-state defaults, and sources |
-| [docs/DECISIONS.md](docs/DECISIONS.md) | architecture decision records (ADR-001 … ADR-029) |
-| [docs/KNOWN_UNKNOWNS.md](docs/KNOWN_UNKNOWNS.md) | what is not known yet, and what would resolve it |
-| [docs/EXECUTION_PLAN.md](docs/EXECUTION_PLAN.md) | workstreams T01–T30, gates, definition of done |
-| [docs/ROADMAP.md](docs/ROADMAP.md) | milestones M0–M12 |
-| [docs/RECOVERY_THREAT_MODEL.md](docs/RECOVERY_THREAT_MODEL.md) | the recovery threat model |
-| [docs/REVIEW_BUNDLE.md](docs/REVIEW_BUNDLE.md) | the external review package (KU-032) |
-| [docs/HARDWARE_FINDINGS.md](docs/HARDWARE_FINDINGS.md) | findings from real device runs |
+| [docs/DECISIONS.md](docs/DECISIONS.md) | architecture decision records (ADR-001–ADR-036) |
+| [docs/KNOWN_UNKNOWNS.md](docs/KNOWN_UNKNOWNS.md) | unresolved facts and what would resolve them |
+| [docs/FLASH_RUNBOOK.md](docs/FLASH_RUNBOOK.md) | operating procedure for a gated real flash |
+| [docs/EXECUTION_PLAN.md](docs/EXECUTION_PLAN.md) | workstreams, gates, definition of done |
+| [docs/ROADMAP.md](docs/ROADMAP.md) | milestones M0–M12 and acceptance criteria |
+| [docs/RECOVERY_THREAT_MODEL.md](docs/RECOVERY_THREAT_MODEL.md) | recovery threat model |
+| [docs/REVIEW_BUNDLE.md](docs/REVIEW_BUNDLE.md) | external review package for KU-032 |
+| [docs/HARDWARE_FINDINGS.md](docs/HARDWARE_FINDINGS.md) | observations from real device runs |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | contribution and safety-sensitive change rules |
+| [SECURITY.md](SECURITY.md) | vulnerability reporting and design boundaries |
 
 ## License
 

@@ -61,6 +61,7 @@ from cairn.recovery.vault import VaultDevice, VaultError, create_vault, save_vau
 from cairn.rollback.device import read_stored_rollback_indexes
 from cairn.rollback.oracle import evaluate_avb_rollback
 from cairn.safety.engine import SafetyContext, SafetyEngine
+from cairn.sim.invocation import fastboot_simulator_prefix
 from cairn.sim.transcript import TRANSCRIPT_ENV
 from cairn.tools.manifest import TOOL_MANIFEST
 from cairn.tools.resolve import resolve_fastboot
@@ -129,7 +130,7 @@ def _prepared_client(
     """A read-only fastboot client or a transcript-replay client (ADR-027)."""
     simulate = _opt_path(body, "simulate")
     if simulate is not None:
-        prefix: tuple[str, ...] = (sys.executable, "-m", "cairn.sim.fastboot_sim")
+        prefix: tuple[str, ...] = fastboot_simulator_prefix()
         extra_env = {TRANSCRIPT_ENV: str(simulate)}
         return (
             FastbootClient(prefix, runner=ToolRunner(), extra_env=extra_env),
@@ -207,7 +208,7 @@ def _doctor(body: dict[str, Any]) -> dict[str, object]:
     extra_env = None
     simulated = False
     if simulate is not None:
-        fastboot_prefix = (sys.executable, "-m", "cairn.sim.fastboot_sim")
+        fastboot_prefix = fastboot_simulator_prefix()
         extra_env = {TRANSCRIPT_ENV: str(simulate)}
         fastboot_label = "transcript simulator"
         simulated = True

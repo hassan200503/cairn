@@ -6,6 +6,51 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-22
+
+### Added
+
+- Gated real fastboot transport (`cairn execute --real`, ADR-032): writes to a
+  connected device only behind the full safety gate stack, requiring a `TRUE`
+  verdict, a fresh `READY`/`CLEARED` session that observed the device, an approval
+  token bound to that device, and successful pre-write reconciliation. Completed
+  real runs report V0 (transport acknowledged; no generic read-back).
+- Samsung Download Mode path (ADR-033/034): `cairn samsung detect|pit|inspect|plan|execute`
+  with PIT parsing, `.tar.md5` inspection and MD5 verification, package-to-PIT
+  planning, SR-021/SR-022/SR-023 safety rules, simulator support, and a gated real
+  Heimdall transport. Hardware findings HF-0001–HF-0003 from a Galaxy A06.
+- Operation runbook for real-device flashes (`docs/FLASH_RUNBOOK.md`).
+- Application service layer (ADR-035) with typed operation dispatch and a durable
+  SQLite job queue, in-process worker pool, per-device locks, and SSE event stream.
+- React 19 + Vite 8 + TypeScript 7 workbench shell (ADR-036) replacing the
+  single-file dashboard with guided pages, tri-state evidence views, a live jobs
+  timeline, committed static assets, and path-contained asset serving.
+- One-click synthetic demo preflight (`POST /api/demo`) and committed Playwright-core
+  browser E2E smoke (`.github/workflows/ci.yml` job `Browser e2e (workbench)`).
+
+### Changed
+
+- Workbench CSP tightened to `script-src 'self'`; API token injected through a meta
+  element; security headers added.
+- README and screenshots refreshed for v0.3.1, including the responsive workbench
+  gallery and deployment-readiness status.
+- Windows installer bundles a PyInstaller onedir build instead of onefile, fixing
+  frozen simulator dispatch and avoiding per-invocation archive extraction; the
+  build script now smoke-checks simulated probing from the packaged binary.
+- CI adds the frontend build/committed-asset gate and browser E2E job (nine jobs).
+- Catalog key-rotation behavior tests added for KU-018.
+
+### Fixed
+
+- Real-run completion reason no longer overstates V2; transports declare
+  `simulated`, and contradictory request/transport pairs are refused.
+- UI probe no longer returns the raw device serial; the execute error panel renders
+  correctly; loopback Host/Origin checks reject cross-origin requests.
+- adb version parsing prefers the platform-tools `Version` line instead of the
+  frozen wire-protocol line.
+- Workbench wizard output surfaces blocking rule IDs and reasons for `UNKNOWN`
+  verdicts.
+
 ## [0.3.0] - 2026-11-27
 
 ### Added

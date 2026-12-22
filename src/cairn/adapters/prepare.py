@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import os
 import shutil
-import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,6 +17,7 @@ from pathlib import Path
 from cairn.adapters.fastboot import FastbootClient
 from cairn.approval.binding import ApprovalError, ToolBinding
 from cairn.core.errors import CairnError, ToolError
+from cairn.sim.invocation import fastboot_simulator_prefix
 from cairn.sim.transcript import TRANSCRIPT_ENV
 from cairn.tools.manifest import TOOL_MANIFEST, ToolReport
 from cairn.tools.runner import ToolRunner
@@ -63,7 +63,7 @@ def prepare_fastboot(
     """Resolve and verify fastboot, or build the transcript simulator."""
     tool_runner = runner if runner is not None else ToolRunner()
     if simulate is not None:
-        prefix = (sys.executable, "-m", "cairn.sim.fastboot_sim")
+        prefix = fastboot_simulator_prefix()
         extra_env = {TRANSCRIPT_ENV: str(simulate)}
         tool_payload: dict[str, object] = {
             "kind": "simulated",
