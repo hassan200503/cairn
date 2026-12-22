@@ -19,6 +19,8 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Updated `docs/STATE.md`, `docs/ROADMAP.md`, and `README.md` for HF-0004 and
   HF-0005, including the Windows WinUSB driver requirement for Heimdall.
+- Added `docs/STATE.md` §11a: the remaining path to real UI flashing, split into
+  safety gates, UI/application-layer work, and release/distribution work.
 
 ## [0.3.1] - 2026-12-22
 

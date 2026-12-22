@@ -754,6 +754,56 @@ cannot turn missing catalog/device facts into a pass. `READY` therefore remains
 unreachable until the existing device-bound/canonical-preflight unknowns are
 resolved; this is intentional fail-closed behavior, not a wizard defect.
 
+## 11a. Path to real UI flashing (remaining work, 2026-12-22)
+
+The workbench flashes only the transcript simulator (ADR-027, ADR-036). The real
+paths exist only in the CLI (`cairn execute --real`, `cairn samsung execute`).
+Before a real phone can be flashed from UI buttons, both layers below must be
+complete.
+
+### Safety gates (before any supported real write)
+
+- **G0 real fastboot transcript.** Probe a fastboot-class device with
+  `cairn probe --capture`; the connected Samsung devices expose no fastboot.
+- **KU-032 external reviews.** Independent sign-off on the recovery vault crypto
+  and on SR-008/SR-009 and the M6 drill. This cannot be a review by the
+  repository author.
+- **Real M6 recovery drill on hardware.** Vault backup and restore pass only in
+  the simulator today.
+- **KU-029 device-bound lock/key anchor (trust rung 6).** Replace the
+  caller-supplied key and lock state with a device-bound source.
+- **KU-031 real catalog data.** Real vendor packages, an AVB/hash corpus, and a
+  filled, signed catalog, so `cairn plan` can become executable.
+- **KU-016 real `super.img`/`super_empty.img` fixtures**, **KU-026 nested
+  factory zip**, and **KU-028 slot/retrofit modeling**.
+- **M9 Samsung.** Two real Samsung models with Download Mode detect/PIT evidence;
+  only one A06 model has that today (the A05 was observed in ADB mode only).
+- **M7.** Three verified devices end to end, a three-shop pilot, and published
+  reliability numbers.
+
+### UI and application-layer work (after the gates)
+
+- A gated real-execute operation in `cairn.service.app` using the same CLI gates:
+  TRUE safety verdict, READY/CLEARED session that observed the device, approval
+  token, journal, and hash re-checks.
+- A clear simulated vs real choice with typed operator confirmation.
+- Real file picker and upload for package, hash index, and catalog.
+- Live progress, safe abort, and recovery actions.
+- A plain-language explainer for every check.
+- Browser tests for every new UI action.
+
+### Release and distribution
+
+- Code-sign the Windows installer (KU-034).
+- Signed catalog distribution with key rotation and revocation.
+- Tag-triggered release workflow.
+
+### Order
+
+fastboot hardware and G0 → KU-032 reviews → real M6 drill → real catalog and
+package data → gate-wired real UI execute → M7 hardware proof → signing and
+release.
+
 ---
 
 ## 12. Working agreements
