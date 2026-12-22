@@ -17,12 +17,13 @@ risk.
 > back.
 
 **Status: alpha.** The full preflight → plan → safety-gate → approve → execute →
-journal pipeline is implemented and tested (756 tests, 7 CI jobs including two
-official AOSP oracles). The local dashboard executes only the transcript simulator
-(ADR-027). The CLI exposes a real fastboot transport behind the full gate stack
-(ADR-032) and a gated Samsung Heimdall path (ADR-033/034); supported real-device
-use still waits on the KU-032 external crypto/safety reviews and broader hardware
-evidence, tracked in [KNOWN_UNKNOWNS.md](docs/KNOWN_UNKNOWNS.md).
+journal pipeline is implemented and tested (758 tests, 8 CI jobs including two
+official AOSP oracles and the frontend build gate). The local React workbench
+executes only the transcript simulator (ADR-027). The CLI exposes a real fastboot
+transport behind the full gate stack (ADR-032) and a gated Samsung Heimdall path
+(ADR-033/034); supported real-device use still waits on the KU-032 external
+crypto/safety reviews and broader hardware evidence, tracked in
+[KNOWN_UNKNOWNS.md](docs/KNOWN_UNKNOWNS.md).
 
 ---
 
@@ -80,34 +81,50 @@ invents a fact to pass a gate:
 
 ### The local workbench UI
 
-`cairn ui` serves the same audited core as a loopback-only dashboard with
+`cairn ui` serves the same audited core as a loopback-only React workbench with
 tri-state colour semantics — green `TRUE` = proven, red `FALSE` = unsafe and
-never overridable, amber `UNKNOWN` = blocks. It also exposes a durable background
-job queue with an SSE event stream (ADR-035; `--state-dir` selects the SQLite job
-store location). Screenshots below are real headless-browser captures of the
-dashboard running the demo transcript simulator (ADR-027: every write is
-SIMULATED).
+never overridable, amber `UNKNOWN` = blocks. The shell has guided stages, dedicated
+check pages, and a durable background job queue with an SSE event stream
+(ADR-035; `--state-dir` selects the SQLite job store location). The UI is built
+from `frontend/` (React 19 + Vite 8 + TypeScript 7, ADR-036); built assets are
+committed so running Cairn never needs Node. Screenshots below are real
+headless-browser captures of the workbench running the demo transcript simulator
+(ADR-027: every write is SIMULATED).
 
-The preflight wizard tab — the hero path, resumable and read-only:
+The overview — the fail-safe promise, guided path, safety semantics, and recent
+jobs:
+
+<p align="center">
+  <img src="docs/screenshots/ui-overview.png" alt="Cairn UI: overview and guided path" width="820">
+</p>
+
+The jobs page — the durable queue plus a live SSE timeline from a simulated probe:
+
+<p align="center">
+  <img src="docs/screenshots/ui-jobs.png" alt="Cairn UI: durable job queue and SSE timeline" width="820">
+</p>
+
+The preflight wizard page — the hero path, resumable and read-only; missing
+evidence remains an explicit `UNKNOWN` block with named rules:
 
 <p align="center">
   <img src="docs/screenshots/ui-wizard.png" alt="Cairn UI: preflight wizard stages" width="820">
 </p>
 
-The device probe tab — read-only `getvar` facts with tri-state evidence pills:
+The device probe page — read-only `getvar` facts with tri-state evidence pills:
 
 <p align="center">
   <img src="docs/screenshots/ui-probe.png" alt="Cairn UI: device probe facts" width="820">
 </p>
 
-The recovery tab — vault backup plus the M6 drill, which proves the same-device
+The recovery page — vault backup plus the M6 drill, which proves the same-device
 restore and the cross-device refusal (both green) in the simulator:
 
 <p align="center">
   <img src="docs/screenshots/ui-recovery.png" alt="Cairn UI: M6 recovery drill" width="820">
 </p>
 
-The execute tab — an approved plan running in the transcript simulator with a
+The execute page — an approved plan running in the transcript simulator with a
 hash-chained journal:
 
 <p align="center">
@@ -346,9 +363,10 @@ src/cairn/
   jobs/          durable SQLite job store, worker pool, per-device locks, events
   ui/            loopback-only local dashboard (ADR-031) with token-protected API and SSE
   sim/           transcript schema and fault-injecting fastboot simulator
+frontend/        React 19 + Vite 8 + TypeScript 7 workbench source (ADR-036)
 docs/            specification, safety rules, ADRs, known unknowns, hardware findings
 tools/           mutation harness and AOSP oracle builders
-tests/           756 tests; fixtures from scrubbed real transcripts
+tests/           758 tests; fixtures from scrubbed real transcripts
 ```
 
 ## Development
@@ -358,14 +376,26 @@ uv sync
 uv run ruff format .        # format
 uv run ruff check .         # lint
 uv run mypy src             # strict types
-uv run pytest -q            # 756 tests
+uv run pytest -q            # 758 tests
 python tools/mutation_check.py   # safety-rule mutation harness (48/48 killed)
 ```
 
-CI (`.github/workflows/ci.yml`) runs seven jobs on every push: lint + types, the
-AOSP libsparse oracle, the AOSP lpmake differential oracle (built from pinned
-source), and the test matrix on Ubuntu and Windows, Python 3.12 and 3.14. A change
-is not done until all gates pass and the docs are updated in the same commit.
+Rebuild the workbench UI only when `frontend/` changes; commit the regenerated
+files under `src/cairn/ui/static/` with the source:
+
+```console
+cd frontend
+npm ci
+npm run build               # typechecks and writes src/cairn/ui/static/
+```
+
+Node 24 and npm are required only to rebuild the UI, not to run Cairn.
+
+CI (`.github/workflows/ci.yml`) runs eight jobs on every push: lint + types, the
+frontend build and committed-asset check, the AOSP libsparse oracle, the AOSP
+lpmake differential oracle (built from pinned source), and the test matrix on
+Ubuntu and Windows, Python 3.12 and 3.14. A change is not done until all gates pass
+and the docs are updated in the same commit.
 
 ## Scope order
 

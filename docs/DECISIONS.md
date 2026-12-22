@@ -39,6 +39,7 @@ Decisions are append-only. To change one, add a new ADR that supersedes it.
 | ADR-033 | Samsung devices flash through a pinned Heimdall process, with a Samsung-only rule subset | Accepted | 2026-11-30 |
 | ADR-034 | Samsung real flashes run partition-per-entry, and oversized partitions are completed off-device | Accepted | 2026-11-30 |
 | ADR-035 | Phase 1 uses a stdlib service layer, SQLite job store, and SSE event stream | Accepted | 2026-12-21 |
+| ADR-036 | The premium workbench UI is a React + Vite + TypeScript build with committed static assets | Accepted | 2026-12-21 |
 
 ---
 
@@ -799,3 +800,33 @@ Jobs panel, and future front ends can call the same operations. Jobs are not
 resumable across a server restart and the worker pool is single-process only;
 multi-process or remote workers would need a new ADR. The premium front-end
 replacement and one-click workflow composition remain the next Phase 1 slice.
+
+## ADR-036 - The premium workbench UI is a React + Vite + TypeScript build with committed static assets
+
+Date: 2026-12-21
+
+**Context.** The dashboard was a single-file vanilla JavaScript page with inline
+styles and a placeholder token script. It was sufficient to prove the service
+contract, but not to carry the product's premium one-click experience. The
+Python runtime must stay dependency-free, the UI must add no safety logic, and
+the packaged installer must continue to ship a self-contained static bundle.
+
+**Decision.** The UI source moves to `frontend/` and is built with React 19,
+Vite 8, and TypeScript 7, with no UI component library or external font/CDN
+dependency. `npm run build` typechecks and writes hashed assets into
+`src/cairn/ui/static/`; the built `index.html`, JavaScript, CSS, and favicon are
+committed so the Python package, the PyInstaller build, and the offline installer
+do not need Node at runtime. The server serves `/assets/*` and `/favicon.svg`
+with path-containment checks and immutable caching for hashed assets. The
+per-process token is injected into a `<meta name="cairn-token">` element instead
+of an inline script, allowing the CSP to tighten to `script-src 'self'` while
+styles retain `'unsafe-inline'` for React style attributes. CI runs
+`npm ci`, `npm run build`, and a `git diff --exit-code -- src/cairn/ui/static`
+check so committed assets cannot drift from source.
+
+**Consequences.** Node 24 and npm are required only to rebuild the UI, not to
+run Cairn. The React shell renders the same service operations and simulator
+boundary, with a responsive sidebar, a guided overview, dedicated check pages,
+and a live SSE job timeline. One-click workflow composition, file-picker
+integration, and any desktop shell (Tauri/pywebview) remain separate slices and
+require their own decisions.

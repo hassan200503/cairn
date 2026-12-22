@@ -580,29 +580,62 @@ def test_server_serves_the_dashboard(server: _Server) -> None:
 
 
 def test_dashboard_posts_execute_approval_errors_to_the_execute_panel() -> None:
-    html = (Path(__file__).parents[1] / "src" / "cairn" / "ui" / "static" / "index.html").read_text(
+    source = (Path(__file__).parents[1] / "frontend" / "src" / "pages" / "Execute.tsx").read_text(
         encoding="utf-8"
     )
-    assert 'showError("ex_out","approval: ' in html
-    assert 'showError("chk_out","approval: ' not in html
+    assert "approval: ${JSON.stringify(payload.approval" in source
+    assert "chk_out" not in source
 
 
 def test_dashboard_has_a_jobs_panel_and_sse_watcher() -> None:
-    html = (Path(__file__).parents[1] / "src" / "cairn" / "ui" / "static" / "index.html").read_text(
+    source = (Path(__file__).parents[1] / "frontend" / "src" / "pages" / "Jobs.tsx").read_text(
         encoding="utf-8"
     )
-    assert 'id="jobs"' in html
-    assert "refreshJobs()" in html
-    assert "watchJob(" in html
-    assert "/api/jobs/" in html
+    api = (Path(__file__).parents[1] / "frontend" / "src" / "api.ts").read_text(encoding="utf-8")
+    assert "Queue job" in source
+    assert "streamJob(" in source
+    assert "/api/jobs/" in api
+    assert "/api/jobs?limit=100" in source
 
 
 def test_server_sets_security_headers(server: _Server) -> None:
     with urllib.request.urlopen(f"{server.url}/", timeout=10) as resp:
-        assert "frame-ancestors 'none'" in resp.headers["Content-Security-Policy"]
+        csp = resp.headers["Content-Security-Policy"]
+        assert "frame-ancestors 'none'" in csp
+        assert "script-src 'self';" in csp
+        assert "script-src 'self' 'unsafe-inline'" not in csp
         assert resp.headers["X-Content-Type-Options"] == "nosniff"
         assert resp.headers["X-Frame-Options"] == "DENY"
         assert resp.headers["Referrer-Policy"] == "no-referrer"
+
+
+def test_server_serves_the_hashed_frontend_assets(server: _Server) -> None:
+    status, body, _content_type = server.get("/")
+    assert status == 200
+    text = body.decode("utf-8")
+    assert 'type="module"' in text
+    assert 'src="/assets/' in text
+    asset_path = text.split('src="', 1)[1].split('"', 1)[0]
+    with urllib.request.urlopen(f"{server.url}{asset_path}", timeout=10) as resp:
+        assert resp.status == 200
+        assert "javascript" in resp.headers["Content-Type"]
+        assert "immutable" in resp.headers["Cache-Control"]
+        assert len(resp.read()) > 1000
+    with urllib.request.urlopen(f"{server.url}/favicon.svg", timeout=10) as resp:
+        assert resp.status == 200
+        assert "image/svg+xml" in resp.headers["Content-Type"]
+
+
+def test_server_refuses_static_path_traversal(server: _Server) -> None:
+    import http.client
+
+    connection = http.client.HTTPConnection(
+        "127.0.0.1", server.server.server_address[1], timeout=10
+    )
+    connection.request("GET", "/assets/../server.py")
+    response = connection.getresponse()
+    assert response.status == 404
+    connection.close()
 
 
 def test_server_rejects_a_non_loopback_host(server: _Server) -> None:

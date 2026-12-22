@@ -93,8 +93,8 @@ Update the relevant doc in the same change:
   paths: the transcript simulator (`cairn execute`, `cairn recovery restore|drill`),
   the CLI real fastboot transport (`cairn execute --real`, ADR-032), and the
   Samsung Heimdall path (`cairn samsung execute`, ADR-033/034). Every simulated
-  write is labelled `SIMULATED` (ADR-027, ADR-028); the dashboard and its job
-  API remain simulator-only.
+  write is labelled `SIMULATED` (ADR-027, ADR-028); the React workbench
+  (`frontend/`, ADR-036) and its job API remain simulator-only.
 - The AVB parser, signature and chain checks, contextual expected-key check,
   Rollback Oracle v0, vendor-specific device stored-index reader, safety engine,
   planner, package inspection, hash index, Host Doctor, sparse validation,
@@ -107,8 +107,9 @@ Update the relevant doc in the same change:
   super-metadata parser with its pinned-source `lpmake` oracle and differential
   tests, the Samsung detect/PIT/inspect/plan/execute path (SR-021..023), the
   application service layer with a durable SQLite job queue and SSE stream
-  (ADR-035), and the mutation harness (48/48 mutants killed) have landed in
-  slices. `cairn plan` safety-gates its structural dry run and refuses FALSE or
+  (ADR-035), the React/Vite/TypeScript workbench shell with committed static
+  assets and tightened CSP (ADR-036), and the mutation harness (48/48 mutants
+  killed) have landed in slices. `cairn plan` safety-gates its structural dry run and refuses FALSE or
   UNKNOWN rules. The external crypto/safety review of the vault (KU-032) must
   land before real-device use is a supported configuration; real writes before
   it are the operator's explicit risk decision.

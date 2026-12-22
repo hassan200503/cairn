@@ -10,20 +10,26 @@ Everything here is verifiable against the repository. If a claim in this file
 cannot be checked from the code, the tests, the fixtures, or a cited source, it
 does not belong here; it belongs in [`KNOWN_UNKNOWNS.md`](KNOWN_UNKNOWNS.md).
 
-**Last updated:** 2026-12-21, after Phase 1a (application service layer, durable
-job queue, and SSE event stream). The real fastboot transport (ADR-032) and the
-Samsung Heimdall path (ADR-033/034, HF-0001–HF-0003) are committed. Phase 0 fixed
-the executor's real-run completion reason to report V0 instead of a false V2,
-made every transport declare `simulated` and made the executor refuse a
-contradictory request/transport pair, removed the raw serial from the UI probe
-response, fixed the UI execute error panel, and added loopback Host/Origin checks,
-an injected request token, CSP and security headers to the local dashboard.
-Phase 1a extracted the endpoint operations into `cairn.service.app` (ADR-035),
-added the stdlib SQLite `cairn.jobs` store with an in-process worker pool,
-per-device locks, and an SSE job stream, and added a Jobs panel to the dashboard.
-The KU-032 external crypto/safety reviews remain open; real-device use before them
-is the operator's explicit risk decision, not a supported configuration. All checks
-green: 756 passed / 7 skipped, ruff/mypy clean, mutation harness 48/48.
+**Last updated:** 2026-12-21, after Phase 1b (premium React workbench shell). The
+real fastboot transport (ADR-032) and the Samsung Heimdall path (ADR-033/034,
+HF-0001–HF-0003) are committed. Phase 0 fixed the executor's real-run completion
+reason to report V0 instead of a false V2, made every transport declare
+`simulated` and made the executor refuse a contradictory request/transport pair,
+removed the raw serial from the UI probe response, fixed the UI execute error
+panel, and added loopback Host/Origin checks, an injected request token, CSP and
+security headers to the local dashboard. Phase 1a extracted the endpoint
+operations into `cairn.service.app` (ADR-035), added the stdlib SQLite
+`cairn.jobs` store with an in-process worker pool, per-device locks, and an SSE
+job stream. Phase 1b replaced the single-file dashboard with a React 19 + Vite 8
++ TypeScript 7 workbench built from `frontend/` into `src/cairn/ui/static/`
+(ADR-036), moved the injected token into a meta element, tightened CSP to
+`script-src 'self'`, added path-contained asset serving, and exposed a guided
+overview, dedicated check pages, and a live job timeline. The KU-032 external
+crypto/safety reviews remain open; real-device use before them is the operator's
+explicit risk decision, not a supported configuration. All checks green:
+758 passed / 7 skipped, ruff/mypy clean; the mutation harness remains 48/48 from
+the prior slice and was not rerun because no safety-rule or approval-binding logic
+changed.
 
 **How to maintain it:** update this file in the *same commit* as the code change
 it describes. If a slice changes what is implemented, this file changes with it.
@@ -90,7 +96,8 @@ src/cairn/
   vab/           Virtual A/B merge-state (SR-010), dynamic-partition mode (SR-011), snapshot flows, super metadata parser
   service/       application service layer (ADR-035): typed operation dispatch over the audited core, job submission
   jobs/          durable SQLite job store, in-process worker pool, per-device locks, event log (ADR-035)
-  ui/            loopback-only local dashboard (ADR-031): thin HTTP adapter, token-protected API, SSE job stream, static SPA
+  ui/            loopback-only local dashboard (ADR-031): thin HTTP adapter, token-protected API, SSE job stream, static React build
+frontend/        React 19 + Vite 8 + TypeScript 7 source, built into src/cairn/ui/static (ADR-036)
 ```
 
 Design notes, in the order the reader should meet them:
@@ -120,6 +127,13 @@ Design notes, in the order the reader should meet them:
   worker; `cairn.ui` parses HTTP and `cairn.jobs` owns durable scheduling. Job
   request bodies stay in memory because they may carry secrets, and a restart
   fails queued or running jobs closed instead of resuming them (ADR-035).
+- **The workbench is a built static bundle.** `frontend/` is React + Vite +
+  TypeScript; `npm run build` writes hashed assets into `src/cairn/ui/static/`
+  and those assets are committed so running Cairn never needs Node (ADR-036).
+  The server serves only `/assets/*` and `/favicon.svg` from the static root,
+  with path containment and immutable caching for hashed assets. The API token
+  is injected into `<meta name="cairn-token">`, so scripts are restricted to
+  `'self'`; the UI still adds no safety logic and remains simulator-only.
 
 ---
 
@@ -410,13 +424,13 @@ Local baseline at the time of writing:
 uv run ruff format --check .   # clean
 uv run ruff check .            # clean
 uv run mypy src                # clean
-uv run pytest -q               # 756 passed, 7 skipped
+uv run pytest -q               # 758 passed, 7 skipped
 ```
 
-The 756-test baseline above was confirmed locally on 2026-12-21 after Phase 1a
-(service extraction, SQLite job store/worker/SSE, Jobs panel) and Phase 0
-hardening (transport simulation declaration, real-run V0 wording, UI security and
-serial redaction). The prior 698 baseline was the 2026-11-28 real-transport slice.
+The 758-test baseline above was confirmed locally on 2026-12-21 after Phase 1b
+(React workbench shell, asset serving, tightened CSP) and Phase 1a (service
+extraction, SQLite job store/worker/SSE). The prior 698 baseline was the
+2026-11-28 real-transport slice.
 
 The latest merged CI run is the catalog rollback-bounds slice (pull request
 [#17](https://github.com/hassan200503/cairn/pull/17), merge `4e042c8`), green
@@ -425,10 +439,12 @@ run; later slices' CI runs must be green before merge. The 670-test baseline
 above was confirmed locally on the catalog key-rotation slice (rotation
 semantics tests in `tests/test_catalog.py`, KU-018).
 
-The six local skips are environmental, not gaps in coverage:
+The seven local skips are environmental, not gaps in coverage:
 
 - `tests/test_package_archive.py` — `zipfile` normalizes backslashes to slashes
   on Windows, so the Windows-specific archive-name case is skipped there.
+- `tests/test_cli_capture.py` — the exec-bit check is POSIX-only.
+- `tests/test_samsung.py` — the pinned `heimdall` binary is not installed locally.
 - `tests/test_sparse_oracle.py` — AOSP `libsparse` (`img2simg`/`simg2img`) is
   not installed locally. CI installs `android-sdk-libsparse-utils` and runs this
   oracle on Ubuntu, so the oracle is enforced there.
@@ -437,16 +453,18 @@ The six local skips are environmental, not gaps in coverage:
   builds it in a dedicated Ubuntu job. The golden-fixture and negative tests
   run everywhere.
 
-CI (`.github/workflows/ci.yml`) runs seven jobs on every push to `main`:
+CI (`.github/workflows/ci.yml`) runs eight jobs on every push to `main`:
 
 1. `Lint, format, and types` (ubuntu) — ruff check, ruff format check, mypy.
-2. `Sparse oracle (AOSP libsparse)` (ubuntu) — installs libsparse, runs the oracle.
-3. `Super oracle (AOSP lpmake from pinned source)` (ubuntu) — builds `lpmake`
+2. `Frontend build and types` (ubuntu) — `npm ci`, `npm run build`, and a clean
+   diff check for `src/cairn/ui/static`.
+3. `Sparse oracle (AOSP libsparse)` (ubuntu) — installs libsparse, runs the oracle.
+4. `Super oracle (AOSP lpmake from pinned source)` (ubuntu) — builds `lpmake`
    per `tools/oracle/PINNED.md`, runs the super-metadata differential tests.
-4. `Test (ubuntu-latest, Python 3.12)`
-5. `Test (ubuntu-latest, Python 3.14)`
-6. `Test (windows-latest, Python 3.12)`
-7. `Test (windows-latest, Python 3.14)`
+5. `Test (ubuntu-latest, Python 3.12)`
+6. `Test (ubuntu-latest, Python 3.14)`
+7. `Test (windows-latest, Python 3.12)`
+8. `Test (windows-latest, Python 3.14)`
 
 The cloud Windows runners have no USB controllers, so the Host Doctor verdict
 there is legitimately `FALSE`. Integration tests assert on checks, never on a

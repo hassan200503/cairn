@@ -22,6 +22,22 @@ jobs:
       - run: uv run ruff format --check .
       - run: uv run mypy src
 
+  frontend:
+    name: Frontend build and types
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+        working-directory: frontend
+      - run: npm run build
+        working-directory: frontend
+      - run: git diff --exit-code -- src/cairn/ui/static
+
   sparse-oracle:
     name: Sparse oracle (AOSP libsparse)
     runs-on: ubuntu-latest

@@ -16,7 +16,7 @@ when its acceptance test is reproducible from a clean checkout.
 | M8 | `adb sideload` and `update_engine` path with OTA metadata checks | Signed full OTA verified and applied through the native path; downgrade checks enforced | Not started |
 | M9 | Samsung adapter with pluggable backend, Knox irreversibles, Maintenance Mode handling | Simulator suite plus two real models; detect/validate/dry-run only for new models until proven; SR-021 enforced | Not started |
 | M10 | EDL and MediaTek adapters, Assisted tier | Programmer/DA mismatch always vetoed; no auth bypass; read-back used where permitted | Not started |
-| M11 | Wizard, installer, signed catalog updates, explainer, link model | Link model beats the rule baseline offline; signed catalog rotation tested; installer consent-first | **Partial** - the read-only resumable wizard and session-bound approval handoff landed; the local workbench dashboard (`cairn ui`, ADR-031) and the Windows installer (`tools/installer/build.ps1`, PyInstaller onefile + Inno Setup, consent-first per-user install) landed in v0.3.0; catalog signing (ADR-030) and key-rotation semantics are tested. Phase 1a extracted the application service layer and added a durable SQLite job queue with SSE events (ADR-035). The explainer, link model, premium front-end shell, and signed catalog *distribution* infrastructure remain unstarted |
+| M11 | Wizard, installer, signed catalog updates, explainer, link model | Link model beats the rule baseline offline; signed catalog rotation tested; installer consent-first | **Partial** - the read-only resumable wizard and session-bound approval handoff landed; the local workbench dashboard (`cairn ui`, ADR-031) and the Windows installer (`tools/installer/build.ps1`, PyInstaller onefile + Inno Setup, consent-first per-user install) landed in v0.3.0; catalog signing (ADR-030) and key-rotation semantics are tested. Phase 1a extracted the application service layer and added a durable SQLite job queue with SSE events (ADR-035). Phase 1b replaced the single-file dashboard with a React 19 + Vite 8 + TypeScript 7 workbench shell, committed static assets, path-contained asset serving, and a tightened `script-src 'self'` CSP (ADR-036). The explainer, link model, and signed catalog *distribution* infrastructure remain unstarted |
 | M12 | Unisoc analysis-only support | Read-only analysis; no flashing claims | Not started |
 
 ---
@@ -99,8 +99,11 @@ optional approval verification. Resume only reuses fresh successful observations
 whose input fingerprints still match; session-based approval reloads the package,
 hash index, entries, and plan before binding or checking a token. Simulations remain
 non-device evidence, no stage writes a device, and unavailable safety evidence still
-blocks. Installer, signed catalog updates, explainer, and link model remain pending.
-The link model must beat the rule baseline offline or it does not ship.
+blocks. The local workbench was rebuilt as a responsive React shell with dedicated
+check pages and a live job timeline (ADR-036). Installer, signed catalog updates,
+explainer, one-click workflow composition, file-picker integration, and the link
+model remain pending. The link model must beat the rule baseline offline or it does
+not ship.
 
 ### M12 - Unisoc analysis
 

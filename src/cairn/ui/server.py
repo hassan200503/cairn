@@ -24,11 +24,21 @@ from cairn.service.app import ServiceError, dispatch, submit_job
 from cairn.ui.app import MAX_BODY_BYTES
 
 _STATIC_DIR = Path(__file__).parent / "static"
+_STATIC_ROOT = _STATIC_DIR.resolve()
+_ASSET_TYPES = {
+    ".css": "text/css; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".map": "application/json; charset=utf-8",
+    ".png": "image/png",
+    ".svg": "image/svg+xml",
+    ".woff2": "font/woff2",
+}
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _SECURITY_HEADERS = {
     "Content-Security-Policy": (
-        "default-src 'self'; script-src 'self' 'unsafe-inline'; "
-        "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+        "default-src 'self'; script-src 'self'; "
+        "style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; "
         "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; "
         "form-action 'none'"
     ),
@@ -121,6 +131,29 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self._send_security_headers()
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _serve_static(self, relative: str) -> None:
+        candidate = (_STATIC_DIR / relative).resolve()
+        if not candidate.is_relative_to(_STATIC_ROOT) or not candidate.is_file():
+            self._send_json(404, {"error": "not found"})
+            return
+        try:
+            body = candidate.read_bytes()
+        except OSError:
+            self._send_json(404, {"error": "not found"})
+            return
+        content_type = _ASSET_TYPES.get(candidate.suffix.lower(), "application/octet-stream")
+        immutable = relative.startswith("assets/")
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header(
+            "Cache-Control",
+            "public, max-age=31536000, immutable" if immutable else "no-cache",
+        )
         self._send_security_headers()
         self.end_headers()
         self.wfile.write(body)
@@ -242,6 +275,9 @@ class _Handler(BaseHTTPRequestHandler):
         parsed = urlsplit(self.path)
         if parsed.path in ("/", "/index.html"):
             self._serve_dashboard()
+            return
+        if parsed.path == "/favicon.svg" or parsed.path.startswith("/assets/"):
+            self._serve_static(parsed.path.lstrip("/"))
             return
         if parsed.path.startswith("/api/"):
             if not self._token_allowed():
