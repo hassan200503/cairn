@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { apiPost } from "../api";
 import {
+  ArtifactSelect,
   Button,
   Card,
   ErrorBox,
@@ -10,6 +11,7 @@ import {
   Pill,
   StepList,
 } from "../components";
+import { useArtifacts } from "../hooks";
 import type { WizardResult } from "../types";
 
 interface WizardForm {
@@ -62,6 +64,7 @@ function splitList(value: string): string[] {
 }
 
 export function WizardPage() {
+  const { artifacts } = useArtifacts();
   const [form, setForm] = useState<WizardForm>(INITIAL);
   const [result, setResult] = useState<WizardResult | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -76,22 +79,26 @@ export function WizardPage() {
     setError(null);
     setResult(null);
     try {
+      if (!form.package || !form.index) {
+        setError("Choose a package artifact and a hash index artifact.");
+        return;
+      }
       const payload = await apiPost<WizardResult>("wizard", {
-        package: form.package,
-        index: form.index,
-        state: form.state,
+        package_artifact: form.package,
+        index_artifact: form.index,
+        state: form.state || undefined,
         fastboot: form.fastboot || null,
         serial: form.serial || null,
-        simulate: form.simulate || null,
+        simulate_artifact: form.simulate || undefined,
         device_fingerprint: form.device_fingerprint || null,
-        vbmeta: form.vbmeta || null,
-        catalog: form.catalog || null,
-        catalog_key: form.catalog_key || null,
-        catalog_signature: form.catalog_signature || null,
+        vbmeta_artifact: form.vbmeta || undefined,
+        catalog_artifact: form.catalog || undefined,
+        catalog_key_artifact: form.catalog_key || undefined,
+        catalog_signature_artifact: form.catalog_signature || undefined,
         lock_state: form.lock_state || null,
         key: form.key || null,
-        approval: form.approval || null,
-        approval_key: form.approval_key || null,
+        approval_artifact: form.approval || undefined,
+        approval_key_artifact: form.approval_key || undefined,
         stored: splitList(form.stored),
         chain: splitList(form.chain),
         resume: form.resume,
@@ -121,34 +128,36 @@ export function WizardPage() {
 
       <Card
         title="Preflight inputs"
-        subtitle="Required package, hash index, and session state; everything else narrows the evidence"
+        subtitle="Required package and hash index artifacts; everything else narrows the evidence"
         icon="wizard"
       >
         <div className="form-section">
           <div className="form-section-title">Package & session</div>
           <div className="form-grid form-grid-3">
-            <Field label="package" hint="Factory zip or OTA package" required>
-              <input
-                className="input"
-                value={form.package}
-                onChange={(event) => set("package", event.target.value)}
-                placeholder="factory.zip"
-              />
-            </Field>
-            <Field label="hash index" hint="Expected package and entry hashes" required>
-              <input
-                className="input"
-                value={form.index}
-                onChange={(event) => set("index", event.target.value)}
-                placeholder="index.json"
-              />
-            </Field>
-            <Field label="session state" hint="Resumable JSON session path" required>
+            <ArtifactSelect
+              label="package artifact"
+              kind="package"
+              value={form.package}
+              onChange={(value) => set("package", value)}
+              artifacts={artifacts}
+              optional={false}
+              hint="Upload the factory zip or OTA package in Artifacts"
+            />
+            <ArtifactSelect
+              label="hash index artifact"
+              kind="index"
+              value={form.index}
+              onChange={(value) => set("index", value)}
+              artifacts={artifacts}
+              optional={false}
+              hint="Expected package and entry hashes"
+            />
+            <Field label="session state path" hint="Optional; leave empty for a server-managed session">
               <input
                 className="input"
                 value={form.state}
                 onChange={(event) => set("state", event.target.value)}
-                placeholder="session.json"
+                placeholder="server-managed"
               />
             </Field>
           </div>
@@ -173,14 +182,14 @@ export function WizardPage() {
                 placeholder="optional"
               />
             </Field>
-            <Field label="simulate transcript" hint="Replay a scrubbed device transcript">
-              <input
-                className="input"
-                value={form.simulate}
-                onChange={(event) => set("simulate", event.target.value)}
-                placeholder="transcripts/probe.json"
-              />
-            </Field>
+            <ArtifactSelect
+              label="simulate transcript artifact"
+              kind="transcript"
+              value={form.simulate}
+              onChange={(value) => set("simulate", value)}
+              artifacts={artifacts}
+              hint="Replay a scrubbed device transcript"
+            />
             <Field label="lock state" hint="Bootloader lock context">
               <select
                 className="input"
@@ -201,45 +210,45 @@ export function WizardPage() {
                 placeholder="hex64"
               />
             </Field>
-            <Field label="vbmeta image" hint="AVB metadata for trust and rollback">
-              <input
-                className="input"
-                value={form.vbmeta}
-                onChange={(event) => set("vbmeta", event.target.value)}
-                placeholder="vbmeta.img"
-              />
-            </Field>
+            <ArtifactSelect
+              label="vbmeta image artifact"
+              kind="vbmeta"
+              value={form.vbmeta}
+              onChange={(value) => set("vbmeta", value)}
+              artifacts={artifacts}
+              hint="AVB metadata for trust and rollback"
+            />
           </div>
         </div>
 
         <div className="form-section">
           <div className="form-section-title">Trust & approval</div>
           <div className="form-grid form-grid-3">
-            <Field label="device catalog" hint="Source-cited anchoring records">
-              <input
-                className="input"
-                value={form.catalog}
-                onChange={(event) => set("catalog", event.target.value)}
-                placeholder="catalog.json"
-              />
-            </Field>
-            <Field label="catalog key file" hint="Signature verification key">
-              <input
-                className="input"
-                value={form.catalog_key}
-                onChange={(event) => set("catalog_key", event.target.value)}
-                placeholder="catalog.key"
-              />
-            </Field>
-            <Field label="catalog signature" hint="Detached signature file">
-              <input
-                className="input"
-                value={form.catalog_signature}
-                onChange={(event) => set("catalog_signature", event.target.value)}
-                placeholder="catalog.sig"
-              />
-            </Field>
-            <Field label="expected key" hint="avbpubkey trusted for this device">
+            <ArtifactSelect
+              label="device catalog artifact"
+              kind="catalog"
+              value={form.catalog}
+              onChange={(value) => set("catalog", value)}
+              artifacts={artifacts}
+              hint="Source-cited anchoring records"
+            />
+            <ArtifactSelect
+              label="catalog key artifact"
+              kind="catalog_key"
+              value={form.catalog_key}
+              onChange={(value) => set("catalog_key", value)}
+              artifacts={artifacts}
+              hint="Signature verification key"
+            />
+            <ArtifactSelect
+              label="catalog signature artifact"
+              kind="catalog_signature"
+              value={form.catalog_signature}
+              onChange={(value) => set("catalog_signature", value)}
+              artifacts={artifacts}
+              hint="Detached signature file"
+            />
+            <Field label="expected key" hint="Path to an avbpubkey trusted for this device">
               <input
                 className="input mono"
                 value={form.key}
@@ -247,22 +256,22 @@ export function WizardPage() {
                 placeholder="avbpubkey"
               />
             </Field>
-            <Field label="approval token" hint="Optional session-bound approval">
-              <input
-                className="input"
-                value={form.approval}
-                onChange={(event) => set("approval", event.target.value)}
-                placeholder="token.json"
-              />
-            </Field>
-            <Field label="approval key" hint="Key used to verify the approval token">
-              <input
-                className="input"
-                value={form.approval_key}
-                onChange={(event) => set("approval_key", event.target.value)}
-                placeholder="approval.key"
-              />
-            </Field>
+            <ArtifactSelect
+              label="approval token artifact"
+              kind="approval_token"
+              value={form.approval}
+              onChange={(value) => set("approval", value)}
+              artifacts={artifacts}
+              hint="Optional session-bound approval"
+            />
+            <ArtifactSelect
+              label="approval key artifact"
+              kind="approval_key"
+              value={form.approval_key}
+              onChange={(value) => set("approval_key", value)}
+              artifacts={artifacts}
+              hint="Key used to verify the approval token"
+            />
           </div>
         </div>
 
@@ -300,7 +309,7 @@ export function WizardPage() {
           <Button icon="play" loading={loading} onClick={() => void run()}>
             Run preflight
           </Button>
-          <span className="muted">Writes only the session state file; never the device.</span>
+          <span className="muted">Writes only the session artifact; never the device.</span>
         </div>
       </Card>
 
@@ -329,9 +338,16 @@ export function WizardPage() {
                   meta: stage.duration_ms !== undefined ? `${stage.duration_ms} ms` : undefined,
                 }))}
               />
-              {result.state_path && (
-                <KeyValue rows={[["Session state", <span className="mono">{result.state_path}</span>]]} />
-              )}
+              <KeyValue
+                rows={[
+                  [
+                    "Session artifact",
+                    <span className="mono">
+                      {result.session_artifact?.id ?? result.state_path ?? "—"}
+                    </span>,
+                  ],
+                ]}
+              />
             </Card>
 
             {result.pre_safety && (

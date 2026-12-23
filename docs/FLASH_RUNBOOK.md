@@ -7,6 +7,14 @@ they sign off is an explicit operator risk decision (ADR-032), not a supported
 configuration. Every step is reversible except the ones that are not — those are
 marked.
 
+The local workbench follows the same rule as of v0.3.2: it is simulator-only by
+default. The real buttons open only when the operator starts `cairn ui` with
+`--enable-real-execution` (or sets `CAIRN_ENABLE_REAL_EXECUTION=1`), and then
+only after the exact confirmation phrase `I ACCEPT A REAL DEVICE WRITE`, a
+READY/CLEARED session or Samsung token, and a TRUE safety verdict (ADR-040). Use
+the CLI procedure below for any supported flow until KU-032 and the M6/M7 gates
+are complete.
+
 ## 0. Host preparation (done once)
 
 - Android platform-tools 37.0.3 (pinned minimum) in a local `<platform-tools>` directory.

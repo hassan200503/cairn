@@ -9,12 +9,14 @@ flows and serializes jobs that target the same device key.
 
 from __future__ import annotations
 
+import contextlib
 import queue
 import threading
 from collections.abc import Callable
 
+from cairn.core.progress import OperationCancelled, ProgressState, bind_progress
 from cairn.jobs.errors import JobError, JobStateError, JobStoreError
-from cairn.jobs.models import Job, JobEvent, JobState
+from cairn.jobs.models import TERMINAL_STATES, Job, JobEvent, JobState
 from cairn.jobs.store import JobStore
 
 JobHandler = Callable[[str, dict[str, object]], tuple[int, dict[str, object]]]
@@ -37,6 +39,7 @@ class JobManager:
         self._workers = workers
         self._queue: queue.Queue[str | None] = queue.Queue()
         self._requests: dict[str, dict[str, object]] = {}
+        self._cancel_events: dict[str, threading.Event] = {}
         self._locks: dict[str, threading.Lock] = {}
         self._locks_guard = threading.Lock()
         self._condition = threading.Condition()
@@ -107,6 +110,7 @@ class JobManager:
             raise JobError("job manager is closed")
         job = self._store.create_job(kind, device_key=device_key)
         self._requests[job.id] = dict(request)
+        self._cancel_events[job.id] = threading.Event()
         self._queue.put(job.id)
         return job
 
@@ -126,12 +130,36 @@ class JobManager:
         return self._store.list_events(job_id, after_seq=after_seq, limit=limit)
 
     def cancel(self, job_id: str) -> Job | None:
+        """Cancel a queued job immediately; a running job needs request_cancel."""
         try:
             job = self._store.mark_cancelled(job_id)
         except JobStateError:
             return None
         self._requests.pop(job_id, None)
+        self._cancel_events.pop(job_id, None)
         return job
+
+    def request_cancel(self, job_id: str) -> Job | None:
+        """Ask a running job to stop at its next safe checkpoint.
+
+        A queued job is cancelled immediately. A running job returns unchanged
+        with its cancellation flag set; its worker observes the flag at the
+        next checkpoint and records the terminal cancelled state. Terminal jobs
+        return None.
+        """
+        job = self._store.get_job(job_id)
+        if job is None or job.state in TERMINAL_STATES:
+            return None
+        if job.state is JobState.QUEUED:
+            return self.cancel(job_id)
+        event = self._cancel_events.get(job_id)
+        if event is None:
+            return None
+        if not event.is_set():
+            event.set()
+            with contextlib.suppress(JobStoreError):
+                self._store.append_event(job_id, "cancel_requested", {"state": "running"})
+        return self._store.get_job(job_id)
 
     def wait_for_change(self, after_version: int, *, timeout: float) -> bool:
         with self._condition:
@@ -162,6 +190,12 @@ class JobManager:
 
     def _run_one(self, job_id: str) -> None:
         try:
+            self._run_one_inner(job_id)
+        finally:
+            self._cancel_events.pop(job_id, None)
+
+    def _run_one_inner(self, job_id: str) -> None:
+        try:
             job = self._store.get_job(job_id)
         except JobStoreError:
             return
@@ -179,8 +213,19 @@ class JobManager:
                 running = self._store.mark_running(job_id)
             except (JobStateError, JobStoreError):
                 return
+            cancel_event = self._cancel_events.get(job_id)
+            if cancel_event is None:
+                cancel_event = threading.Event()
+            state = ProgressState(
+                reporter=self._reporter_for(job_id),
+                cancel_event=cancel_event,
+            )
             try:
-                status, payload = self._handler(running.kind, request)
+                with bind_progress(state):
+                    status, payload = self._handler(running.kind, request)
+            except OperationCancelled:
+                self._mark_cancelled(job_id)
+                return
             except Exception as exc:  # the worker must survive a handler bug
                 self._fail(job_id, f"{type(exc).__name__}: {exc}")
                 return
@@ -200,6 +245,25 @@ class JobManager:
         finally:
             if lock is not None:
                 lock.release()
+
+    def _reporter_for(self, job_id: str) -> Callable[[int, str], None]:
+        def report(percent: int, message: str) -> None:
+            try:
+                self._store.update_progress(job_id, percent, message)
+            except (JobStateError, JobStoreError):
+                return
+
+        return report
+
+    def _mark_cancelled(self, job_id: str) -> None:
+        try:
+            self._store.mark_cancelled(
+                job_id,
+                message="cancelled by operator at a safe checkpoint",
+                allow_running=True,
+            )
+        except (JobStateError, JobStoreError):
+            return
 
     def _fail(
         self,

@@ -39,6 +39,8 @@ ENGINE = REPO / "src" / "cairn" / "safety" / "engine.py"
 TOKEN = REPO / "src" / "cairn" / "approval" / "token.py"
 BINDING = REPO / "src" / "cairn" / "approval" / "binding.py"
 DEVICE = REPO / "src" / "cairn" / "approval" / "device.py"
+SAMSUNG_APPROVAL = REPO / "src" / "cairn" / "samsung" / "approval.py"
+POLICY = REPO / "src" / "cairn" / "service" / "policy.py"
 
 RULE_TEST_FILES = [
     "tests/test_safety_engine.py",
@@ -54,6 +56,12 @@ APPROVAL_TEST_FILES = [
     "tests/test_approval.py",
     "tests/test_cli.py",
     "tests/test_wizard.py",
+]
+SAMSUNG_APPROVAL_TEST_FILES = ["tests/test_samsung.py"]
+POLICY_TEST_FILES = [
+    "tests/test_service_approval.py",
+    "tests/test_jobs.py",
+    "tests/test_samsung.py",
 ]
 
 MUTANT_KINDS = ("always-true", "unknown-true", "false-true")
@@ -282,6 +290,118 @@ def _approval_mutants() -> list[MutantSpec]:
     return mutants
 
 
+def _samsung_approval_mutants() -> list[MutantSpec]:
+    mutants: list[MutantSpec] = []
+    mutants.append(
+        MutantSpec(
+            "samsung-approval:field-compare-skipped",
+            SAMSUNG_APPROVAL,
+            "        if expected != actual:\n",
+            _neutered("expected != actual:") + "\n",
+            tuple(SAMSUNG_APPROVAL_TEST_FILES),
+        )
+    )
+    mutants.append(
+        MutantSpec(
+            "samsung-approval:entries-compare-skipped",
+            SAMSUNG_APPROVAL,
+            "    _compare_entries(recorded.entries, current.entries, mismatches, reasons)\n",
+            _pass() + "\n",
+            tuple(SAMSUNG_APPROVAL_TEST_FILES),
+        )
+    )
+    mutants.append(
+        MutantSpec(
+            "samsung-approval:mismatches-ignored",
+            SAMSUNG_APPROVAL,
+            (
+                "    if mismatches:\n"
+                "        return SamsungApprovalVerdict(\n"
+                "            state=Tri.FALSE,"
+            ),
+            (
+                "    if False and mismatches:\n"
+                "        return SamsungApprovalVerdict(\n"
+                "            state=Tri.FALSE,"
+            ),
+            tuple(SAMSUNG_APPROVAL_TEST_FILES),
+        )
+    )
+    mutants.append(
+        MutantSpec(
+            "samsung-approval:parse-failure-passes",
+            SAMSUNG_APPROVAL,
+            (
+                "            state=Tri.FALSE,\n"
+                "            reasons=(str(exc),),\n"
+                '            mismatches=("token",),'
+            ),
+            (
+                "            state=Tri.TRUE,\n"
+                "            reasons=(str(exc),),\n"
+                "            mismatches=(),"
+            ),
+            tuple(SAMSUNG_APPROVAL_TEST_FILES),
+        )
+    )
+    mutants.append(
+        MutantSpec(
+            "samsung-approval:signature-check-skipped",
+            SAMSUNG_APPROVAL,
+            "    if not hmac.compare_digest(signature, expected):\n",
+            _neutered("not hmac.compare_digest(signature, expected):") + "\n",
+            tuple(SAMSUNG_APPROVAL_TEST_FILES),
+        )
+    )
+    mutants.append(
+        MutantSpec(
+            "samsung-approval:binding-hash-check-skipped",
+            SAMSUNG_APPROVAL,
+            "    if recorded_binding != inputs.binding_sha256:\n",
+            _neutered("recorded_binding != inputs.binding_sha256:") + "\n",
+            tuple(SAMSUNG_APPROVAL_TEST_FILES),
+        )
+    )
+    mutants.append(
+        MutantSpec(
+            "samsung-approval:key-id-check-skipped",
+            SAMSUNG_APPROVAL,
+            "    if recorded_key_id != key_id(key):\n",
+            _neutered("recorded_key_id != key_id(key):") + "\n",
+            tuple(SAMSUNG_APPROVAL_TEST_FILES),
+        )
+    )
+    mutants.append(
+        MutantSpec(
+            "samsung-approval:binary-floor-check-skipped",
+            SAMSUNG_APPROVAL,
+            "    if plan.binary_version < device_binary_floor:\n",
+            _neutered("plan.binary_version < device_binary_floor:") + "\n",
+            tuple(SAMSUNG_APPROVAL_TEST_FILES),
+        )
+    )
+    source = SAMSUNG_APPROVAL.read_text(encoding="utf-8")
+    for spec in mutants:
+        if source.count(spec.old) != 1:
+            raise SystemExit(
+                f"mutation harness: anchor for {spec.name} appears "
+                f"{source.count(spec.old)} times; update the harness"
+            )
+    return mutants
+
+
+def _policy_mutants() -> list[MutantSpec]:
+    return [
+        MutantSpec(
+            "policy:default-enabled",
+            POLICY,
+            '        return cls(enabled=source.get(ENABLE_ENV, "") == "1")\n',
+            "        return cls(enabled=True)  # mutant: policy always enabled\n",
+            tuple(POLICY_TEST_FILES),
+        )
+    ]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="mutation checks for safety-critical logic")
     parser.add_argument(
@@ -291,7 +411,7 @@ def main() -> int:
     )
     parser.add_argument(
         "--only",
-        choices=("rules", "approval"),
+        choices=("rules", "approval", "samsung", "policy"),
         help="run only one mutant family",
     )
     args = parser.parse_args()
@@ -300,11 +420,15 @@ def main() -> int:
     token_original = TOKEN.read_bytes().decode("utf-8")
     binding_original = BINDING.read_bytes().decode("utf-8")
     device_original = DEVICE.read_bytes().decode("utf-8")
+    samsung_original = SAMSUNG_APPROVAL.read_bytes().decode("utf-8")
+    policy_original = POLICY.read_bytes().decode("utf-8")
     originals = {
         ENGINE: engine_original,
         TOKEN: token_original,
         BINDING: binding_original,
         DEVICE: device_original,
+        SAMSUNG_APPROVAL: samsung_original,
+        POLICY: policy_original,
     }
 
     specs: list[MutantSpec] = []
@@ -312,6 +436,10 @@ def main() -> int:
         specs.extend(_rule_mutants(engine_original))
     if args.only in (None, "approval"):
         specs.extend(_approval_mutants())
+    if args.only in (None, "samsung"):
+        specs.extend(_samsung_approval_mutants())
+    if args.only in (None, "policy"):
+        specs.extend(_policy_mutants())
     if not specs:
         raise SystemExit("mutation harness: no mutants discovered")
 
@@ -319,7 +447,9 @@ def main() -> int:
     results: list[tuple[MutantSpec, str]] = []
     try:
         for spec in specs:
-            source = originals[spec.path]
+            # Anchors are written with LF; normalize CRLF checkouts so the
+            # harness works the same on Windows and Linux.
+            source = originals[spec.path].replace("\r\n", "\n")
             if source.count(spec.old) != 1:
                 raise SystemExit(
                     f"mutation harness: anchor for {spec.name} appears "

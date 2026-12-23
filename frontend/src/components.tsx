@@ -1,5 +1,6 @@
 import type { ButtonHTMLAttributes, ReactNode } from "react";
 import { Icon, type IconName } from "./icons";
+import type { Artifact } from "./types";
 
 export type Tone = "good" | "bad" | "warn" | "info" | "neutral";
 
@@ -169,6 +170,40 @@ export function Field({
       {children}
       {hint && <span className="field-hint">{hint}</span>}
     </label>
+  );
+}
+
+export function ArtifactSelect({
+  label,
+  kind,
+  value,
+  onChange,
+  artifacts,
+  hint,
+  optional = true,
+}: {
+  label: string;
+  kind: string;
+  value: string;
+  onChange: (value: string) => void;
+  artifacts: Artifact[];
+  hint?: string;
+  optional?: boolean;
+}) {
+  const matching = artifacts.filter((item) => item.kind === kind);
+  const unknownValue = value && !matching.some((item) => item.id === value);
+  return (
+    <Field label={label} hint={hint}>
+      <select className="input" value={value} onChange={(event) => onChange(event.target.value)}>
+        <option value="">{optional ? "not set" : "choose an artifact…"}</option>
+        {matching.map((item) => (
+          <option key={item.id} value={item.id}>
+            {item.name} · {item.id.slice(0, 12)}…
+          </option>
+        ))}
+        {unknownValue && <option value={value}>{value}</option>}
+      </select>
+    </Field>
   );
 }
 

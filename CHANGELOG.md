@@ -4,7 +4,7 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project aims to
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.3.2] - 2026-12-23
 
 ### Added
 
@@ -14,6 +14,39 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Hardware finding HF-0005: read-only PIT capture from a Samsung Galaxy A06 in
   Download Mode after the documented Zadig WinUSB driver swap; the 57-entry PIT
   digest matches the committed fixture.
+- Job progress reporting and cooperative cancellation (ADR-037): queued jobs
+  cancel immediately; running jobs stop at safe checkpoints with the journal
+  left resumable.
+- Content-addressed artifact workspace (ADR-038): bounded streaming uploads,
+  SQLite metadata, opaque artifact IDs, download/delete routes, and `*_artifact`
+  service references. The wizard can store a server-managed session artifact.
+- Service approval, session, device, and policy endpoints (`POST /api/approval`,
+  `/api/sessions`, `/api/devices`, `/api/policy`), with devices returning only
+  opaque IDs and serial hashes.
+- Samsung Download-Mode approval binding (ADR-039, KU-036 closed):
+  `cairn samsung approval keygen|inspect|issue|verify`, dedicated strict HMAC
+  token bound to plan, PIT, images, model, binary floor, Heimdall version, and
+  wipe consent; executor verifies it for every real run.
+- Samsung service endpoint (`POST /api/samsung`) for detect, PIT, inspect, plan,
+  approval, and simulator or gated real execute with a resumable journal.
+- Default-off local real-execution policy (ADR-040):
+  `CAIRN_ENABLE_REAL_EXECUTION=1` or `cairn ui --enable-real-execution`, exact
+  confirmation phrase, checked at job submit and in the worker.
+- Workbench 2.0: Artifacts uploads page, Approvals page (fastboot and Samsung),
+  Devices page, Samsung Flash workflow page, policy-aware Execute page, About
+  page, live policy badge, and extended browser E2E coverage.
+- Tag-triggered release workflow (`.github/workflows/release.yml`) that checks
+  the tag against the project version, builds Python distributions with
+  checksums, builds the Windows installer, signs it only when signing secrets
+  exist, and never labels an unsigned build as signed.
+
+### Changed
+
+- Update docs: ADR-037..040, KU-035/KU-036, STATE §11a/§11b, roadmap, and README
+  for v0.3.2. The mutation harness now covers 66 mutants (42 safety-rule, 15
+  approval-binding, 8 Samsung approval, and 1 policy mutant); all 66 are killed.
+- Windows installer remains unsigned in this release (KU-034); the release
+  workflow marks it as unsigned when no certificate is configured.
 
 ### Documentation
 

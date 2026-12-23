@@ -1,13 +1,19 @@
 import { useEffect, useState } from "react";
+import { usePolicy } from "./hooks";
 import { Icon } from "./icons";
 import { NAV_GROUPS, PAGE_LABELS, isPageId, type PageId } from "./nav";
+import { AboutPage } from "./pages/About";
+import { ApprovalsPage } from "./pages/Approvals";
+import { ArtifactsPage } from "./pages/Artifacts";
 import { AvbPage, CatalogPage, RollbackPage, VabPage } from "./pages/Checks";
 import { DevicePage } from "./pages/Device";
+import { DevicesPage } from "./pages/Devices";
 import { DoctorPage } from "./pages/Doctor";
 import { ExecutePage } from "./pages/Execute";
 import { JobsPage } from "./pages/Jobs";
 import { OverviewPage } from "./pages/Overview";
 import { RecoveryPage } from "./pages/Recovery";
+import { SamsungPage } from "./pages/Samsung";
 import { WizardPage } from "./pages/Wizard";
 
 function readHash(): PageId {
@@ -25,6 +31,16 @@ function renderPage(page: PageId, navigate: (page: PageId) => void) {
       return <DevicePage />;
     case "wizard":
       return <WizardPage />;
+    case "artifacts":
+      return <ArtifactsPage />;
+    case "devices":
+      return <DevicesPage />;
+    case "approvals":
+      return <ApprovalsPage />;
+    case "samsung":
+      return <SamsungPage />;
+    case "about":
+      return <AboutPage />;
     case "avb":
       return <AvbPage />;
     case "rollback":
@@ -45,6 +61,8 @@ function renderPage(page: PageId, navigate: (page: PageId) => void) {
 export default function App() {
   const [page, setPage] = useState<PageId>(() => readHash());
   const [menuOpen, setMenuOpen] = useState(false);
+  const { policy } = usePolicy();
+  const realEnabled = policy?.enabled === true;
 
   useEffect(() => {
     function onHashChange() {
@@ -156,9 +174,9 @@ export default function App() {
               <span className="status-dot" />
               Loopback
             </span>
-            <span className="top-chip top-chip-warn">
+            <span className={`top-chip${realEnabled ? " top-chip-warn" : ""}`}>
               <Icon name="lock" size={13} />
-              Simulator-only
+              {realEnabled ? "Real enabled (operator risk)" : "Simulator-only"}
             </span>
           </div>
         </header>

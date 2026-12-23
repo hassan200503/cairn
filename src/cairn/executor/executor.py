@@ -37,6 +37,7 @@ from typing import Final, Protocol
 from cairn.adapters.prepare import PreparedFastboot
 from cairn.approval.token import ApprovalVerdict
 from cairn.core.errors import CairnError, ToolError
+from cairn.core.progress import OperationCancelled, checkpoint, report_progress
 from cairn.core.tristate import Tri
 from cairn.executor.journal import (
     ROTATE_THRESHOLD_BYTES,
@@ -498,6 +499,23 @@ def _journal_step_payload(step: PlanStep, image_path: Path | None) -> dict[str, 
     return payload
 
 
+def _check_cancel(journal: Journal, step: PlanStep | None, reason: str) -> None:
+    """Check for operator cancellation between safe executor points.
+
+    A cancellation is journaled as an ``aborted`` record before the exception
+    propagates, so the evidence trail says why the run stopped before the next
+    write. The journal remains resumable: completed steps are still skipped.
+    """
+    try:
+        checkpoint()
+    except OperationCancelled:
+        payload: dict[str, object] = {"reason": reason}
+        if step is not None:
+            payload["number"] = step.number
+        journal.append(JournalKind.ABORTED, payload)
+        raise
+
+
 def execute_plan(
     request: ExecutionRequest,
     journal_path: Path,
@@ -506,10 +524,14 @@ def execute_plan(
 ) -> ExecuteResult:
     """Run the plan against the request's transport with journal-guarded resume."""
     _check_gates(request)
+    checkpoint()
+    report_progress(1, "executor: opening journal")
     journal = _open_journal(journal_path, request, crash_hook)
     step_states = _step_journal_state(journal)
     outcomes: list[StepOutcome] = []
 
+    checkpoint()
+    report_progress(5, "executor: reconciling VAB state")
     refused = _reconcile_vab(
         request.transport,
         journal,
@@ -528,7 +550,13 @@ def execute_plan(
             journal_path=journal.path,
         )
 
-    for step in request.plan.steps:
+    total_steps = max(1, len(request.plan.steps))
+    for index, step in enumerate(request.plan.steps):
+        _check_cancel(journal, step, "cancelled by operator before the next step")
+        report_progress(
+            5 + int(index * 90 / total_steps),
+            f"executor: step {step.number} {step.action.value}",
+        )
         state = step_states.get(step.number)
         if state == "done":
             outcomes.append(
@@ -593,6 +621,7 @@ def execute_plan(
         image_path = None
         if step.action is PlanAction.FLASH:
             image_path = _extract_and_verify_image(request, step)
+        _check_cancel(journal, step, "cancelled by operator before the write started")
         payload = _journal_step_payload(step, image_path)
         journal.append(JournalKind.STEP_STARTED, payload)
         _crash_point(crash_hook, journal.last)
@@ -661,6 +690,10 @@ def execute_plan(
                 detail="write completed" if not request.simulated else "simulated write completed",
                 exit_code=result.exit_code,
             )
+        )
+        report_progress(
+            5 + int((index + 1) * 90 / total_steps),
+            f"executor: step {step.number} complete",
         )
 
     journal.append(

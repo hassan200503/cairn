@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { apiPost } from "../api";
 import {
+  ArtifactSelect,
   Button,
   Card,
   ErrorBox,
@@ -10,6 +11,7 @@ import {
   Pill,
   StepList,
 } from "../components";
+import { useArtifacts, usePolicy } from "../hooks";
 import type { ExecuteResult } from "../types";
 
 function stepState(state: string | undefined): string {
@@ -19,35 +21,57 @@ function stepState(state: string | undefined): string {
 }
 
 export function ExecutePage() {
-  const [statePath, setStatePath] = useState("");
-  const [token, setToken] = useState("");
-  const [key, setKey] = useState("");
-  const [simulate, setSimulate] = useState("");
+  const { artifacts } = useArtifacts();
+  const { policy } = usePolicy();
+  const [stateId, setStateId] = useState("");
+  const [tokenId, setTokenId] = useState("");
+  const [keyId, setKeyId] = useState("");
+  const [simulateId, setSimulateId] = useState("");
   const [nonce, setNonce] = useState("");
   const [fingerprint, setFingerprint] = useState("");
   const [stagingDir, setStagingDir] = useState("");
   const [journal, setJournal] = useState("");
   const [timeout, setTimeoutValue] = useState("600");
+  const [real, setReal] = useState(false);
+  const [confirmation, setConfirmation] = useState("");
   const [result, setResult] = useState<ExecuteResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
   async function run() {
-    setLoading(true);
     setError(null);
     setResult(null);
+    if (real && !policy?.enabled) {
+      setError("Real-device execution is disabled by local policy.");
+      return;
+    }
+    if (real && confirmation.trim() !== (policy?.confirmation_phrase ?? "")) {
+      setError(`Type the exact confirmation phrase: ${policy?.confirmation_phrase ?? ""}`);
+      return;
+    }
+    if (!real && !simulateId) {
+      setError("Choose a simulator transcript artifact.");
+      return;
+    }
+    setLoading(true);
     try {
-      const payload = await apiPost<ExecuteResult>("execute", {
-        state: statePath,
-        token,
-        key,
-        simulate,
+      const body: Record<string, unknown> = {
+        state_artifact: stateId,
+        token_artifact: tokenId,
+        key_artifact: keyId,
         nonce: nonce || null,
         device_fingerprint: fingerprint || null,
         staging_dir: stagingDir || null,
         journal: journal || null,
         timeout_s: Number(timeout) || 600,
-      });
+      };
+      if (real) {
+        body.real = true;
+        body.confirmation = confirmation;
+      } else {
+        body.simulate_artifact = simulateId;
+      }
+      const payload = await apiPost<ExecuteResult>("execute", body);
       if (payload.executed === false) {
         setError(`approval: ${JSON.stringify(payload.approval ?? payload)}`);
         return;
@@ -61,64 +85,69 @@ export function ExecutePage() {
   }
 
   const steps = result?.steps ?? result?.writes ?? [];
+  const resultMode = result?.simulated ? "SIMULATED" : "REAL";
+  const realEnabled = policy?.enabled === true;
 
   return (
     <div className="page">
       <PageHeader
-        eyebrow="Transcript simulator only"
+        eyebrow={realEnabled ? "Local policy: real execution enabled" : "Transcript simulator only"}
         title="Execute (SIM)"
-        description="Execute an approved plan against the transcript simulator. Every write is journaled, hash-chained, and labelled SIMULATED. A real fastboot binary is refused here by construction."
-        actions={<Pill value="SIMULATED" />}
+        description="Execute an approved plan. Every write is journaled, hash-chained, and labelled with its verification level. The simulator is the default; the real path opens only when the local operator enables policy and types the exact confirmation phrase."
+        actions={<Pill value={realEnabled ? "REAL ENABLED" : "SIMULATOR-ONLY"} tone={realEnabled ? "warn" : "info"} />}
       />
 
       <div className="callout callout-warn">
-        <strong>Boundary: ADR-027.</strong>
+        <strong>Boundary: ADR-027 / ADR-032.</strong>
         <span>
-          This dashboard cannot flash a real device. Real fastboot and Samsung Heimdall paths live
-          behind the CLI gate stack and are never exposed through this API.
+          Real-device execution is off unless CAIRN_ENABLE_REAL_EXECUTION=1 or cairn ui starts with
+          --enable-real-execution. Even then it needs a READY/CLEARED session, a TRUE safety verdict,
+          a verified approval token, and the exact confirmation phrase. The KU-032 external reviews
+          remain open.
         </span>
       </div>
 
       <Card
         title="Approved plan inputs"
-        subtitle="Session state, approval token, and transcript"
+        subtitle="Session state, approval token, and transcript artifacts"
         icon="execute"
       >
         <div className="form-section">
           <div className="form-section-title">Required</div>
           <div className="form-grid form-grid-2">
-            <Field label="wizard session state" required>
-              <input
-                className="input"
-                value={statePath}
-                onChange={(event) => setStatePath(event.target.value)}
-                placeholder="session.json"
-              />
-            </Field>
-            <Field label="simulate transcript" required>
-              <input
-                className="input"
-                value={simulate}
-                onChange={(event) => setSimulate(event.target.value)}
-                placeholder="transcripts/writes.json"
-              />
-            </Field>
-            <Field label="approval token" required>
-              <input
-                className="input"
-                value={token}
-                onChange={(event) => setToken(event.target.value)}
-                placeholder="token.json"
-              />
-            </Field>
-            <Field label="approval key" required>
-              <input
-                className="input"
-                value={key}
-                onChange={(event) => setKey(event.target.value)}
-                placeholder="approval.key"
-              />
-            </Field>
+            <ArtifactSelect
+              label="wizard session artifact"
+              kind="session"
+              value={stateId}
+              onChange={setStateId}
+              artifacts={artifacts}
+              optional={false}
+              hint="Upload the session JSON or use the one the wizard stored"
+            />
+            <ArtifactSelect
+              label="simulate transcript artifact"
+              kind="transcript"
+              value={simulateId}
+              onChange={setSimulateId}
+              artifacts={artifacts}
+              hint="Required in simulator mode"
+            />
+            <ArtifactSelect
+              label="approval token artifact"
+              kind="approval_token"
+              value={tokenId}
+              onChange={setTokenId}
+              artifacts={artifacts}
+              optional={false}
+            />
+            <ArtifactSelect
+              label="approval key artifact"
+              kind="approval_key"
+              value={keyId}
+              onChange={setKeyId}
+              artifacts={artifacts}
+              optional={false}
+            />
           </div>
         </div>
 
@@ -169,11 +198,38 @@ export function ExecutePage() {
           </div>
         </div>
 
+        <div className="form-section">
+          <div className="form-section-title">Write gate</div>
+          <label className="checkbox-row">
+            <input
+              type="checkbox"
+              checked={real}
+              disabled={!realEnabled}
+              onChange={(event) => setReal(event.target.checked)}
+            />
+            <span>
+              Real device write {realEnabled ? "— enabled by local operator policy" : "— disabled by local policy"}
+            </span>
+          </label>
+          {real && (
+            <Field label="confirmation phrase" required hint="Type the exact phrase to pass the local gate">
+              <input
+                className="input mono"
+                value={confirmation}
+                onChange={(event) => setConfirmation(event.target.value)}
+                placeholder={policy?.confirmation_phrase ?? ""}
+              />
+            </Field>
+          )}
+        </div>
+
         <div className="form-actions">
-          <Button icon="play" loading={loading} onClick={() => void run()}>
-            Execute in simulator
+          <Button icon="play" loading={loading} disabled={real && !realEnabled} onClick={() => void run()}>
+            {real ? "Execute on device" : "Execute in simulator"}
           </Button>
-          <span className="muted">No real transport is reachable from this surface.</span>
+          <span className="muted">
+            {real ? "The operator accepts the KU-032-open risk." : "No device access; every write is SIMULATED."}
+          </span>
         </div>
       </Card>
 
@@ -182,11 +238,11 @@ export function ExecutePage() {
         {result && (
           <Card
             title="Execution result"
-            subtitle="Journaled, hash-chained simulator writes"
+            subtitle="Journaled, hash-chained writes"
             icon="execute"
             actions={
               <>
-                <Pill value="SIMULATED" />
+                <Pill value={resultMode} tone={result.simulated ? "info" : "warn"} />
                 <Pill value={result.verdict ?? "UNKNOWN"} />
               </>
             }
@@ -204,7 +260,9 @@ export function ExecutePage() {
               <strong>{result.verdict ?? "UNKNOWN"}</strong>
               <p>
                 {result.verdict === "TRUE"
-                  ? "The simulator completed every step at the stated verification level."
+                  ? result.simulated
+                    ? "The simulator completed every step at the stated verification level (SIMULATED)."
+                    : "The device writes completed at the stated verification level (V0)."
                   : "The execution did not complete cleanly. Review the journal before retrying."}
               </p>
             </div>

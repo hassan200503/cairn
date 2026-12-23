@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from cairn.core.progress import checkpoint, report_progress
 from cairn.jobs import (
     TERMINAL_STATES,
     Job,
@@ -22,6 +23,7 @@ from cairn.jobs import (
     JobStoreError,
 )
 from cairn.service import ServiceError, job_device_key, submit_job
+from cairn.service.policy import CONFIRMATION_PHRASE, RealExecutionPolicy
 from cairn.ui.server import _Handler, _Server
 
 
@@ -154,6 +156,80 @@ def test_running_job_cannot_be_cancelled(tmp_path: Path) -> None:
         assert manager.get_job(job.id).state is JobState.RUNNING
         release.set()
         _wait_for(manager, job.id, JobState.SUCCEEDED)
+
+
+def test_running_job_progress_and_cooperative_cancel(tmp_path: Path) -> None:
+    started = threading.Event()
+    release = threading.Event()
+
+    def handler(_kind: str, _request: dict[str, object]) -> tuple[int, dict[str, object]]:
+        report_progress(35, "reading device state")
+        started.set()
+        release.wait(5)
+        checkpoint()
+        return 200, {"ok": True}
+
+    with JobManager(JobStore(tmp_path / "jobs.sqlite3"), handler, workers=1) as manager:
+        job = manager.submit("probe", {})
+        assert started.wait(2)
+        requested = manager.request_cancel(job.id)
+        assert requested is not None
+        assert requested.state is JobState.RUNNING
+        again = manager.request_cancel(job.id)
+        assert again is not None
+        assert again.state is JobState.RUNNING
+        release.set()
+        cancelled = _wait_for(manager, job.id, JobState.CANCELLED)
+        assert "safe checkpoint" in cancelled.message
+        kinds = [event.kind for event in manager.list_events(job.id)]
+        assert kinds == ["created", "started", "progress", "cancel_requested", "cancelled"]
+        progress = [event for event in manager.list_events(job.id) if event.kind == "progress"]
+        assert progress[0].payload == {"progress": 35, "message": "reading device state"}
+        assert manager.request_cancel(job.id) is None
+
+
+def test_cooperative_cancel_does_not_interrupt_a_running_write(tmp_path: Path) -> None:
+    started = threading.Event()
+    release = threading.Event()
+
+    def handler(_kind: str, _request: dict[str, object]) -> tuple[int, dict[str, object]]:
+        started.set()
+        release.wait(5)
+        return 200, {"ok": True}
+
+    with JobManager(JobStore(tmp_path / "jobs.sqlite3"), handler, workers=1) as manager:
+        job = manager.submit("probe", {})
+        assert started.wait(2)
+        requested = manager.request_cancel(job.id)
+        assert requested is not None
+        assert requested.state is JobState.RUNNING
+        release.set()
+        succeeded = _wait_for(manager, job.id, JobState.SUCCEEDED)
+        assert succeeded.result == {"ok": True}
+        kinds = [event.kind for event in manager.list_events(job.id)]
+        assert kinds == ["created", "started", "cancel_requested", "finished"]
+
+
+def test_request_cancel_cancels_a_queued_job_immediately(tmp_path: Path) -> None:
+    started = threading.Event()
+    release = threading.Event()
+
+    def handler(_kind: str, request: dict[str, object]) -> tuple[int, dict[str, object]]:
+        if request.get("name") == "first":
+            started.set()
+            release.wait(5)
+        return 200, {"ok": True}
+
+    with JobManager(JobStore(tmp_path / "jobs.sqlite3"), handler, workers=1) as manager:
+        first = manager.submit("probe", {"name": "first"})
+        assert started.wait(2)
+        second = manager.submit("probe", {"name": "second"})
+        cancelled = manager.request_cancel(second.id)
+        assert cancelled is not None
+        assert cancelled.state is JobState.CANCELLED
+        release.set()
+        _wait_for(manager, first.id, JobState.SUCCEEDED)
+        assert manager.get_job(second.id).state is JobState.CANCELLED
 
 
 def test_same_device_jobs_serialize(tmp_path: Path) -> None:
@@ -383,13 +459,14 @@ def test_job_api_and_sse_stream(tmp_path: Path) -> None:
         handle.close()
 
 
-def test_job_api_cancel_refuses_a_running_job(tmp_path: Path) -> None:
+def test_job_api_cancel_requests_a_running_job_stop(tmp_path: Path) -> None:
     started = threading.Event()
     release = threading.Event()
 
     def handler(_kind: str, _request: dict[str, object]) -> tuple[int, dict[str, object]]:
         started.set()
         release.wait(5)
+        checkpoint()
         return 200, {}
 
     handle = _JobServer(tmp_path, handler)
@@ -401,9 +478,49 @@ def test_job_api_cancel_refuses_a_running_job(tmp_path: Path) -> None:
         job_id = str(job["id"])
         assert started.wait(2)
         status, payload = handle.post(f"/api/jobs/{job_id}/cancel", {})
-        assert status == 409
+        assert status == 202
         assert payload["cancelled"] is False
+        assert payload["cancel_requested"] is True
+        detail = json.loads(handle.get(f"/api/jobs/{job_id}")[1])
+        assert [event["kind"] for event in detail["events"]] == [
+            "created",
+            "started",
+            "cancel_requested",
+        ]
         release.set()
-        _wait_for(handle.manager, job_id, JobState.SUCCEEDED)
+        cancelled = _wait_for(handle.manager, job_id, JobState.CANCELLED)
+        assert cancelled.state is JobState.CANCELLED
+        status, payload = handle.post(f"/api/jobs/{job_id}/cancel", {})
+        assert status == 409
+        assert payload["cancel_requested"] is False
     finally:
+        release.set()
         handle.close()
+
+
+def test_submit_job_rejects_real_jobs_before_queue_when_policy_is_off(tmp_path: Path) -> None:
+    def handler(_kind: str, _request: dict[str, object]) -> tuple[int, dict[str, object]]:
+        return 200, {}
+
+    with JobManager(JobStore(tmp_path / "jobs.sqlite3"), handler, workers=1) as manager:
+        for kind in ("execute", "samsung"):
+            with pytest.raises(ServiceError) as disabled:
+                submit_job(manager, {"kind": kind, "request": {"real": True}})
+            assert disabled.value.status == 403
+            with pytest.raises(ServiceError) as phrase:
+                submit_job(
+                    manager,
+                    {"kind": kind, "request": {"real": True, "confirmation": "yes"}},
+                    policy=RealExecutionPolicy(enabled=True),
+                )
+            assert phrase.value.status == 400
+            assert CONFIRMATION_PHRASE in str(phrase.value)
+            job = submit_job(
+                manager,
+                {
+                    "kind": kind,
+                    "request": {"real": True, "confirmation": CONFIRMATION_PHRASE},
+                },
+                policy=RealExecutionPolicy(enabled=True),
+            )
+            _wait_for(manager, job.id, JobState.SUCCEEDED)

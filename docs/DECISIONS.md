@@ -835,3 +835,98 @@ boundary, with a responsive sidebar, a guided overview, dedicated check pages,
 and a live SSE job timeline. The synthetic demo preflight is composed; real
 file-picker/upload integration and any desktop shell (Tauri/pywebview) remain
 separate slices and require their own decisions.
+
+## ADR-037 - Job progress and cooperative cancellation use a bound context variable
+
+Date: 2026-12-23
+
+**Context.** Long read-only operations (wizard, executor, Samsung execute) run
+inside the durable job queue, but the UI had no progress updates and no safe way
+to stop a queued or running job. Interrupting a write mid-step would be less
+safe than letting the journaled step finish.
+
+**Decision.** A context variable (`cairn.core.progress`) carries an optional
+progress reporter and cancellation event for the duration of one job. Handlers
+call `report_progress` and `checkpoint` at safe boundaries; a cancelled flag
+raises `OperationCancelled` only at a checkpoint. Outside a bound context both
+calls are no-ops, so synchronous CLI and service callers are unchanged. Queued
+jobs cancel immediately; running jobs accept a cancel request and stop at the
+next checkpoint. The journal remains resumable after cancellation.
+
+**Consequences.** Progress is persisted on the job record and streamed on SSE.
+A real write in flight is never interrupted; only the gap between steps is a
+cancellation point. Per-partition cancellation inside a single Heimdall write
+batch is not possible and is documented as such.
+
+## ADR-038 - Browser uploads use a bounded, content-addressed artifact workspace
+
+Date: 2026-12-23
+
+**Context.** The browser cannot read arbitrary host paths. The existing service
+endpoints took host paths, which forced operators to type local filesystem
+paths into the dashboard and made uploads impossible.
+
+**Decision.** A local `ArtifactStore` under the state directory stores uploaded
+bytes by SHA-256 with SQLite metadata. Uploads enforce a configurable size bound
+(default 4 GiB), stream to a temporary file, validate a fixed set of artifact
+kinds, sanitize names, and return opaque `art_<32hex>` IDs. Service requests can
+reference `*_artifact` fields; the dispatcher resolves them to blob paths and
+refuses supplying both a host path and an artifact ID for the same field.
+Approval keys, tokens, Samsung PIT dumps, Samsung plans, and wizard sessions can
+be generated directly into the workspace. Samsung plan images live in a
+server-managed directory so deleting a package artifact never deletes plan
+images silently.
+
+**Consequences.** Artifacts are untrusted input: Cairn still hashes, parses, and
+safety-gates them through the same core as CLI paths. The store adds no runtime
+dependency. Deleting an artifact removes a blob only when no other metadata row
+references the same SHA-256.
+
+## ADR-039 - Samsung Download-Mode approvals use a dedicated bound token (KU-036 closed)
+
+Date: 2026-12-23
+
+**Context.** The fastboot approval binding covers package plans; a Samsung
+Download-Mode plan binds different facts (PIT digest, every image hash, model,
+Knox binary floor, Heimdall version, and wipe consent). ADR-033 left this gap
+open as KU-036.
+
+**Decision.** A dedicated strict HMAC-SHA256 token (`cairn.samsung-approval-token`)
+binds the plan hash, PIT digest, image entries, model/PDA/CSC/binary versions,
+wipe flag, pinned Heimdall version, normalized device model, operator-stated
+binary floor, and the exact wipe-consent sentence hash when the plan wipes. It
+reuses the approval key format and key-id derivation but has its own document
+kind, exact-key schema, and parser. Issuance first runs the Samsung issue context
+checks (model match, binary floor, consent, protected partitions). The executor
+verifies the token on every real run and on any simulated run given a token;
+all SR-001/SR-021/SR-022/SR-023 gates still run after verification. The token is
+a consistency boundary, not an authorization boundary.
+
+**Consequences.** KU-036 is closed for the software binding. Real use still
+requires the M6/KU-032 gates. `cairn samsung approval keygen|inspect|issue|verify`
+is exposed in the CLI and through `POST /api/samsung` (action `approval`). The
+mutation harness adds eight mutants over the Samsung token parser and verifier.
+
+## ADR-040 - Real-device service execution is behind a default-off local policy
+
+Date: 2026-12-23
+
+**Context.** The service layer and dashboard were simulator-only. Operators who
+explicitly accept the open KU-032 risk may need the gated real paths from the
+workbench (ADR-032 fastboot, ADR-033/034 Samsung). Making real execution a
+browser default would violate the fail-safe promise.
+
+**Decision.** A local `RealExecutionPolicy` is disabled by default and reads
+`CAIRN_ENABLE_REAL_EXECUTION=1`, or is enabled for one process with
+`cairn ui --enable-real-execution`. Real fastboot and Samsung service executions
+still require the exact confirmation phrase `I ACCEPT A REAL DEVICE WRITE`, a
+READY/CLEARED session or verified Samsung token, a TRUE safety verdict, and
+the existing executor gates. The policy is checked at job submit time and again
+in the worker. The UI never enables policy; it shows a live badge (simulator-only
+vs real enabled) and requires the operator to type the confirmation phrase.
+
+**Consequences.** The default remains simulator-only. Result mode and
+verification level are always explicit (`SIMULATED` or `V0`). Enabling the policy
+is the operator's explicit risk decision, not a supported configuration while
+KU-032 remains open.
+

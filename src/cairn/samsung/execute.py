@@ -8,13 +8,17 @@ Loke session through the pinned Heimdall transport; the simulator transport
 records the argv instead, so a plan rehearsed in the simulator is exactly the
 real invocation. Every step lands in the hash-chained journal.
 
-The Samsung v1 slice does not yet use the approval-token binding (that
-machinery is fastboot-plan shaped); until it does, real Samsung writes also
-require the typed wipe consent below. Tracked as KU-036.
+The executor requires a dedicated signed Samsung approval token for every real
+run and for any simulated run given a token (ADR-039, KU-036 closed). The
+token binds the plan hash, PIT digest, image hashes, normalized device model,
+stated Knox binary floor, pinned Heimdall version, and the typed wipe-consent
+sentence for a wiping CSC plan; the token is a consistency boundary, not an
+authorization boundary, so every safety gate still runs after verification.
 """
 
 from __future__ import annotations
 
+import json
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -22,6 +26,7 @@ from pathlib import Path
 from typing import Final
 
 from cairn.core.errors import CairnError, VerificationError
+from cairn.core.progress import checkpoint, report_progress
 from cairn.core.tristate import Tri
 from cairn.executor.journal import Journal, JournalKind
 from cairn.safety.engine import (
@@ -32,11 +37,21 @@ from cairn.safety.engine import (
     SafetyContext,
     SafetyEngine,
 )
+from cairn.samsung.approval import (
+    SamsungApprovalError,
+    SamsungApprovalInputs,
+    SamsungApprovalVerdict,
+    samsung_approval_inputs,
+    verify_samsung_approval,
+)
 from cairn.samsung.heimdall import HeimdallTool, SimulatedHeimdall
 from cairn.samsung.pit import Pit
-from cairn.samsung.plan import SamsungFlashPlan
+from cairn.samsung.plan import (
+    SamsungFlashPlan,
+    normalize_model,
+    wipe_consent_sentence,
+)
 
-_CONSENT_PREFIX: Final = "I ACCEPT THE FULL WIPE OF DEVICE "
 _SESSION_SETTLE_S: Final = 5.0
 
 
@@ -72,11 +87,6 @@ def samsung_rule_engine() -> SafetyEngine:
     return SafetyEngine(SAMSUNG_RULES)
 
 
-def wipe_consent_sentence(model: str | None, csc_version: str | None) -> str:
-    """The exact sentence the operator must type for a wiping CSC flash."""
-    return f"{_CONSENT_PREFIX}{model or 'UNKNOWN'} WITH CSC {csc_version or 'UNKNOWN'}"
-
-
 def check_wipe_consent(plan: SamsungFlashPlan, consent: str | None) -> CheckState:
     """SR-021's typed service-risk acceptance plus the wipe acknowledgment."""
     if plan.wipe:
@@ -97,6 +107,47 @@ def check_wipe_consent(plan: SamsungFlashPlan, consent: str | None) -> CheckStat
     )
 
 
+def validate_resume_journal(journal_path: Path, plan: SamsungFlashPlan) -> None:
+    """Check a prior run's journal licenses skipping the live-PIT read.
+
+    A resumed Samsung run cannot read the PIT mid-session, so the prior journal
+    must prove the same plan was verified against the device's live PIT and that
+    the write was interrupted before completion.
+    """
+    if not journal_path.is_file():
+        raise VerificationError(f"resume journal not found: {journal_path}")
+    try:
+        records = [
+            json.loads(line)
+            for line in journal_path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+    except (OSError, json.JSONDecodeError) as exc:
+        raise VerificationError(f"{journal_path}: cannot read the resume journal: {exc}") from exc
+    sessions = [record for record in records if record.get("kind") == "session"]
+    if not sessions or sessions[-1].get("payload", {}).get("plan_sha256") != plan.plan_sha256:
+        raise VerificationError(
+            f"{journal_path}: the prior run used a different plan; resume only "
+            "from a journal created for this exact plan"
+        )
+    kinds = [(record.get("kind"), (record.get("payload") or {}).get("step")) for record in records]
+    if ("reconciled", "live-pit") not in kinds:
+        raise VerificationError(
+            f"{journal_path}: the prior run recorded no live-PIT verification; "
+            "resume requires it (the device session cannot serve print-pit)"
+        )
+    started = kinds.count(("step_started", "heimdall-flash"))
+    aborted = any(record.get("kind") == "aborted" for record in records)
+    if ("step_done", "heimdall-flash") in kinds and not aborted:
+        raise VerificationError(
+            f"{journal_path}: the prior run's flash already completed; nothing to resume"
+        )
+    if started == 0 and not aborted:
+        raise VerificationError(
+            f"{journal_path}: the prior run never started a heimdall-flash step"
+        )
+
+
 def execute_samsung(
     plan: SamsungFlashPlan,
     *,
@@ -112,6 +163,8 @@ def execute_samsung(
     resumed_from: str | None = None,
     pinned_pit: Pit | None = None,
     stop_after: int | None = None,
+    approval_token: str | None = None,
+    approval_key: bytes | None = None,
     now: datetime | None = None,
 ) -> SamsungExecuteResult:
     """Run a Samsung plan end to end under the full gate stack.
@@ -128,6 +181,8 @@ def execute_samsung(
     """
     if now is None:
         now = datetime.now(UTC)
+    checkpoint()
+    report_progress(5, "samsung: validating plan and approval")
     simulated = isinstance(transport, SimulatedHeimdall)
     if real and simulated:
         raise SamsungRefused(
@@ -139,8 +194,21 @@ def execute_samsung(
             "real Heimdall transport supplied without --real; pass --simulate to rehearse"
         )
 
-    if real:
-        transport.require_pinned_version()
+    if (approval_token is None) != (approval_key is None):
+        raise SamsungRefused("Samsung approval token and key must be supplied together")
+    if real and approval_token is None:
+        raise SamsungRefused(
+            "real Samsung writes require a signed approval token and key; issue one "
+            "with `cairn samsung approval issue` (ADR-039, KU-036)"
+        )
+
+    heimdall_version = transport.require_pinned_version()
+    if heimdall_version != plan.heimdall_version:
+        raise SamsungRefused(
+            f"plan was built for Heimdall {plan.heimdall_version!r} but the pinned "
+            f"transport reports {heimdall_version!r}; rebuild the plan with the "
+            "current pinned tool"
+        )
 
     journal = Journal.create(
         journal_path,
@@ -150,7 +218,8 @@ def execute_samsung(
             "model": plan.model,
             "pda_version": plan.pda_version,
             "wipe": plan.wipe,
-            "heimdall_version": transport.require_pinned_version(),
+            "heimdall_version": heimdall_version,
+            "approval_required": real,
         },
     )
 
@@ -172,10 +241,22 @@ def execute_samsung(
             },
         )
 
+    checkpoint()
     recovery_check = check_wipe_consent(plan, consent)
     journal.append(
         JournalKind.RECONCILED,
         {"step": "consent", "detail": recovery_check.detail},
+    )
+
+    _verify_samsung_approval(
+        plan,
+        journal=journal,
+        token=approval_token,
+        key=approval_key,
+        device_model=device_model,
+        device_binary_floor=device_binary_floor,
+        consent=consent,
+        heimdall_version=heimdall_version,
     )
 
     partition_check = CheckState(
@@ -194,7 +275,7 @@ def execute_samsung(
     # "SM-A065F" while package version strings say "A065F". SR-001 compares
     # both sides normalized so the form the operator typed cannot turn into a
     # false mismatch.
-    device_product = _normalize_model(device_model)
+    device_product = normalize_model(device_model)
     context = SafetyContext(
         samsung_recovery_path=recovery_check,
         samsung_partitions=partition_check,
@@ -222,6 +303,8 @@ def execute_samsung(
             f"{report.verdict.name}; blocking: {', '.join(report.blocking) or 'none'}"
         )
 
+    checkpoint()
+    report_progress(30, "samsung: checking device PIT")
     if pit_digest_check:
         if live_pit is None:
             raise SamsungRefused(
@@ -335,6 +418,10 @@ def execute_samsung(
     output_tail = ""
     total_duration = 0.0
     if pending:
+        # Cancellation before the write session starts leaves the journal
+        # resumable; once Heimdall starts, the batch step runs to completion.
+        checkpoint()
+        report_progress(50, "samsung: flashing " + ", ".join(e.partition for e in pending))
         if real:
             time.sleep(_SESSION_SETTLE_S)
         journal.append(
@@ -397,6 +484,10 @@ def execute_samsung(
                 )
             journal.append(JournalKind.STEP_DONE, record)
             completed.append(partition)
+            report_progress(
+                50 + int(40 * len(completed) / max(1, len(pending))),
+                f"samsung: confirmed {partition}",
+            )
     finished = datetime.now(UTC)
     journal.append(
         JournalKind.STEP_DONE,
@@ -433,6 +524,73 @@ def execute_samsung(
         output=output_tail[:4000],
         duration_s=total_duration,
     )
+
+
+def _verify_samsung_approval(
+    plan: SamsungFlashPlan,
+    *,
+    journal: Journal,
+    token: str | None,
+    key: bytes | None,
+    device_model: str | None,
+    device_binary_floor: int | None,
+    consent: str | None,
+    heimdall_version: str,
+) -> SamsungApprovalVerdict | None:
+    if token is None or key is None:
+        journal.append(
+            JournalKind.RECONCILED,
+            {
+                "step": "samsung-approval",
+                "state": "NOT_REQUIRED",
+                "detail": "simulated rehearsal without a token; real writes require one",
+            },
+        )
+        return None
+    try:
+        current: SamsungApprovalInputs = samsung_approval_inputs(
+            plan,
+            device_model=device_model,
+            device_binary_floor=device_binary_floor,
+            wipe_consent=consent,
+            heimdall_version=heimdall_version,
+        )
+        verdict = verify_samsung_approval(token, key, current)
+    except SamsungApprovalError as exc:
+        journal.append(
+            JournalKind.RECONCILED,
+            {
+                "step": "samsung-approval",
+                "state": Tri.FALSE.name,
+                "detail": str(exc),
+            },
+        )
+        journal.append(
+            JournalKind.ABORTED,
+            {"reason": "Samsung approval inputs could not be checked"},
+        )
+        raise SamsungRefused(f"Samsung approval could not be checked: {exc}") from exc
+    journal.append(
+        JournalKind.RECONCILED,
+        {
+            "step": "samsung-approval",
+            "state": verdict.state.name,
+            "token_sha256": verdict.token_sha256,
+            "binding_sha256": verdict.binding_sha256,
+            "key_id": verdict.key_id,
+            "mismatches": list(verdict.mismatches),
+            "warnings": list(verdict.warnings),
+        },
+    )
+    if verdict.state is not Tri.TRUE:
+        journal.append(
+            JournalKind.ABORTED,
+            {"reason": "Samsung approval verdict is not TRUE"},
+        )
+        raise SamsungRefused(
+            f"Samsung approval verdict is {verdict.state.name}: " + "; ".join(verdict.reasons)
+        )
+    return verdict
 
 
 def _binary_floor_check(plan: SamsungFlashPlan, device_floor: int | None) -> CheckState:
@@ -474,17 +632,7 @@ def _identity_evidence(plan: SamsungFlashPlan) -> tuple[tuple[str, ...], str]:
         raise VerificationError(
             "the package's model could not be parsed; refusing to build a Samsung context"
         )
-    normalized = _normalize_model(plan.model)
+    normalized = normalize_model(plan.model)
     if normalized is None:  # pragma: no cover - guarded by the check above
         raise VerificationError("the package's model normalized to an empty string")
     return (f"pkg-model:{plan.model}:{plan.pda_version or 'UNKNOWN'}",), normalized
-
-
-def _normalize_model(model: str | None) -> str | None:
-    """Normalize a Samsung model string: SM-A065F and A065F are the same device."""
-    if model is None:
-        return None
-    normalized = model.strip().upper()
-    if normalized.startswith("SM-"):
-        normalized = normalized[3:]
-    return normalized or None

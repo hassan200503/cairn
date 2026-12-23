@@ -5,13 +5,18 @@ export type PageId =
   | "doctor"
   | "device"
   | "wizard"
+  | "artifacts"
   | "avb"
   | "rollback"
   | "vab"
   | "catalog"
   | "recovery"
+  | "devices"
+  | "approvals"
+  | "samsung"
   | "jobs"
-  | "execute";
+  | "execute"
+  | "about";
 
 export interface NavItem {
   id: PageId;
@@ -32,6 +37,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { id: "doctor", label: "Host Doctor", icon: "doctor" },
       { id: "device", label: "Device Probe", icon: "device" },
       { id: "wizard", label: "Preflight Wizard", icon: "wizard" },
+      { id: "artifacts", label: "Artifacts", icon: "layers" },
     ],
   },
   {
@@ -50,9 +56,16 @@ export const NAV_GROUPS: NavGroup[] = [
   {
     label: "Operate",
     items: [
+      { id: "devices", label: "Devices", icon: "device" },
+      { id: "approvals", label: "Approvals", icon: "shield" },
+      { id: "samsung", label: "Samsung Flash", icon: "terminal" },
       { id: "jobs", label: "Jobs", icon: "jobs" },
       { id: "execute", label: "Execute (SIM)", icon: "execute" },
     ],
+  },
+  {
+    label: "System",
+    items: [{ id: "about", label: "About", icon: "info" }],
   },
 ];
 
@@ -61,13 +74,18 @@ export const PAGE_LABELS: Record<PageId, string> = {
   doctor: "Host Doctor",
   device: "Device Probe",
   wizard: "Preflight Wizard",
+  artifacts: "Artifacts",
   avb: "AVB & Trust",
   rollback: "Rollback",
   vab: "Virtual A/B",
   catalog: "Catalog",
   recovery: "Recovery Kit",
+  devices: "Devices",
+  approvals: "Approvals",
+  samsung: "Samsung Flash",
   jobs: "Jobs",
   execute: "Execute (SIM)",
+  about: "About Cairn",
 };
 
 export function isPageId(value: string): value is PageId {

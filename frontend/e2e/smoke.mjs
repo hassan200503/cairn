@@ -146,6 +146,36 @@ try {
   const jobsText = await page.locator(".jobs-grid").innerText();
   if (!jobsText.includes("SUCCEEDED")) throw new Error(`job did not succeed: ${jobsText}`);
 
+  const topbarText = await page.locator(".topbar").innerText();
+  if (!topbarText.includes("Simulator-only")) {
+    throw new Error(`the default policy badge is not simulator-only: ${topbarText}`);
+  }
+
+  await page.getByRole("button", { name: "Artifacts", exact: true }).click();
+  await page.getByRole("heading", { name: "Artifacts", exact: true }).waitFor();
+  await page.locator("select").first().selectOption("transcript");
+  await page.locator('input[type="file"]').setInputFiles(path.join(root, fixture));
+  await page.getByRole("button", { name: "Upload artifact" }).click();
+  await page.locator(".data-table").waitFor({ timeout: 15000 });
+  const artifactText = await page.locator(".data-table").innerText();
+  if (!artifactText.includes("pixel8_getvar_all.json")) {
+    throw new Error(`artifact upload was not listed: ${artifactText}`);
+  }
+
+  await page.getByRole("button", { name: "Approvals", exact: true }).click();
+  await page.getByRole("heading", { name: "Approvals", exact: true }).waitFor();
+  await page.getByRole("button", { name: "Generate approval key" }).first().click();
+  await page.getByText("Approval keygen").waitFor({ timeout: 15000 });
+
+  await page.getByRole("button", { name: "Devices", exact: true }).click();
+  await page.getByRole("heading", { name: "Devices", exact: true }).waitFor();
+  await page.getByRole("button", { name: "Detect Samsung device" }).click();
+  await page.getByText("Samsung detection").waitFor({ timeout: 15000 });
+  const detectText = await page.locator(".result-area").last().innerText();
+  if (!detectText.includes("SIMULATED") || !detectText.includes("v2.1.0")) {
+    throw new Error(`Samsung simulated detect did not report SIMULATED: ${detectText}`);
+  }
+
   for (const [nav, heading] of [
     ["Host Doctor", "Host Doctor"],
     ["Preflight Wizard", "Preflight Wizard"],
@@ -154,6 +184,8 @@ try {
     ["Virtual A/B", "Virtual A/B"],
     ["Catalog", "Catalog"],
     ["Recovery Kit", "Recovery Kit"],
+    ["Samsung Flash", "Samsung Flash"],
+    ["About", "About Cairn"],
     ["Execute (SIM) SIM", "Execute (SIM)"],
   ]) {
     await page.getByRole("button", { name: nav, exact: true }).click();
@@ -161,7 +193,7 @@ try {
   }
 
   if (errors.length) throw new Error(errors.join("\n"));
-  console.log("UI e2e passed: demo preflight, probe, jobs SSE, and all pages rendered.");
+  console.log("UI e2e passed: demo preflight, probe, jobs SSE, uploads, approvals, devices, and all pages rendered.");
 } finally {
   if (browser) await browser.close();
   await stopServer(server);

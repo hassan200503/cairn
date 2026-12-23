@@ -38,6 +38,7 @@ from cairn.approval import (
     verify_approval,
     write_approval_key,
 )
+from cairn.approval.session import session_approval_inputs
 from cairn.catalog import (
     MAX_HMAC_KEY_BYTES,
     MIN_HMAC_KEY_BYTES,
@@ -123,7 +124,20 @@ from cairn.rollback.oracle import (
     evaluate_avb_rollback,
 )
 from cairn.safety.engine import SafetyContext, SafetyEngine
-from cairn.samsung.execute import SamsungRefused, execute_samsung, wipe_consent_sentence
+from cairn.samsung.approval import (
+    SamsungApprovalToken,
+    SamsungApprovalVerdict,
+    issue_samsung_approval,
+    parse_samsung_approval_token,
+    samsung_approval_inputs,
+    validate_samsung_issue_context,
+    verify_samsung_approval,
+)
+from cairn.samsung.execute import (
+    SamsungRefused,
+    execute_samsung,
+    validate_resume_journal,
+)
 from cairn.samsung.heimdall import HeimdallTool, SimulatedHeimdall
 from cairn.samsung.package import inspect_package
 from cairn.samsung.pit import Pit, parse_pit_file, parse_pit_text
@@ -131,6 +145,7 @@ from cairn.samsung.plan import (
     SamsungFlashPlan,
     build_flash_entries,
     load_plan,
+    wipe_consent_sentence,
     write_plan,
 )
 from cairn.sim.invocation import fastboot_simulator_prefix
@@ -249,6 +264,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--state-dir",
         type=Path,
         help="directory for the durable job store (default: CAIRN_STATE_DIR or ~/.cairn)",
+    )
+    ui.add_argument(
+        "--enable-real-execution",
+        action="store_true",
+        help=(
+            "allow gated real-device execution from the local workbench "
+            "(ADR-032; external KU-032 reviews remain open)"
+        ),
     )
 
     doctor = subparsers.add_parser(
@@ -1454,7 +1477,108 @@ def build_parser() -> argparse.ArgumentParser:
         "class confirms at most two uploads per Download-Mode entry); the run is "
         "journaled as interrupted and continued with --already-flashed",
     )
+    samsung_execute.add_argument(
+        "--token",
+        type=Path,
+        help="Samsung approval token JSON (required with --real; ADR-039)",
+    )
+    samsung_execute.add_argument(
+        "--key",
+        type=Path,
+        help="approval key file used to verify --token",
+    )
     samsung_execute.add_argument("--json", action="store_true", help="emit machine-readable output")
+
+    samsung_approval = samsung_sub.add_parser(
+        "approval",
+        help="issue and verify Samsung Download-Mode approval tokens (no device writes)",
+    )
+    samsung_approval_sub = samsung_approval.add_subparsers(
+        dest="samsung_approval_command", metavar="subcommand"
+    )
+    samsung_approval_keygen = samsung_approval_sub.add_parser(
+        "keygen", help="generate a 32-byte approval consistency key"
+    )
+    samsung_approval_keygen.add_argument(
+        "--out", type=Path, required=True, help="key file to create"
+    )
+    samsung_approval_keygen.add_argument(
+        "--force", action="store_true", help="overwrite an existing key file"
+    )
+    samsung_approval_keygen.add_argument(
+        "--json", action="store_true", help="emit machine-readable output"
+    )
+    samsung_approval_inspect = samsung_approval_sub.add_parser(
+        "inspect", help="verify and print a signed Samsung approval token"
+    )
+    samsung_approval_inspect.add_argument("token", type=Path, help="Samsung approval token JSON")
+    samsung_approval_inspect.add_argument(
+        "--key", type=Path, required=True, help="approval key file"
+    )
+    samsung_approval_inspect.add_argument(
+        "--json", action="store_true", help="emit machine-readable output"
+    )
+    samsung_approval_issue = samsung_approval_sub.add_parser(
+        "issue", help="issue a token after Samsung safety-context checks pass"
+    )
+    samsung_approval_issue.add_argument("plan", type=Path, help="Samsung flash plan JSON")
+    samsung_approval_issue.add_argument("--key", type=Path, required=True, help="approval key file")
+    samsung_approval_issue.add_argument("--operator", required=True, help="approving operator")
+    samsung_approval_issue.add_argument(
+        "--reason", required=True, help="why this exact Samsung plan is approved"
+    )
+    samsung_approval_issue.add_argument(
+        "--device-model",
+        required=True,
+        help="model exactly as shown in Download Mode (e.g. SM-A065F)",
+    )
+    samsung_approval_issue.add_argument(
+        "--device-binary-floor",
+        type=int,
+        required=True,
+        metavar="N",
+        help="the device's Knox binary floor U<N> as shown in Download Mode",
+    )
+    samsung_approval_issue.add_argument(
+        "--consent",
+        help="the exact typed wipe sentence printed by the plan step (wiping CSC only)",
+    )
+    samsung_approval_issue.add_argument(
+        "--out", type=Path, help="token file to create (default: print token JSON to stdout)"
+    )
+    samsung_approval_issue.add_argument(
+        "--force", action="store_true", help="overwrite an existing --out token file"
+    )
+    samsung_approval_issue.add_argument(
+        "--json", action="store_true", help="emit machine-readable output"
+    )
+    samsung_approval_verify = samsung_approval_sub.add_parser(
+        "verify", help="compare a signed Samsung token with the current plan and readings"
+    )
+    samsung_approval_verify.add_argument("token", type=Path, help="Samsung approval token JSON")
+    samsung_approval_verify.add_argument("plan", type=Path, help="Samsung flash plan JSON")
+    samsung_approval_verify.add_argument(
+        "--key", type=Path, required=True, help="approval key file"
+    )
+    samsung_approval_verify.add_argument(
+        "--device-model",
+        required=True,
+        help="model exactly as shown in Download Mode (e.g. SM-A065F)",
+    )
+    samsung_approval_verify.add_argument(
+        "--device-binary-floor",
+        type=int,
+        required=True,
+        metavar="N",
+        help="the device's Knox binary floor U<N> as shown in Download Mode",
+    )
+    samsung_approval_verify.add_argument(
+        "--consent",
+        help="the exact typed wipe sentence printed by the plan step (wiping CSC only)",
+    )
+    samsung_approval_verify.add_argument(
+        "--json", action="store_true", help="emit machine-readable output"
+    )
 
     return parser
 
@@ -1482,7 +1606,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             return EXIT_USAGE
         from cairn.ui import serve
 
-        serve(args.port, open_browser=not args.no_browser, state_dir=args.state_dir)
+        serve(
+            args.port,
+            open_browser=not args.no_browser,
+            state_dir=args.state_dir,
+            enable_real_execution=args.enable_real_execution,
+        )
         return EXIT_OK
 
     if args.command == "doctor":
@@ -2737,39 +2866,7 @@ def _session_approval_inputs(
     require_ready: bool,
 ) -> ApprovalInputs:
     """Reload session artifacts and reconstruct the immutable approval binding."""
-    session = load_session(path)
-    allowed = (
-        (SessionOutcome.READY,) if require_ready else (SessionOutcome.READY, SessionOutcome.CLEARED)
-    )
-    if session.outcome not in allowed:
-        expected = "READY" if require_ready else "READY or CLEARED"
-        raise WizardError(f"{command} requires a {expected} wizard session")
-    if session.bundle is None or session.device is None or session.pre_safety is None:
-        raise WizardError("wizard session is missing its approval binding inputs")
-    if session.pre_safety.get("can_proceed") is not True:
-        raise WizardError("wizard session pre-approval safety gate does not permit approval")
-    snapshot = session.pre_safety.get("evidence_snapshot_sha256")
-    if snapshot != session.bundle.evidence_snapshot_sha256:
-        raise WizardError("wizard session safety snapshot does not match its approval bundle")
-    binding = session.device.binding()
-    if binding is None:
-        raise WizardError("wizard session device binding is unavailable")
-    if binding.source.value != "probed" or not session.device.is_fresh(datetime.now(UTC)):
-        raise WizardError(
-            "wizard session device probe is stale or not device evidence; rerun wizard"
-        )
-
-    reloaded = reload_session_plan(session)
-    if reloaded.plan.plan_sha256 != session.bundle.plan_sha256:
-        raise WizardError("reloaded wizard plan does not match its approval bundle")
-    return ApprovalInputs(
-        plan_sha256=session.bundle.plan_sha256,
-        evidence_snapshot_sha256=session.bundle.evidence_snapshot_sha256,
-        archive_sha256=session.bundle.archive_sha256,
-        package_hashes=session.bundle.package_hashes,
-        device=binding,
-        tools=session.bundle.tools,
-    )
+    return session_approval_inputs(path, command, require_ready=require_ready)
 
 
 def _finish_approval_issue(args: argparse.Namespace, token: ApprovalToken) -> int:
@@ -4005,7 +4102,12 @@ def _run_samsung(args: argparse.Namespace) -> int:
         return _samsung_plan(args, command)
     if subcommand == "execute":
         return _samsung_execute(args, command)
-    print(f"{command}: choose detect, pit, inspect, plan, or execute", file=sys.stderr)
+    if subcommand == "approval":
+        return _samsung_approval(args, command)
+    print(
+        f"{command}: choose detect, pit, inspect, plan, execute, or approval",
+        file=sys.stderr,
+    )
     return EXIT_USAGE
 
 
@@ -4239,48 +4341,249 @@ def _pinned_heimdall_version(args: argparse.Namespace, command: str) -> str | No
         return None
 
 
-def _validate_resume_journal(journal_path: Path, plan: SamsungFlashPlan) -> None:
-    """Check a prior run's journal licenses skipping the live-PIT read.
+def _samsung_approval(args: argparse.Namespace, command: str) -> int:
+    sub = getattr(args, "samsung_approval_command", None)
+    if sub == "keygen":
+        return _samsung_approval_keygen(args, command)
+    if sub == "inspect":
+        return _samsung_approval_inspect(args, command)
+    if sub == "issue":
+        return _samsung_approval_issue(args, command)
+    if sub == "verify":
+        return _samsung_approval_verify(args, command)
+    print(
+        f"{command} approval: choose 'keygen', 'inspect', 'issue', or 'verify'",
+        file=sys.stderr,
+    )
+    return EXIT_USAGE
 
-    Requirements: the prior run used the same plan hash, its heimdall-flash
-    step was interrupted (started, not completed), and it recorded a live-PIT
-    verification.
-    """
-    if not journal_path.is_file():
-        raise VerificationError(f"resume journal not found: {journal_path}")
-    records = [
-        json.loads(line)
-        for line in journal_path.read_text(encoding="utf-8").splitlines()
-        if line.strip()
-    ]
-    sessions = [r for r in records if r.get("kind") == "session"]
-    if not sessions or sessions[-1]["payload"].get("plan_sha256") != plan.plan_sha256:
-        raise VerificationError(
-            f"{journal_path}: the prior run used a different plan; resume only "
-            "from a journal created for this exact plan"
+
+def _samsung_approval_keygen(args: argparse.Namespace, command: str) -> int:
+    key = generate_approval_key()
+    try:
+        write_approval_key(args.out, key, overwrite=args.force)
+    except ApprovalError as exc:
+        print(f"{command} approval keygen: {exc}", file=sys.stderr)
+        return EXIT_FAILED
+    identifier = key_id(key)
+    payload = {"key": str(args.out), "key_id": identifier, "bytes": len(key)}
+    if args.json:
+        print(json.dumps(payload, indent=2))
+    else:
+        print(f"Samsung approval key: {args.out}")
+        print(f"key id: {identifier}")
+        print("note: this is a per-session consistency key, not a security boundary")
+    return EXIT_OK
+
+
+def _print_samsung_approval_token(token: SamsungApprovalToken, token_sha256: str) -> None:
+    inputs = token.inputs
+    print(f"Samsung approval token sha256: {token_sha256}")
+    print(f"key id: {token.key_id}")
+    print(f"issued at: {token.issued_at.isoformat()}")
+    print(f"operator: {token.operator}")
+    print(f"reason: {token.reason}")
+    print(f"binding sha256: {token.binding_sha256}")
+    print(f"plan sha256: {inputs.plan_sha256}")
+    print(f"PIT sha256: {inputs.pit_sha256}")
+    print(f"package model: {inputs.model or 'UNKNOWN'}")
+    print(f"PDA version: {inputs.pda_version or 'UNKNOWN'}")
+    print(f"CSC version: {inputs.csc_version or 'UNKNOWN'}")
+    binary_version = inputs.binary_version if inputs.binary_version is not None else "UNKNOWN"
+    print(f"binary version: {binary_version}")
+    print(f"wipe: {'yes' if inputs.wipe else 'no'}")
+    print(f"heimdall version: {inputs.heimdall_version}")
+    print(f"device model: {inputs.device_model}")
+    print(f"device binary floor: U{inputs.device_binary_floor}")
+    if inputs.wipe_consent_sha256 is not None:
+        print(f"wipe consent sha256: {inputs.wipe_consent_sha256}")
+    print(f"bound images: {len(inputs.entries)}")
+    for entry in inputs.entries:
+        print(
+            f"  {entry.partition}: {entry.sha256} ({entry.size} B, "
+            f"{entry.from_role}/{entry.member_name})"
         )
-    kinds = [(r.get("kind"), (r.get("payload") or {}).get("step")) for r in records]
-    if ("reconciled", "live-pit") not in kinds:
-        raise VerificationError(
-            f"{journal_path}: the prior run recorded no live-PIT verification; "
-            "resume requires it (the device session cannot serve print-pit)"
+    print("signature: valid (HMAC-SHA256)")
+    print("note: this token is a consistency boundary, not an authorization boundary")
+
+
+def _print_samsung_approval_verdict(verdict: SamsungApprovalVerdict, current_sha256: str) -> None:
+    print(f"Samsung approval verdict: {verdict.state.name}")
+    for reason in verdict.reasons:
+        print(f"  {reason}")
+    for warning in verdict.warnings:
+        print(f"  warning: {warning}")
+    if verdict.mismatches:
+        print("mismatches: " + ", ".join(verdict.mismatches))
+    if verdict.token_sha256 is not None:
+        print(f"token sha256: {verdict.token_sha256}")
+    if verdict.binding_sha256 is not None:
+        print(f"token binding sha256: {verdict.binding_sha256}")
+    print(f"current binding sha256: {current_sha256}")
+    print(
+        "note: a matching approval is not authorization; the executor still checks "
+        "the live PIT, image hashes, SR-001/SR-021/SR-022/SR-023, and typed consent"
+    )
+    print("read-only: no device writes")
+
+
+def _samsung_approval_inspect(args: argparse.Namespace, command: str) -> int:
+    try:
+        key = load_approval_key(args.key)
+        token_text = _read_token_text(args.token)
+        token = parse_samsung_approval_token(token_text, key)
+    except ApprovalError as exc:
+        print(f"{command} approval inspect: {exc}", file=sys.stderr)
+        return EXIT_FAILED
+    token_sha256 = _text_sha256(token_text)
+    if args.json:
+        print(json.dumps(token.to_dict() | {"token_sha256": token_sha256}, indent=2))
+    else:
+        _print_samsung_approval_token(token, token_sha256)
+    return EXIT_OK
+
+
+def _samsung_approval_issue(args: argparse.Namespace, command: str) -> int:
+    try:
+        key = load_approval_key(args.key)
+        plan = load_plan(args.plan)
+        validate_samsung_issue_context(
+            plan,
+            device_model=args.device_model,
+            device_binary_floor=args.device_binary_floor,
+            wipe_consent=args.consent,
         )
-    started = kinds.count(("step_started", "heimdall-flash"))
-    aborted = any(r.get("kind") == "aborted" for r in records)
-    if ("step_done", "heimdall-flash") in kinds and not aborted:
-        raise VerificationError(
-            f"{journal_path}: the prior run's flash already completed; nothing to resume"
+        inputs = samsung_approval_inputs(
+            plan,
+            device_model=args.device_model,
+            device_binary_floor=args.device_binary_floor,
+            wipe_consent=args.consent,
+            heimdall_version=plan.heimdall_version,
         )
-    if started == 0 and not aborted:
-        raise VerificationError(
-            f"{journal_path}: the prior run never started a heimdall-flash step"
+        token = issue_samsung_approval(
+            inputs,
+            key,
+            operator=args.operator,
+            reason=args.reason,
         )
+    except (ApprovalError, VerificationError, OSError, ValueError) as exc:
+        print(f"{command} approval issue: {exc}", file=sys.stderr)
+        return EXIT_FAILED
+
+    token_text = token.to_json()
+    token_sha256 = _text_sha256(token_text)
+    if args.out is None or str(args.out) == "-":
+        print(token_text, end="")
+        return EXIT_OK
+    flags = os.O_WRONLY | os.O_CREAT | (os.O_TRUNC if args.force else os.O_EXCL)
+    try:
+        descriptor = os.open(args.out, flags, 0o600)
+    except FileExistsError:
+        print(
+            f"{command} approval issue: token already exists at {args.out}; pass --force",
+            file=sys.stderr,
+        )
+        return EXIT_FAILED
+    except OSError as exc:
+        print(
+            f"{command} approval issue: cannot create token {args.out}: {exc}",
+            file=sys.stderr,
+        )
+        return EXIT_FAILED
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(token_text)
+    except OSError as exc:
+        print(
+            f"{command} approval issue: cannot write token {args.out}: {exc}",
+            file=sys.stderr,
+        )
+        return EXIT_FAILED
+
+    payload = {
+        "token": str(args.out),
+        "token_sha256": token_sha256,
+        "key_id": token.key_id,
+        "binding_sha256": token.binding_sha256,
+        "plan_sha256": token.inputs.plan_sha256,
+        "pit_sha256": token.inputs.pit_sha256,
+        "wipe": token.inputs.wipe,
+        "device_model": token.inputs.device_model,
+        "device_binary_floor": token.inputs.device_binary_floor,
+        "heimdall_version": token.inputs.heimdall_version,
+    }
+    if args.json:
+        print(json.dumps(payload, indent=2))
+    else:
+        print(f"Samsung approval token: {args.out}")
+        print(f"token sha256: {token_sha256}")
+        print(f"key id: {token.key_id}")
+        print(f"binding sha256: {token.binding_sha256}")
+        print(
+            f"device: {token.inputs.device_model}, floor U{token.inputs.device_binary_floor}, "
+            f"wipe={'yes' if token.inputs.wipe else 'no'}"
+        )
+        print("note: the token is a consistency boundary, not an authorization boundary")
+    return EXIT_OK
+
+
+def _samsung_approval_verify(args: argparse.Namespace, command: str) -> int:
+    try:
+        key = load_approval_key(args.key)
+        token_text = _read_token_text(args.token)
+        plan = load_plan(args.plan)
+        current = samsung_approval_inputs(
+            plan,
+            device_model=args.device_model,
+            device_binary_floor=args.device_binary_floor,
+            wipe_consent=args.consent,
+            heimdall_version=plan.heimdall_version,
+        )
+    except (ApprovalError, VerificationError, OSError, ValueError) as exc:
+        print(f"{command} approval verify: {exc}", file=sys.stderr)
+        return EXIT_FAILED
+    verdict = verify_samsung_approval(token_text, key, current)
+    payload = verdict.to_dict() | {
+        "current_binding_sha256": current.binding_sha256,
+        "plan_sha256": current.plan_sha256,
+        "pit_sha256": current.pit_sha256,
+        "model": current.model,
+        "device_model": current.device_model,
+        "device_binary_floor": current.device_binary_floor,
+        "heimdall_version": current.heimdall_version,
+        "wipe": current.wipe,
+        "entries": [entry.to_dict() for entry in current.entries],
+    }
+    if args.json:
+        print(json.dumps(payload, indent=2))
+    else:
+        _print_samsung_approval_verdict(verdict, current.binding_sha256)
+    return _exit_code_for_tri(verdict.state)
 
 
 def _samsung_execute(args: argparse.Namespace, command: str) -> int:
+    if (args.token is None) != (args.key is None):
+        print(f"{command}: --token and --key must be supplied together", file=sys.stderr)
+        return EXIT_USAGE
+    if args.real and args.token is None:
+        print(
+            f"{command}: --real requires --token and --key; issue a Samsung approval "
+            "token with `cairn samsung approval issue`",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
+    approval_token: str | None = None
+    approval_key: bytes | None = None
+    if args.token is not None:
+        try:
+            approval_token = _read_token_text(args.token)
+            approval_key = load_approval_key(args.key)
+        except ApprovalError as exc:
+            print(f"{command}: {exc}", file=sys.stderr)
+            return EXIT_FAILED
     try:
         plan = load_plan(args.plan)
-    except VerificationError as exc:
+    except (VerificationError, OSError, ValueError) as exc:
         print(f"{command}: {exc}", file=sys.stderr)
         return EXIT_FAILED
 
@@ -4297,7 +4600,7 @@ def _samsung_execute(args: argparse.Namespace, command: str) -> int:
             # A resumed run cannot print-pit mid-session; the prior journal
             # must prove the same plan was live-PIT-verified.
             try:
-                _validate_resume_journal(args.resume_from, plan)
+                validate_resume_journal(args.resume_from, plan)
             except (VerificationError, OSError, json.JSONDecodeError) as exc:
                 print(f"{command}: {exc}", file=sys.stderr)
                 return EXIT_FAILED
@@ -4342,6 +4645,8 @@ def _samsung_execute(args: argparse.Namespace, command: str) -> int:
             resumed_from=resumed_from,
             pinned_pit=pinned_pit,
             stop_after=args.stop_after,
+            approval_token=approval_token,
+            approval_key=approval_key,
         )
     except SamsungRefused as exc:
         print(f"{command}: {exc}", file=sys.stderr)

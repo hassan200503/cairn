@@ -29,6 +29,22 @@ PLAN_SCHEMA_VERSION: Final = 1
 _PLAN_JSON_KIND: Final = "cairn.samsung-plan"
 _PARTITION_RE = re.compile(r"^[a-z0-9_]{1,64}$")
 _MAX_LZ4_INPUT = 12 * 1024 * 1024 * 1024
+_CONSENT_PREFIX: Final = "I ACCEPT THE FULL WIPE OF DEVICE "
+
+
+def normalize_model(model: str | None) -> str | None:
+    """Normalize a Samsung model string: SM-A065F and A065F are the same device."""
+    if model is None:
+        return None
+    normalized = model.strip().upper()
+    if normalized.startswith("SM-"):
+        normalized = normalized[3:]
+    return normalized or None
+
+
+def wipe_consent_sentence(model: str | None, csc_version: str | None) -> str:
+    """The exact sentence the operator must type for a wiping CSC flash."""
+    return f"{_CONSENT_PREFIX}{model or 'UNKNOWN'} WITH CSC {csc_version or 'UNKNOWN'}"
 
 
 @dataclass(frozen=True, slots=True)

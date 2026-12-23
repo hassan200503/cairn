@@ -25,12 +25,13 @@ loopback-only React workbench, and a per-user Windows installer.
 <p align="center">
   <img src="docs/screenshots/ui-overview.png" alt="Cairn Workbench overview with one-click demo preflight" width="900">
 </p>
-<p align="center"><em>The Cairn Workbench v0.3.1 with the one-click synthetic demo preflight (simulator-only).</em></p>
+<p align="center"><em>The Cairn Workbench v0.3.2 with the one-click synthetic demo preflight (simulator-only by default).</em></p>
 
-**Current release: v0.3.1 (alpha).** The preflight → plan → safety gate → approve
+**Current release: v0.3.2 (alpha).** The preflight → plan → safety gate → approve
 → journaled execute pipeline is implemented and tested, as are the recovery kit, the
-resumable wizard, the service/job layer, the React workbench with browser E2E, a
-gated real fastboot transport, and a gated Samsung Download Mode path.
+resumable wizard, the service/job layer, the React workbench with uploads, approvals,
+devices, live jobs, browser E2E, a gated real fastboot transport, and a gated Samsung
+Download Mode path with its own bound approval token (ADR-039).
 **Cairn is not yet supported for general real-device flashing.** See
 [Deployment readiness](#deployment-readiness) for the exact remaining gates.
 
@@ -77,9 +78,9 @@ Cairn has a complete, tested simulator workflow and explicit, gated paths for re
 hardware. Full deployment as a supported real-device flashing product is
 intentionally gated on the items below.
 
-| Area | State in v0.3.1 | What remains before full deployment |
+| Area | State in v0.3.2 | What remains before full deployment |
 | --- | --- | --- |
-| Local workbench and demo | Ready for evaluation; simulator-only | Real file-picker/upload or desktop shell; explainer and link model (M11) |
+| Local workbench and demo | Ready for evaluation; simulator-only by default, with uploads, approvals, devices, Samsung flow, job progress/cancel, and an opt-in real path gated by local policy (ADR-037..040) | Full per-check explainer/link model; desktop shell; supported real flashing still waits on the safety gates |
 | CLI diagnostics, planning, AVB, rollback, VAB, recovery | Implemented and tested; read-only on real devices | Real vendor package corpus and golden plans; nested factory-zip support (KU-026); slot/retrofit modeling (KU-028) |
 | Safety catalog | Strict schema, bounds, HMAC signing, and rotation tests implemented | Populate with real packages and scrubbed device probes; bind remaining safety inputs (KU-031) |
 | Real fastboot writes | Implemented behind the full gate stack (`cairn execute --real`, ADR-032) | KU-032 external crypto and safety reviews; real M6 recovery drill; hardware-bound key anchor (KU-029); generic/OEM rollback policy (KU-030) |
@@ -95,17 +96,21 @@ signing and catalog distribution hardening for public release packaging.
 
 The boundary between simulation and hardware is explicit in every interface:
 
-- **Workbench (`cairn ui`)**: executes only the transcript simulator. Every write
-  is labelled `SIMULATED` and is never device evidence (ADR-027).
-- **CLI**: read-only commands are safe on real devices. The only real write paths
-  are `cairn execute --real` (ADR-032) and `cairn samsung execute --real`
+- **Workbench (`cairn ui`)**: executes only the transcript simulator by default.
+  Simulated writes are labelled `SIMULATED` and are never device evidence
+  (ADR-027). Real execution opens only when the local operator starts the server
+  with `--enable-real-execution` or sets `CAIRN_ENABLE_REAL_EXECUTION=1`, and then
+  only after the exact confirmation phrase, a READY/CLEARED session or Samsung
+  token, a TRUE safety verdict, and the executor gates (ADR-040).
+- **CLI**: read-only commands are safe on real devices. The real write paths are
+  `cairn execute --real` (ADR-032) and `cairn samsung execute --real`
   (ADR-033/034), each behind its complete safety-gate stack. They are not a
   supported production configuration until KU-032 and the M6/M7 gates are complete;
   read [docs/FLASH_RUNBOOK.md](docs/FLASH_RUNBOOK.md) before invoking them.
 
 ## Screenshots
 
-All workbench screenshots below are real headless-browser captures of the v0.3.1
+All workbench screenshots below are real headless-browser captures of the v0.3.2
 build serving the loopback dashboard. The demo preflight, probe replay, recovery
 drill, and execution shown here use the transcript simulator (ADR-027); the UI
 never touches a real device.
@@ -124,6 +129,16 @@ never touches a real device.
 | --- | --- |
 | <img src="docs/screenshots/ui-execute.png" alt="Cairn Workbench simulator execute with hash-chained journal" width="420"> | <img src="docs/screenshots/ui-mobile.png" alt="Cairn Workbench mobile layout" width="180"> |
 | An approved plan runs in the transcript simulator with per-step verification levels and a hash-chained journal. | The same workbench shell adapts to narrow displays. |
+
+| Artifacts — bounded uploads with SHA-256 IDs | Samsung Flash — PIT, package, plan, approval, execute |
+| --- | --- |
+| <img src="docs/screenshots/ui-artifacts.png" alt="Cairn Workbench artifacts workspace with upload form and stored artifacts" width="420"> | <img src="docs/screenshots/ui-samsung.png" alt="Cairn Workbench Samsung Flash workflow with policy badge" width="420"> |
+| Upload packages, indexes, transcripts, keys, and Samsung files into the content-addressed workspace. | The Samsung flow binds a plan, issues a KU-036 approval token, and runs in the simulator unless local policy is enabled. |
+
+| Devices — opaque IDs, no raw serials | About — build, policy, verification levels |
+| --- | --- |
+| <img src="docs/screenshots/ui-devices.png" alt="Cairn Workbench devices page with simulated Samsung detection" width="420"> | <img src="docs/screenshots/ui-about.png" alt="Cairn Workbench About page with policy and verification levels" width="420"> |
+| Fastboot listing and Samsung detection are read-only; only opaque IDs and serial hashes leave the service. | The About page states the build, local policy, and the V0–V3 verification levels. |
 
 The CLI renders the same safety model and evidence. `cairn wizard` runs the
 read-only preflight stages; `cairn plan` prints a vendor-order dry run plus a separate
@@ -353,8 +368,8 @@ Safety properties that are tested, not just claimed:
 | Super-metadata parser | Implemented; differentially tested against pinned-source AOSP `lpmake` |
 | Resumable preflight wizard | Implemented; read-only stages with strict sessions |
 | Application service layer and durable job queue | Implemented; SQLite store, worker pool, per-device locks, SSE events (ADR-035) |
-| React workbench (`cairn ui`) | Implemented; loopback-only, simulator-only, one-click demo preflight, committed browser E2E (ADR-036) |
-| Samsung Download Mode path | Detect, PIT, package inspection, plan, simulator, and gated real execute (ADR-033/034); HF-0001–HF-0003 and HF-0005, plus HF-0004 (A05, ADB mode only) |
+| React workbench (`cairn ui`) | Implemented; loopback-only, simulator-only by default, uploads/artifacts workspace, approvals, devices, Samsung flow, job progress/cancel, opt-in real policy, one-click demo preflight, committed browser E2E (ADR-036..040) |
+| Samsung Download Mode path | Detect, PIT, package inspection, plan, bound approval token (KU-036 closed), simulator, and gated real execute (ADR-033/034/039); HF-0001–HF-0003 and HF-0005, plus HF-0004 (A05, ADB mode only) |
 | Windows installer | Implemented; per-user, unsigned (KU-034) |
 | Supported real-device flashing | **Gated** on KU-032, M6 hardware evidence, catalog corpus, and M7 pilot |
 
@@ -374,6 +389,7 @@ src/cairn/
   rollback/      rollback oracle and vendor stored-index readers
   safety/        tri-state safety rule engine and override policy
   approval/      HMAC approval tokens and input binding
+  workspace/     bounded content-addressed artifact store for browser uploads (ADR-038)
   wizard/        resumable read-only preflight stages and strict sessions
   executor/      simulator + gated real fastboot transports, hash-chained journal
   recovery/      encrypted device-bound vault, asset checks, M6 drill
@@ -386,7 +402,7 @@ src/cairn/
 frontend/        React 19 + Vite 8 + TypeScript 7 workbench source (ADR-036)
 docs/            specification, safety rules, ADRs, unknowns, hardware findings, runbooks
 tools/           mutation harness, installer build, AOSP oracle builders
-tests/           764 tests with scrubbed fixtures, golden oracles, and crash coverage
+tests/           801 tests with scrubbed fixtures, golden oracles, and crash coverage
 ```
 
 The main design rule is separation of authority:
@@ -397,14 +413,15 @@ The main design rule is separation of authority:
 - The **service layer** (`service/`) exposes typed operations and job submission; it
   does not add safety logic or bypass the core.
 - The **UI** (`ui/` and `frontend/`) parses HTTP, renders tri-state evidence, and
-  streams job events. It never owns a real write path; its execute form is bound to
-  the transcript simulator.
+  streams job events. It adds no safety logic and never enables local policy; its
+  write surface is simulator-only unless the operator explicitly enables the gated
+  real path on the server.
 - The **job worker** keeps request bodies in memory because they may contain
   secrets, and a restart fails queued or running jobs closed rather than resuming
   them implicitly (ADR-035).
 
 Release and design decisions are recorded in [DECISIONS.md](docs/DECISIONS.md)
-(ADR-001 through ADR-036).
+(ADR-001 through ADR-040).
 
 ## Development
 
@@ -416,7 +433,7 @@ uv sync
 uv run ruff check .
 uv run ruff format --check .
 uv run mypy src
-uv run pytest -q                 # 764 passed, 7 skipped locally
+uv run pytest -q                 # 801 passed, 7 skipped locally
 python tools/mutation_check.py   # safety-rule and approval-binding mutation harness
 ```
 

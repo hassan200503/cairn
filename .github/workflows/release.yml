@@ -1,0 +1,142 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  python-dist:
+    name: Build Python distributions
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check tag matches project version
+        shell: bash
+        run: |
+          version="$(grep -m1 '^version = "' pyproject.toml | cut -d'"' -f2)"
+          if [ "v${version}" != "${GITHUB_REF_NAME}" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match pyproject version ${version}" >&2
+            exit 1
+          fi
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          enable-cache: true
+      - run: uv sync --locked
+      - run: uv run pytest -q
+      - run: uv build
+      - name: Write checksums
+        run: |
+          cd dist
+          sha256sum * > SHA256SUMS
+          cat SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-dist
+          path: dist/
+
+  windows-installer:
+    name: Build Windows installer
+    runs-on: windows-latest
+    outputs:
+      signed: ${{ steps.sign.outputs.signed }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          enable-cache: true
+      - run: uv sync --locked
+      - name: Install PyInstaller and Inno Setup
+        run: |
+          uv pip install pyinstaller
+          choco install innosetup --no-progress -y
+        shell: pwsh
+      - name: Build installer
+        run: |
+          $version = (Select-String -Path pyproject.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { throw "Inno Setup was not installed at $iscc" }
+          powershell -NoProfile -ExecutionPolicy Bypass -File tools/installer/build.ps1 -Iscc $iscc
+          $installer = "tools/installer/installer/CairnSetup-$version.exe"
+          if (-not (Test-Path $installer)) { throw "installer was not produced at $installer" }
+          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
+          Copy-Item $installer release-assets/
+          Get-FileHash "release-assets/CairnSetup-$version.exe" -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLower())  CairnSetup-$version.exe" } |
+            Set-Content release-assets/SHA256SUMS-windows.txt
+        shell: pwsh
+      - name: Sign installer when a code-signing certificate is configured
+        id: sign
+        shell: pwsh
+        env:
+          CERT_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+          CERT_TIMESTAMP_URL: ${{ vars.WINDOWS_CERT_TIMESTAMP_URL }}
+        run: |
+          if (-not $env:CERT_BASE64 -or -not $env:CERT_PASSWORD) {
+            Write-Host "No code-signing certificate secrets are configured; the installer is UNSIGNED."
+            echo "signed=false" >> $env:GITHUB_OUTPUT
+            exit 0
+          }
+          $version = (Select-String -Path pyproject.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          $installer = "release-assets/CairnSetup-$version.exe"
+          $pfx = Join-Path $env:RUNNER_TEMP "cairn-signing.pfx"
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CERT_BASE64))
+          $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Recurse -Filter signtool.exe |
+            Where-Object { $_.FullName -match '\\x64\\' } |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1
+          if (-not $signtool) { throw "signtool.exe was not found on the runner" }
+          $timestamp = if ($env:CERT_TIMESTAMP_URL) { $env:CERT_TIMESTAMP_URL } else { "http://timestamp.digicert.com" }
+          & $signtool.FullName sign /fd SHA256 /f $pfx /p $env:CERT_PASSWORD /tr $timestamp /td SHA256 $installer
+          if ($LASTEXITCODE -ne 0) { throw "signtool sign failed" }
+          Remove-Item $pfx -Force
+          $signature = Get-AuthenticodeSignature $installer
+          if ($signature.Status -ne "Valid") { throw "installed signature status is $($signature.Status)" }
+          "signed=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          Get-FileHash $installer -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLower())  CairnSetup-$version.exe" } |
+            Set-Content release-assets/SHA256SUMS-windows.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: release-assets/
+
+  publish:
+    name: Publish GitHub release
+    needs: [python-dist, windows-installer]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Write unsigned notice
+        run: |
+          if [ "${{ needs.windows-installer.outputs.signed }}" != "true" ] && \
+             [ "${{ needs.windows-installer.result }}" = "success" ]; then
+            echo "The Windows installer in this release is UNSIGNED." > UNSIGNED.txt
+          fi
+      - name: Decide installer signing label
+        id: label
+        run: |
+          if grep -q "UNSIGNED" UNSIGNED.txt 2>/dev/null; then
+            echo "installer=unsigned installer" >> "$GITHUB_OUTPUT"
+          else
+            echo "installer=signed installer" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          body: |
+            Cairn ${{ github.ref_name }} (${{ steps.label.outputs.installer }}).
+
+            - Python wheel and source distribution are in the release assets with SHA-256 checksums.
+            - The Windows installer is an **unsigned build** unless signed-appears below; check the Authenticode status and `UNSIGNED.txt` before installing.
+            - Real-device writes remain gated by local policy and the open external reviews (KU-032). Supported real flashing requires the M6 gate and KU-032 sign-off.
+          files: |
+            release-assets/**

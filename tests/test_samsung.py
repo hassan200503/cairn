@@ -16,19 +16,31 @@ import json
 import os
 import shutil
 import subprocess
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
+from cairn.approval import generate_approval_key
+from cairn.cli import EXIT_FAILED, EXIT_OK, main
 from cairn.core.errors import ProtocolError, VerificationError
+from cairn.core.tristate import Tri
 from cairn.safety.engine import SAMSUNG_RULES
+from cairn.samsung.approval import (
+    SamsungApprovalError,
+    issue_samsung_approval,
+    parse_samsung_approval_token,
+    samsung_approval_inputs,
+    validate_samsung_issue_context,
+    verify_samsung_approval,
+)
 from cairn.samsung.execute import (
     SamsungRefused,
     execute_samsung,
     wipe_consent_sentence,
 )
-from cairn.samsung.heimdall import HeimdallTool, SimulatedHeimdall
+from cairn.samsung.heimdall import HeimdallFlashResult, HeimdallTool, SimulatedHeimdall
 from cairn.samsung.package import (
     PROTECTED_PARTITIONS,
     inspect_package,
@@ -42,6 +54,9 @@ from cairn.samsung.plan import (
     load_plan,
     write_plan,
 )
+from cairn.service.app import dispatch
+from cairn.service.policy import CONFIRMATION_PHRASE, RealExecutionPolicy
+from cairn.workspace.artifacts import ArtifactStore
 
 FIXTURES = Path(__file__).parent / "fixtures" / "samsung"
 NOW = datetime(2026, 11, 28, tzinfo=UTC)
@@ -652,3 +667,551 @@ def test_pit_binary_round_trip_through_heimdall(tmp_path: Path) -> None:
     unpacked = parse_pit_text(result.stdout)
     assert unpacked.digest() == pit.digest()
     assert unpacked.entry_count == pit.entry_count
+
+
+# --- Samsung approval tokens (ADR-039, KU-036) -----------------------------
+
+
+def _samsung_token_text(
+    plan: SamsungFlashPlan,
+    key: bytes,
+    *,
+    device_model: str = "SM-A065F",
+    device_binary_floor: int = 5,
+    consent: str | None = None,
+) -> str:
+    if consent is None and plan.wipe:
+        consent = wipe_consent_sentence(plan.model, plan.csc_version)
+    validate_samsung_issue_context(
+        plan,
+        device_model=device_model,
+        device_binary_floor=device_binary_floor,
+        wipe_consent=consent,
+    )
+    inputs = samsung_approval_inputs(
+        plan,
+        device_model=device_model,
+        device_binary_floor=device_binary_floor,
+        wipe_consent=consent,
+    )
+    token = issue_samsung_approval(
+        inputs,
+        key,
+        operator="op",
+        reason="Samsung approval binding test",
+    )
+    return token.to_json()
+
+
+def test_samsung_approval_round_trip_and_bindings(tmp_path: Path) -> None:
+    plan = _plan_for(tmp_path)
+    key = generate_approval_key()
+    consent = wipe_consent_sentence(plan.model, plan.csc_version)
+    token_text = _samsung_token_text(plan, key, consent=consent)
+    assert str(tmp_path) not in token_text
+
+    parsed = parse_samsung_approval_token(token_text, key)
+    inputs = samsung_approval_inputs(
+        plan,
+        device_model="A065F",
+        device_binary_floor=5,
+        wipe_consent=consent,
+    )
+    assert parsed.inputs == inputs
+    verdict = verify_samsung_approval(token_text, key, inputs)
+    assert verdict.state is Tri.TRUE
+    assert verdict.mismatches == ()
+    assert verdict.token_sha256 is not None
+    assert any("operator-supplied" in warning for warning in verdict.warnings)
+
+    other_floor = samsung_approval_inputs(
+        plan,
+        device_model="A065F",
+        device_binary_floor=6,
+        wipe_consent=consent,
+    )
+    flipped = verify_samsung_approval(token_text, key, other_floor)
+    assert flipped.state is Tri.FALSE
+    assert "device_binary_floor" in flipped.mismatches
+
+    other_model = samsung_approval_inputs(
+        plan,
+        device_model="SM-A065M",
+        device_binary_floor=5,
+        wipe_consent=consent,
+    )
+    assert "device_model" in verify_samsung_approval(token_text, key, other_model).mismatches
+
+    changed_plan = replace(
+        plan,
+        entries=(
+            replace(plan.entries[0], sha256="0" * 64),
+            *plan.entries[1:],
+        ),
+    )
+    changed_inputs = samsung_approval_inputs(
+        changed_plan,
+        device_model="SM-A065F",
+        device_binary_floor=5,
+        wipe_consent=consent,
+    )
+    changed_verdict = verify_samsung_approval(token_text, key, changed_inputs)
+    assert changed_verdict.state is Tri.FALSE
+    assert "plan_sha256" in changed_verdict.mismatches
+    assert "entries" in changed_verdict.mismatches
+
+    wrong_key = verify_samsung_approval(token_text, generate_approval_key(), inputs)
+    assert wrong_key.state is Tri.FALSE
+    assert wrong_key.mismatches == ("token",)
+
+    raw = json.loads(token_text)
+    raw["reason"] = "tampered approval reason"
+    tampered = verify_samsung_approval(json.dumps(raw), key, inputs)
+    assert tampered.state is Tri.FALSE
+    assert tampered.mismatches == ("token",)
+
+
+def test_samsung_issue_context_refuses_unsafe_or_mismatched_contexts(tmp_path: Path) -> None:
+    plan = _plan_for(tmp_path)
+    consent = wipe_consent_sentence(plan.model, plan.csc_version)
+    key = generate_approval_key()
+
+    with pytest.raises(SamsungApprovalError, match="SR-001"):
+        _samsung_token_text(plan, key, device_model="SM-A065M", consent=consent)
+    with pytest.raises(SamsungApprovalError, match="SR-022"):
+        _samsung_token_text(plan, key, device_binary_floor=20, consent=consent)
+    with pytest.raises(SamsungApprovalError, match="binary floor"):
+        validate_samsung_issue_context(
+            plan,
+            device_model="SM-A065F",
+            device_binary_floor=None,
+            wipe_consent=consent,
+        )
+    with pytest.raises(SamsungApprovalError, match="wipe-consent"):
+        validate_samsung_issue_context(
+            plan,
+            device_model="SM-A065F",
+            device_binary_floor=5,
+            wipe_consent="yes wipe it",
+        )
+
+    home_dir = tmp_path / "home"
+    home_dir.mkdir()
+    home = _plan_for(home_dir, wipe=False)
+    validate_samsung_issue_context(
+        home,
+        device_model="SM-A065F",
+        device_binary_floor=5,
+        wipe_consent=None,
+    )
+    home_inputs = samsung_approval_inputs(
+        home,
+        device_model="SM-A065F",
+        device_binary_floor=5,
+        wipe_consent=None,
+    )
+    assert home_inputs.wipe is False
+    assert home_inputs.wipe_consent_sha256 is None
+
+
+def test_samsung_cli_approval_lifecycle(tmp_path: Path, capsys) -> None:
+    plan = _plan_for(tmp_path)
+    plan_path = tmp_path / "plan.json"
+    write_plan(plan, plan_path)
+    key_path = tmp_path / "samsung.key"
+    token_path = tmp_path / "samsung-token.json"
+    consent = wipe_consent_sentence(plan.model, plan.csc_version)
+
+    assert main(["samsung", "approval", "keygen", "--out", str(key_path), "--json"]) == EXIT_OK
+    assert (
+        main(
+            [
+                "samsung",
+                "approval",
+                "issue",
+                str(plan_path),
+                "--key",
+                str(key_path),
+                "--operator",
+                "op",
+                "--reason",
+                "Samsung CLI approval lifecycle test",
+                "--device-model",
+                "SM-A065F",
+                "--device-binary-floor",
+                "5",
+                "--consent",
+                consent,
+                "--out",
+                str(token_path),
+                "--json",
+            ]
+        )
+        == EXIT_OK
+    )
+    assert (
+        main(
+            [
+                "samsung",
+                "approval",
+                "inspect",
+                str(token_path),
+                "--key",
+                str(key_path),
+                "--json",
+            ]
+        )
+        == EXIT_OK
+    )
+    assert (
+        main(
+            [
+                "samsung",
+                "approval",
+                "verify",
+                str(token_path),
+                str(plan_path),
+                "--key",
+                str(key_path),
+                "--device-model",
+                "A065F",
+                "--device-binary-floor",
+                "5",
+                "--consent",
+                consent,
+                "--json",
+            ]
+        )
+        == EXIT_OK
+    )
+    assert (
+        main(
+            [
+                "samsung",
+                "approval",
+                "verify",
+                str(token_path),
+                str(plan_path),
+                "--key",
+                str(key_path),
+                "--device-model",
+                "SM-A065F",
+                "--device-binary-floor",
+                "6",
+                "--consent",
+                consent,
+            ]
+        )
+        == EXIT_FAILED
+    )
+    capsys.readouterr()
+    assert (
+        main(
+            [
+                "samsung",
+                "approval",
+                "issue",
+                str(plan_path),
+                "--key",
+                str(key_path),
+                "--operator",
+                "op",
+                "--reason",
+                "Samsung CLI approval lifecycle test",
+                "--device-model",
+                "SM-A065M",
+                "--device-binary-floor",
+                "5",
+                "--consent",
+                consent,
+            ]
+        )
+        == EXIT_FAILED
+    )
+    err = capsys.readouterr().err
+    assert "SR-001" in err
+
+
+class _FakeRealHeimdall:
+    def __init__(self, version: str = "v2.1.0") -> None:
+        self._version = version
+        self.calls: list[tuple[tuple[str, ...], dict[str, object]]] = []
+
+    def require_pinned_version(self) -> str:
+        return self._version
+
+    def flash(self, entries, **kwargs) -> HeimdallFlashResult:
+        names = tuple(sorted(entries))
+        self.calls.append((names, kwargs))
+        output = "\n".join(f"{name} upload successful" for name in names)
+        return HeimdallFlashResult(ok=True, output=output, duration_s=0.0, exit_code=0)
+
+
+def test_execute_real_samsung_requires_verified_token(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr("cairn.samsung.execute._SESSION_SETTLE_S", 0.0)
+    plan = _plan_for(tmp_path)
+    consent = wipe_consent_sentence(plan.model, plan.csc_version)
+    key = generate_approval_key()
+    token_text = _samsung_token_text(plan, key, consent=consent)
+    journal_path = tmp_path / "real.journal"
+
+    with pytest.raises(SamsungRefused, match="approval token"):
+        execute_samsung(
+            plan,
+            transport=_FakeRealHeimdall(),  # type: ignore[arg-type]
+            real=True,
+            journal_path=journal_path,
+            consent=consent,
+            device_model="SM-A065F",
+            device_binary_floor=5,
+            live_pit=_a06_pit(),
+        )
+
+    wrong_error = None
+    with pytest.raises(SamsungRefused) as excinfo:
+        execute_samsung(
+            plan,
+            transport=_FakeRealHeimdall(),  # type: ignore[arg-type]
+            real=True,
+            journal_path=tmp_path / "wrong.journal",
+            consent=consent,
+            device_model="SM-A065F",
+            device_binary_floor=6,
+            live_pit=_a06_pit(),
+            approval_token=token_text,
+            approval_key=key,
+        )
+    wrong_error = str(excinfo.value)
+    assert "Samsung approval verdict is FALSE" in wrong_error
+    raw_journal = (tmp_path / "wrong.journal").read_text(encoding="utf-8")
+    assert token_text not in raw_journal
+    assert key.hex() not in raw_journal
+
+    fake = _FakeRealHeimdall()
+    result = execute_samsung(
+        plan,
+        transport=fake,  # type: ignore[arg-type]
+        real=True,
+        journal_path=journal_path,
+        consent=consent,
+        device_model="SM-A065F",
+        device_binary_floor=5,
+        live_pit=_a06_pit(),
+        approval_token=token_text,
+        approval_key=key,
+    )
+    assert result.ok is True
+    assert result.simulated is False
+    assert fake.calls
+    journal_text = journal_path.read_text(encoding="utf-8")
+    assert token_text not in journal_text
+    assert key.hex() not in journal_text
+    records = [json.loads(line) for line in journal_text.splitlines() if line.strip()]
+    approvals = [
+        r["payload"]
+        for r in records
+        if r.get("kind") == "reconciled" and r["payload"].get("step") == "samsung-approval"
+    ]
+    assert approvals
+    assert approvals[-1]["state"] == "TRUE"
+
+    version_error = None
+    try:
+        execute_samsung(
+            plan,
+            transport=_FakeRealHeimdall("v1.4.2"),  # type: ignore[arg-type]
+            real=True,
+            journal_path=tmp_path / "version.journal",
+            consent=consent,
+            device_model="SM-A065F",
+            device_binary_floor=5,
+            live_pit=_a06_pit(),
+            approval_token=token_text,
+            approval_key=key,
+        )
+    except SamsungRefused as exc:
+        version_error = str(exc)
+    assert version_error is not None
+    assert "rebuild the plan" in version_error
+
+
+# --- service API (Samsung) --------------------------------------------------
+
+
+def test_service_samsung_detect_pit_and_inspect_are_read_only(tmp_path: Path) -> None:
+    status, detected = dispatch("POST", "samsung", {"action": "detect", "simulated": True})
+    assert status == 200, detected
+    assert detected["simulated"] is True
+    assert detected["detected"] is True
+
+    status, pit_payload = dispatch(
+        "POST",
+        "samsung",
+        {"action": "pit", "pit": str(FIXTURES / "a06_pit.txt")},
+    )
+    assert status == 200, pit_payload
+    assert pit_payload["entry_count"] == 57
+    assert pit_payload["digest"] == _a06_pit().digest()
+
+    files = _write_package(tmp_path)
+    status, inspected = dispatch(
+        "POST",
+        "samsung",
+        {
+            "action": "inspect",
+            **{role: str(path) for role, path in files.items()},
+        },
+    )
+    assert status == 200, inspected
+    assert inspected["model"] == "A065F"
+    assert inspected["wipe"] is True
+    assert len(inspected["files"]) == 4  # type: ignore[arg-type]
+
+
+def test_service_samsung_plan_approval_and_simulated_execute_round_trip(
+    tmp_path: Path,
+) -> None:
+    artifacts = ArtifactStore(tmp_path / "state")
+    try:
+        files = _write_package(tmp_path)
+        status, planned = dispatch(
+            "POST",
+            "samsung",
+            {
+                "action": "plan",
+                **{role: str(path) for role, path in files.items()},
+                "pit": str(FIXTURES / "a06_pit.txt"),
+                "heimdall_version": "v2.1.0",
+            },
+            artifacts=artifacts,
+        )
+        assert status == 200, planned
+        assert planned["wipe"] is True
+        consent = str(planned["consent_sentence"])
+        plan_artifact = planned["plan_artifact"]
+        assert isinstance(plan_artifact, dict)
+
+        status, key_payload = dispatch(
+            "POST",
+            "samsung",
+            {"action": "approval", "approval_action": "keygen"},
+            artifacts=artifacts,
+        )
+        assert status == 200, key_payload
+        key_artifact = key_payload["key_artifact"]
+        assert isinstance(key_artifact, dict)
+
+        status, issued = dispatch(
+            "POST",
+            "samsung",
+            {
+                "action": "approval",
+                "approval_action": "issue",
+                "plan_artifact": plan_artifact["id"],
+                "key_artifact": key_artifact["id"],
+                "operator": "technician",
+                "reason": "service Samsung approval round trip",
+                "device_model": "SM-A065F",
+                "device_binary_floor": 5,
+                "consent": consent,
+            },
+            artifacts=artifacts,
+        )
+        assert status == 200, issued
+        token_artifact = issued["token_artifact"]
+        assert isinstance(token_artifact, dict)
+
+        status, verdict = dispatch(
+            "POST",
+            "samsung",
+            {
+                "action": "approval",
+                "approval_action": "verify",
+                "plan_artifact": plan_artifact["id"],
+                "key_artifact": key_artifact["id"],
+                "token_artifact": token_artifact["id"],
+                "device_model": "SM-A065F",
+                "device_binary_floor": 5,
+                "consent": consent,
+            },
+            artifacts=artifacts,
+        )
+        assert status == 200, verdict
+        assert verdict["state"] == "TRUE"
+
+        status, executed = dispatch(
+            "POST",
+            "samsung",
+            {
+                "action": "execute",
+                "plan_artifact": plan_artifact["id"],
+                "pit": str(FIXTURES / "a06_pit.txt"),
+                "token_artifact": token_artifact["id"],
+                "key_artifact": key_artifact["id"],
+                "device_model": "SM-A065F",
+                "device_binary_floor": 5,
+                "consent": consent,
+            },
+            artifacts=artifacts,
+        )
+        assert status == 200, executed
+        assert executed["simulated"] is True
+        assert executed["mode"] == "simulated"
+        assert executed["verification_level"] == "SIMULATED"
+        assert executed["ok"] is True
+        assert executed["flashed"]
+        assert "journal_path" in executed
+    finally:
+        artifacts.close()
+
+
+def test_service_samsung_real_execution_is_policy_gated(tmp_path: Path) -> None:
+    artifacts = ArtifactStore(tmp_path / "state")
+    try:
+        files = _write_package(tmp_path)
+        _status, planned = dispatch(
+            "POST",
+            "samsung",
+            {
+                "action": "plan",
+                **{role: str(path) for role, path in files.items()},
+                "pit": str(FIXTURES / "a06_pit.txt"),
+                "heimdall_version": "v2.1.0",
+            },
+            artifacts=artifacts,
+        )
+        plan_id = planned["plan_artifact"]["id"]  # type: ignore[index]
+        _status, key_payload = dispatch(
+            "POST",
+            "samsung",
+            {"action": "approval", "approval_action": "keygen"},
+            artifacts=artifacts,
+        )
+        key_id = key_payload["key_artifact"]["id"]  # type: ignore[index]
+        base = {
+            "action": "execute",
+            "plan_artifact": plan_id,
+            "pit": str(FIXTURES / "a06_pit.txt"),
+            "key_artifact": key_id,
+            "device_model": "SM-A065F",
+            "device_binary_floor": 5,
+            "consent": str(planned["consent_sentence"]),
+            "real": True,
+        }
+        status, refused = dispatch(
+            "POST", "samsung", base, artifacts=artifacts, policy=RealExecutionPolicy()
+        )
+        assert status == 403, refused
+        assert "disabled by local policy" in str(refused["error"])
+
+        status, refused = dispatch(
+            "POST",
+            "samsung",
+            base | {"confirmation": "yes"},
+            artifacts=artifacts,
+            policy=RealExecutionPolicy(enabled=True),
+        )
+        assert status == 400, refused
+        assert CONFIRMATION_PHRASE in str(refused["error"])
+    finally:
+        artifacts.close()

@@ -23,6 +23,7 @@ from cairn.approval import (
     generate_approval_key,
     issue_approval,
 )
+from cairn.core.progress import OperationCancelled, ProgressState, bind_progress
 from cairn.core.tristate import Tri
 from cairn.executor import (
     ExecutionRequest,
@@ -883,3 +884,41 @@ def test_real_run_aborts_on_an_unreadable_merge_state_before_any_write(env, tmp_
     assert device.flashed == {}
     journal = Journal.load(journal_path)
     assert journal.records[-1].kind is JournalKind.ABORTED
+
+
+def test_cancellation_stops_between_steps_and_resume_skips_completed(env, tmp_path) -> None:
+    device = FakeDevice()
+    state = ProgressState()
+    seen: list[tuple[int, str]] = []
+    state.reporter = lambda percent, message: seen.append((percent, message))
+    cancelled_once = False
+
+    class CancelAfterFirstWrite(FakeTransport):
+        def run_write(self, step, *, image_path, timeout_s):
+            nonlocal cancelled_once
+            result = super().run_write(step, image_path=image_path, timeout_s=timeout_s)
+            if not cancelled_once:
+                cancelled_once = True
+                state.cancel_event.set()
+            return result
+
+    transport = CancelAfterFirstWrite(device)
+    request = _request(env, transport)
+    journal_path = tmp_path / "cancel.jsonl"
+    with bind_progress(state), pytest.raises(OperationCancelled):
+        execute_plan(request, journal_path)
+    assert device.flashed
+    assert not device.erased
+    assert not device.reboots
+    records = Journal.load(journal_path).records
+    assert records[-1].kind is JournalKind.ABORTED
+    assert "operator" in str(records[-1].payload.get("reason"))
+    assert any(message.startswith("executor: step") for _, message in seen)
+
+    state.cancel_event.clear()
+    with bind_progress(state):
+        resumed = execute_plan(request, journal_path)
+    assert resumed.completed
+    assert resumed.verdict is Tri.TRUE
+    assert resumed.steps[0].state == "skipped"
+    assert any(step.state == "done" for step in resumed.steps[1:])

@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from cairn.core.evidence import Evidence, EvidenceSource
+from cairn.core.progress import checkpoint, report_progress
 from cairn.core.tristate import Tri
 from cairn.safety.engine import CheckState
 from cairn.tools.runner import ToolRunner
@@ -101,7 +102,10 @@ def run_wizard(
     stop = False
     skip_rollback = False
 
-    for name in STAGE_ORDER:
+    total_stages = len(STAGE_ORDER)
+    for index, name in enumerate(STAGE_ORDER):
+        checkpoint()
+        report_progress(min(95, int(index * 95 / total_stages)), f"wizard: {name}")
         if stop:
             break
         if name == "approval":
@@ -150,6 +154,7 @@ def run_wizard(
         updated_at=now,
     )
     save_session(options.state, session)
+    report_progress(99, "wizard: session saved")
     return session
 
 

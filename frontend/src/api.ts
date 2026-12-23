@@ -1,4 +1,4 @@
-import type { Job, JobStreamEvent } from "./types";
+import type { Artifact, ArtifactListResult, Job, JobStreamEvent, PolicyInfo, PolicyResult } from "./types";
 
 function token(): string {
   return document.querySelector<HTMLMetaElement>('meta[name="cairn-token"]')?.content ?? "";
@@ -120,4 +120,52 @@ export async function fetchJob(id: string): Promise<Job> {
   const data = await apiGet<{ job?: Job }>(`/api/jobs/${encodeURIComponent(id)}`);
   if (!data.job) throw new ApiError("The job was not found.", 404);
   return data.job;
+}
+
+export async function listArtifacts(): Promise<ArtifactListResult> {
+  return apiGet<ArtifactListResult>("/api/artifacts?limit=200");
+}
+
+export async function uploadArtifact(kind: string, name: string, file: File): Promise<Artifact> {
+  let response: Response;
+  try {
+    response = await fetch(
+      `/api/artifacts?kind=${encodeURIComponent(kind)}&name=${encodeURIComponent(name)}`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/octet-stream",
+          "X-Cairn-Token": token(),
+        },
+        body: file,
+      },
+    );
+  } catch (error) {
+    throw new ApiError(error instanceof Error ? error.message : "Network error");
+  }
+  const data = await readJson(response);
+  if (!response.ok) {
+    throw new ApiError(errorMessage(data, response.status), response.status, data);
+  }
+  const uploaded = (data as { artifact?: Artifact }).artifact;
+  if (!uploaded) throw new ApiError("The upload response did not include an artifact.");
+  return uploaded;
+}
+
+export async function deleteArtifact(id: string): Promise<void> {
+  await apiPost(`artifacts/${encodeURIComponent(id)}/delete`, {});
+}
+
+export async function fetchPolicy(): Promise<PolicyInfo> {
+  const data = await apiPost<PolicyResult>("policy");
+  return (
+    data.real_execution ?? {
+      enabled: false,
+      default: "disabled",
+      env_var: "CAIRN_ENABLE_REAL_EXECUTION",
+      confirmation_phrase: "I ACCEPT A REAL DEVICE WRITE",
+      gate: "ADR-032",
+      support_note: "",
+    }
+  );
 }

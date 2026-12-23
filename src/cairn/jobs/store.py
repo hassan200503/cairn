@@ -407,21 +407,39 @@ class JobStore:
         self._emit(event)
         return self._require_job(job_id)
 
-    def mark_cancelled(self, job_id: str) -> Job:
+    def mark_cancelled(
+        self,
+        job_id: str,
+        *,
+        message: str = "cancelled",
+        allow_running: bool = False,
+    ) -> Job:
+        """Cancel a queued job; only a cooperative worker may pass allow_running.
+
+        The HTTP cancel endpoint never passes allow_running: a queued job is
+        cancelled immediately, and a running job is cancelled only when its
+        worker reaches a safe checkpoint and calls back with allow_running.
+        """
         event: JobEvent
+        allowed = (
+            (JobState.QUEUED.value, JobState.RUNNING.value)
+            if allow_running
+            else (JobState.QUEUED.value,)
+        )
         with self._transaction() as conn:
             row = conn.execute("SELECT state FROM jobs WHERE id = ?", (job_id,)).fetchone()
             if row is None:
                 raise JobStoreError(f"unknown job {job_id}")
-            if str(row["state"]) != JobState.QUEUED.value:
+            if str(row["state"]) not in allowed:
+                condition = "queued or running" if allow_running else "queued"
                 raise JobStateError(
-                    f"job {job_id} is {row['state']}; only a queued job can be cancelled"
+                    f"job {job_id} is {row['state']}; only a {condition} job can be cancelled"
                 )
             now = _now()
             try:
                 conn.execute(
                     "UPDATE jobs SET state = ?, finished_at = ?, message = ? WHERE id = ?",
-                    (JobState.CANCELLED.value, now, "cancelled", job_id),
+                    (JobState.CANCELLED.value, now, message, job_id),
                 )
             except sqlite3.Error as exc:
                 raise JobStoreError(f"cannot cancel job: {exc}") from exc

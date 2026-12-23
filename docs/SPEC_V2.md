@@ -779,6 +779,28 @@ Commercial shape:
 
 ---
 
+## 9.1 Service layer and workbench boundary
+
+- The service layer (`cairn.service.app`) exposes the same audited core operations
+  as the CLI. Browser inputs reference uploaded artifacts by opaque ID; the
+  dispatcher resolves them into paths and refuses ambiguous host-path plus
+  artifact input (ADR-038).
+- The workbench is simulator-only by default. Real-device execution from the
+  service opens only under the default-off local policy
+  (`CAIRN_ENABLE_REAL_EXECUTION=1` or `cairn ui --enable-real-execution`) and
+  still requires the exact confirmation phrase `I ACCEPT A REAL DEVICE WRITE`,
+  a READY/CLEARED session or verified Samsung token, a TRUE safety verdict, and
+  the executor gates (ADR-040).
+- Every result states its mode and verification level (`SIMULATED` or `V0`); the
+  UI never labels a write verified without a level and never enables policy.
+- Samsung Download-Mode plans require a dedicated bound approval token
+  (ADR-039, KU-036 closed) covering plan hash, PIT digest, image hashes, model,
+  binary floor, Heimdall version, and wipe consent.
+- Long jobs report progress and accept cooperative cancellation only at safe
+  checkpoints; a started write step is never interrupted mid-flight (ADR-037).
+
+---
+
 ## 10. Agent and contributor rules
 
 1. Differential-test every parser and protocol claim against an official tool or a

@@ -17,7 +17,7 @@ import {
 import { Icon } from "../icons";
 import type { Job, JobListResult, JobStreamEvent } from "../types";
 
-const KINDS = ["probe", "doctor", "plan", "wizard", "execute"];
+const KINDS = ["probe", "doctor", "plan", "wizard", "execute", "samsung"];
 
 function eventSummary(event: JobStreamEvent): string {
   const payload = event.data;
@@ -177,7 +177,7 @@ export function JobsPage() {
                   {KINDS.map((item) => (
                     <option key={item} value={item}>
                       {item}
-                      {item === "execute" ? " (SIM)" : ""}
+                      {item === "execute" ? " (SIM)" : item === "samsung" ? " (Download Mode)" : ""}
                     </option>
                   ))}
                 </select>

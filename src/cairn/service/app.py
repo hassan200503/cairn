@@ -11,10 +11,13 @@ separately (ADR-032).
 from __future__ import annotations
 
 import hashlib
+import os
 import platform
+import secrets
+import shutil
 import sys
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -22,10 +25,23 @@ from typing import Any
 
 from cairn import __version__
 from cairn.adapters.fastboot import FastbootClient, ProbeResult
-from cairn.adapters.prepare import prepare_fastboot
-from cairn.approval.binding import ApprovalError, ApprovalInputs
-from cairn.approval.device import caller_device_binding
-from cairn.approval.token import load_approval_key, verify_approval
+from cairn.adapters.prepare import PrepareError, prepare_fastboot
+from cairn.approval.binding import ApprovalError, ApprovalInputs, ToolBinding
+from cairn.approval.device import (
+    build_device_binding,
+    caller_device_binding,
+)
+from cairn.approval.session import session_approval_inputs
+from cairn.approval.token import (
+    MAX_TOKEN_BYTES,
+    generate_approval_key,
+    issue_approval,
+    key_id,
+    load_approval_key,
+    parse_approval_token,
+    verify_approval,
+    write_approval_key,
+)
 from cairn.catalog import (
     CatalogError,
     DeviceEntry,
@@ -33,6 +49,8 @@ from cairn.catalog import (
     load_catalog_verified,
     sign_catalog_bytes,
 )
+from cairn.core.errors import ConfigurationError, ProtocolError, ToolError, VerificationError
+from cairn.core.evidence import EvidenceSource
 from cairn.core.tristate import Tri
 from cairn.core.verification import VerificationLevel
 from cairn.executor.executor import (
@@ -43,10 +61,11 @@ from cairn.executor.executor import (
     execute_plan,
 )
 from cairn.executor.journal import JournalCorruptError, JournalWriteError
+from cairn.executor.real_transport import RealFastbootTransport
 from cairn.host.doctor import HostDoctor
 from cairn.jobs import Job, JobError, JobManager
 from cairn.package.archive import PackageError, load_package
-from cairn.plan.planner import PlanError, PlanOptions, build_plan
+from cairn.plan.planner import PlanError, PlanOptions, SlotPolicy, build_plan
 from cairn.plan.safety import assess_plan
 from cairn.provenance.avb import (
     AvbError,
@@ -61,6 +80,30 @@ from cairn.recovery.vault import VaultDevice, VaultError, create_vault, save_vau
 from cairn.rollback.device import read_stored_rollback_indexes
 from cairn.rollback.oracle import evaluate_avb_rollback
 from cairn.safety.engine import SafetyContext, SafetyEngine
+from cairn.samsung.approval import (
+    SamsungApprovalError,
+    issue_samsung_approval,
+    parse_samsung_approval_token,
+    samsung_approval_inputs,
+    validate_samsung_issue_context,
+    verify_samsung_approval,
+)
+from cairn.samsung.execute import (
+    SamsungRefused,
+    execute_samsung,
+    validate_resume_journal,
+)
+from cairn.samsung.heimdall import HeimdallTool, SimulatedHeimdall
+from cairn.samsung.package import SamsungPackage, inspect_package
+from cairn.samsung.pit import Pit, parse_pit_file
+from cairn.samsung.plan import (
+    SamsungFlashPlan,
+    build_flash_entries,
+    load_plan,
+    wipe_consent_sentence,
+    write_plan,
+)
+from cairn.service.policy import RealExecutionPolicy
 from cairn.sim.invocation import fastboot_simulator_prefix
 from cairn.sim.transcript import TRANSCRIPT_ENV
 from cairn.tools.manifest import TOOL_MANIFEST
@@ -72,6 +115,7 @@ from cairn.wizard.render import session_exit_code
 from cairn.wizard.runner import run_wizard
 from cairn.wizard.session import SessionOutcome, WizardError, load_session
 from cairn.wizard.stages import WizardOptions, reload_session_plan
+from cairn.workspace.artifacts import ArtifactError, ArtifactStore
 
 
 class ServiceError(Exception):
@@ -109,6 +153,81 @@ def _chain_map(body: dict[str, Any]) -> dict[str, Path]:
             raise ServiceError(f"duplicate chain {name!r}")
         chain[name] = Path(path_text)
     return chain
+
+
+_ARTIFACT_FIELDS: dict[str, str] = {
+    "package_artifact": "package",
+    "index_artifact": "index",
+    "simulate_artifact": "simulate",
+    "transcript_artifact": "simulate",
+    "image_artifact": "image",
+    "vbmeta_artifact": "vbmeta",
+    "catalog_artifact": "catalog",
+    "catalog_key_artifact": "catalog_key",
+    "catalog_signature_artifact": "catalog_signature",
+    "token_artifact": "token",
+    "key_artifact": "key",
+    "approval_artifact": "approval",
+    "approval_key_artifact": "approval_key",
+    "asset_artifact": "asset",
+    "bl_artifact": "bl",
+    "ap_artifact": "ap",
+    "cp_artifact": "cp",
+    "csc_artifact": "csc",
+    "home_csc_artifact": "home_csc",
+    "pit_artifact": "pit",
+    "plan_artifact": "plan",
+    "lz4_artifact": "lz4",
+    "session_artifact": "session",
+    "state_artifact": "state",
+}
+
+
+def _artifact_path(artifacts: ArtifactStore | None, ref_key: str, ref: object) -> Path:
+    if artifacts is None:
+        raise ServiceError(
+            "the artifact workspace is not configured; supply a host path instead", status=503
+        )
+    if not isinstance(ref, str) or not ref.strip():
+        raise ServiceError(f"{ref_key} must be an artifact id string")
+    try:
+        return artifacts.path(ref.strip())
+    except ArtifactError as exc:
+        raise ServiceError(str(exc), status=400) from exc
+
+
+def resolve_artifacts(
+    body: dict[str, Any],
+    artifacts: ArtifactStore | None,
+) -> dict[str, Any]:
+    """Resolve ``*_artifact`` ids into the path fields the core expects.
+
+    Supplying both a host path and an artifact id for the same field is refused
+    as ambiguous rather than silently choosing one.
+    """
+    resolved = dict(body)
+    for ref_key, field in _ARTIFACT_FIELDS.items():
+        ref = resolved.get(ref_key)
+        if ref in (None, ""):
+            continue
+        existing = resolved.get(field)
+        if existing not in (None, ""):
+            raise ServiceError(f"supply either {field!r} or {ref_key!r}, not both")
+        resolved[field] = str(_artifact_path(artifacts, ref_key, ref))
+        resolved.pop(ref_key, None)
+    chain_artifacts = resolved.pop("chain_artifacts", None)
+    if chain_artifacts not in (None, {}, []):
+        if not isinstance(chain_artifacts, dict):
+            raise ServiceError("chain_artifacts must be an object mapping names to artifact ids")
+        chain = list(resolved.get("chain", []) or [])
+        for name, ref in chain_artifacts.items():
+            name_text = str(name)
+            if not name_text or "=" in name_text:
+                raise ServiceError(f"invalid chain artifact name {name!r}")
+            path = _artifact_path(artifacts, f"chain_artifacts[{name_text}]", ref)
+            chain.append(f"{name_text}={path}")
+        resolved["chain"] = chain
+    return resolved
 
 
 def _stored_map(body: dict[str, Any]) -> dict[int, int]:
@@ -194,9 +313,11 @@ def _state(_body: dict[str, Any]) -> dict[str, object]:
         "python": sys.version.split()[0],
         "levels": {level.name: level.label for level in VerificationLevel},
         "boundary": (
-            "This dashboard executes writes only through the transcript simulator "
-            "(ADR-027). The CLI exposes the real fastboot transport behind the full "
-            "gate stack (ADR-032); this dashboard does not."
+            "This dashboard executes writes through the transcript simulator by "
+            "default (ADR-027). Real-device execution is disabled unless the local "
+            "operator explicitly enables it and supplies the exact confirmation, a "
+            "READY/CLEARED session, a TRUE safety verdict, and a verified approval "
+            "token (ADR-032). The KU-032 external reviews remain open."
         ),
     }
 
@@ -237,11 +358,24 @@ def _probe(body: dict[str, Any]) -> dict[str, object]:
     return _probe_payload(result, simulated=simulated) | {"tool": tool}
 
 
-def _wizard(body: dict[str, Any]) -> dict[str, object]:
+def _wizard(body: dict[str, Any], artifacts: ArtifactStore | None) -> dict[str, object]:
+    managed = _opt_path(body, "state") is None
+    if managed and artifacts is None:
+        raise ServiceError("wizard requires state or an artifact workspace", status=503)
+    if managed:
+        assert artifacts is not None
+        sessions_dir = artifacts.state_dir / "sessions"
+        try:
+            sessions_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise ServiceError(f"cannot create the session directory: {exc}", status=400) from exc
+        state_path = sessions_dir / f"wizard-{secrets.token_hex(12)}.json"
+    else:
+        state_path = Path(str(body.get("state")))
     options = WizardOptions(
         package=Path(str(_require(body, "package"))),
         index=Path(str(_require(body, "index"))),
-        state=Path(str(_require(body, "state"))),
+        state=state_path,
         fastboot=_opt_path(body, "fastboot"),
         serial=_opt_str(body, "serial"),
         simulate=_opt_path(body, "simulate"),
@@ -266,7 +400,18 @@ def _wizard(body: dict[str, Any]) -> dict[str, object]:
         session = run_wizard(options)
     except (WizardError, OSError) as exc:
         raise ServiceError(str(exc), status=400) from exc
-    return session.to_dict() | {"exit_code": session_exit_code(session)}
+    payload = session.to_dict() | {"exit_code": session_exit_code(session)}
+    if managed and artifacts is not None:
+        try:
+            stored = artifacts.add_bytes(
+                "session",
+                f"session-{session.session_id[:12]}.json",
+                state_path.read_bytes(),
+            )
+        except (OSError, ArtifactError) as exc:
+            raise ServiceError(f"cannot store wizard session: {exc}", status=500) from exc
+        payload["session_artifact"] = stored.to_dict()
+    return payload
 
 
 def _plan(body: dict[str, Any]) -> dict[str, object]:
@@ -293,22 +438,51 @@ def _plan(body: dict[str, Any]) -> dict[str, object]:
     return assessment.to_dict()
 
 
-def _execute(body: dict[str, Any]) -> dict[str, object]:
+def _execute(
+    body: dict[str, Any],
+    policy: RealExecutionPolicy | None = None,
+) -> dict[str, object]:
     state_path = Path(str(_require(body, "state")))
     token_path = Path(str(_require(body, "token")))
     key_path = Path(str(_require(body, "key")))
     simulate = _opt_path(body, "simulate")
-    if simulate is None:
-        raise ServiceError("execute runs in the transcript simulator only; supply simulate")
+    real = bool(body.get("real"))
+    if real and simulate is not None:
+        raise ServiceError("choose real or simulate, not both")
+    if not real and simulate is None:
+        raise ServiceError(
+            "execute runs in the transcript simulator only unless real execution "
+            "is enabled; supply simulate"
+        )
+    if real:
+        active_policy = policy if policy is not None else RealExecutionPolicy.from_env()
+        if not active_policy.enabled:
+            raise ServiceError(
+                "real-device execution is disabled by local policy; set "
+                "CAIRN_ENABLE_REAL_EXECUTION=1 or start cairn ui with "
+                "--enable-real-execution, and remember the KU-032 reviews remain open",
+                status=403,
+            )
+        confirmation = _opt_str(body, "confirmation") or ""
+        if confirmation.strip() != active_policy.confirmation_phrase:
+            raise ServiceError(
+                "real-device execution requires the exact confirmation phrase: "
+                f"{active_policy.confirmation_phrase}",
+                status=400,
+            )
     try:
         session = load_session(state_path)
     except WizardError as exc:
         raise ServiceError(str(exc), status=400) from exc
-    allowed = (SessionOutcome.READY, SessionOutcome.CLEARED, SessionOutcome.SIMULATED)
+    allowed = (
+        (SessionOutcome.READY, SessionOutcome.CLEARED)
+        if real
+        else (SessionOutcome.READY, SessionOutcome.CLEARED, SessionOutcome.SIMULATED)
+    )
     if session.outcome not in allowed:
+        expected = "READY or CLEARED" if real else "READY, CLEARED, or SIMULATED"
         raise ServiceError(
-            f"wizard session outcome is {session.outcome.value}; execution requires "
-            "READY, CLEARED, or SIMULATED",
+            f"wizard session outcome is {session.outcome.value}; execution requires {expected}",
             status=409,
         )
     if session.bundle is None or session.plan is None or session.pre_safety is None:
@@ -319,6 +493,12 @@ def _execute(body: dict[str, Any]) -> dict[str, object]:
     if verdict_name == "FALSE":
         raise ServiceError(
             "the session's safety verdict is FALSE and is never overridable", status=409
+        )
+    if real and verdict_name != "TRUE":
+        raise ServiceError(
+            "a real-device run requires a TRUE safety verdict; "
+            f"this session's verdict is {verdict_name}",
+            status=409,
         )
     try:
         reloaded = reload_session_plan(session)
@@ -346,10 +526,8 @@ def _execute(body: dict[str, Any]) -> dict[str, object]:
 
     try:
         key = load_approval_key(key_path)
-        token_text = token_path.read_text(encoding="utf-8")
+        token_text = _read_token_text(token_path)
     except ApprovalError as exc:
-        raise ServiceError(str(exc), status=400) from exc
-    except OSError as exc:
         raise ServiceError(str(exc), status=400) from exc
     current = ApprovalInputs(
         plan_sha256=session.bundle.plan_sha256,
@@ -361,12 +539,27 @@ def _execute(body: dict[str, Any]) -> dict[str, object]:
     )
     approval = verify_approval(token_text, key, current)
     if approval.state is not Tri.TRUE:
-        return {"approval": approval.to_dict(), "executed": False}
+        return {
+            "approval": approval.to_dict(),
+            "executed": False,
+            "simulated": not real,
+            "mode": "real" if real else "simulated",
+        }
 
-    prepared = prepare_fastboot(fastboot=None, simulate=simulate)
     try:
-        transport = SimulatedFastbootTransport.from_prepared(prepared)
-    except Exception as exc:  # ExecutorRefused
+        prepared = prepare_fastboot(
+            fastboot=_opt_path(body, "fastboot") if real else None,
+            simulate=simulate,
+        )
+    except PrepareError as exc:
+        raise ServiceError(str(exc), status=409) from exc
+    try:
+        transport: SimulatedFastbootTransport | RealFastbootTransport
+        if real:
+            transport = RealFastbootTransport.from_prepared(prepared)
+        else:
+            transport = SimulatedFastbootTransport.from_prepared(prepared)
+    except ExecutorRefused as exc:
         raise ServiceError(str(exc), status=409) from exc
 
     blocking_raw = session.pre_safety.get("blocking")
@@ -383,6 +576,7 @@ def _execute(body: dict[str, Any]) -> dict[str, object]:
         transport=transport,
         staging_dir=staging_dir,
         timeout_s=int(body.get("timeout_s", 600) or 600),
+        simulated=not real,
     )
     try:
         result = execute_plan(request, journal)
@@ -390,7 +584,16 @@ def _execute(body: dict[str, Any]) -> dict[str, object]:
         raise ServiceError(str(exc), status=409) from exc
     except (JournalWriteError, JournalCorruptError) as exc:
         raise ServiceError(f"journal: {exc}", status=500) from exc
-    return result.to_dict() | {"journal_path": str(result.journal_path), "simulated": True}
+    return result.to_dict() | {
+        "journal_path": str(result.journal_path),
+        "simulated": not real,
+        "mode": "real" if real else "simulated",
+    }
+
+
+def _policy(policy: RealExecutionPolicy | None) -> dict[str, object]:
+    active = policy if policy is not None else RealExecutionPolicy.from_env()
+    return {"real_execution": active.to_dict()}
 
 
 def _avb(body: dict[str, Any]) -> dict[str, object]:
@@ -673,15 +876,889 @@ def _recovery_drill(body: dict[str, Any]) -> dict[str, object]:
     return report.to_dict() | {"simulated": True}
 
 
+# ---------------------------------------------------------------- approval/session/device
+
+
+def _read_token_text(path: Path) -> str:
+    try:
+        size = path.stat().st_size
+    except OSError as exc:
+        raise ApprovalError(f"cannot stat approval token {path}: {exc}") from exc
+    if size > MAX_TOKEN_BYTES:
+        raise ApprovalError(f"approval token at {path} is above the {MAX_TOKEN_BYTES}-byte limit")
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ApprovalError(f"cannot read approval token {path}: {exc}") from exc
+
+
+def _tool_bindings(body: dict[str, Any]) -> tuple[ToolBinding, ...]:
+    raw = body.get("tools", body.get("tool"))
+    if raw in (None, [], ()):
+        return ()
+    specs: list[object] = list(raw) if isinstance(raw, (list, tuple)) else [raw]
+    bindings: dict[str, ToolBinding] = {}
+    for spec in specs:
+        if isinstance(spec, Mapping):
+            name = spec.get("name")
+            version = spec.get("version")
+            sha256 = spec.get("sha256")
+            if not isinstance(name, str):
+                raise ServiceError("each tool binding needs a string name")
+            if version is not None and not isinstance(version, str):
+                raise ServiceError("tool binding version must be a string")
+            if sha256 is not None and not isinstance(sha256, str):
+                raise ServiceError("tool binding sha256 must be a string")
+            try:
+                binding = ToolBinding(name=name, version=version, sha256=sha256)
+            except ApprovalError as exc:
+                raise ServiceError(str(exc)) from exc
+        elif isinstance(spec, str):
+            name, separator, rest = spec.partition("=")
+            version_text, at, digest_text = rest.partition("@")
+            if not separator or not name.strip() or not version_text.strip():
+                raise ServiceError(f"malformed tool binding {spec!r}; use NAME=VERSION[@SHA256]")
+            try:
+                binding = ToolBinding(
+                    name=name.strip(),
+                    version=version_text.strip(),
+                    sha256=digest_text.strip() if at else None,
+                )
+            except ApprovalError as exc:
+                raise ServiceError(str(exc)) from exc
+        else:
+            raise ServiceError("tool bindings must be objects or NAME=VERSION[@SHA256] strings")
+        if binding.name in bindings:
+            raise ServiceError(f"duplicate tool binding {binding.name!r}")
+        bindings[binding.name] = binding
+    return tuple(bindings[name] for name in sorted(bindings))
+
+
+def _tool_binding_from_payload(tool: Mapping[str, object]) -> ToolBinding | None:
+    if tool.get("kind") != "fastboot":
+        return None
+    name = tool.get("name")
+    version = tool.get("version")
+    sha256 = tool.get("sha256")
+    if not isinstance(name, str) or not isinstance(sha256, str):
+        return None
+    if version is not None and not isinstance(version, str):
+        return None
+    try:
+        return ToolBinding(name=name, version=version, sha256=sha256)
+    except ApprovalError:
+        return None
+
+
+def _session_conflicts(body: dict[str, Any]) -> list[str]:
+    conflicts: list[str] = []
+    for field in (
+        "package",
+        "index",
+        "nonce",
+        "device_fingerprint",
+        "fastboot",
+        "simulate",
+        "serial",
+        "tool",
+        "tools",
+    ):
+        value = body.get(field)
+        if value not in (None, "", [], ()):
+            conflicts.append(field)
+    if body.get("wipe"):
+        conflicts.append("wipe")
+    if _opt_str(body, "slot_policy") not in (None, "current"):
+        conflicts.append("slot_policy")
+    if body.get("retrofit_force"):
+        conflicts.append("retrofit_force")
+    return conflicts
+
+
+def _approval_inputs(body: dict[str, Any], *, for_issue: bool) -> ApprovalInputs:
+    session_path = _opt_path(body, "session")
+    if session_path is not None:
+        conflicts = _session_conflicts(body)
+        if conflicts:
+            raise ServiceError("session cannot be combined with " + ", ".join(conflicts))
+        return session_approval_inputs(
+            session_path,
+            "approval issue" if for_issue else "approval verify",
+            require_ready=for_issue,
+        )
+
+    package_path = Path(str(_require(body, "package")))
+    index_path = Path(str(_require(body, "index")))
+    nonce = str(_require(body, "nonce"))
+    slot_text = _opt_str(body, "slot_policy") or SlotPolicy.CURRENT.value
+    try:
+        slot_policy = SlotPolicy(slot_text)
+    except ValueError as exc:
+        raise ServiceError(
+            "slot_policy must be one of " + ", ".join(policy.value for policy in SlotPolicy)
+        ) from exc
+    try:
+        index = load_hash_index(index_path)
+        manifest = load_package(package_path, hash_files=True, hash_archive=True)
+        provenance = verify_manifest(index, manifest)
+        plan = build_plan(
+            manifest,
+            provenance,
+            options=PlanOptions(
+                wipe=bool(body.get("wipe")),
+                slot_policy=slot_policy,
+                retrofit_force=bool(body.get("retrofit_force")),
+            ),
+        )
+        pre_safety = SafetyEngine.pre_approval().evaluate(SafetyContext(provenance=provenance))
+    except (HashIndexError, PackageError, PlanError) as exc:
+        raise ServiceError(str(exc), status=400) from exc
+    if for_issue:
+        if not plan.executable:
+            raise ServiceError(
+                "plan is not structurally executable; refusing to approve it", status=409
+            )
+        if not pre_safety.can_proceed:
+            blocking = ", ".join(pre_safety.blocking) or "none"
+            raise ServiceError(f"pre-approval safety report blocks: {blocking}", status=409)
+
+    tools = _tool_bindings(body)
+    fingerprint = _opt_str(body, "device_fingerprint")
+    has_probe_source = any(body.get(key) not in (None, "") for key in ("fastboot", "simulate"))
+    if fingerprint is not None and has_probe_source:
+        raise ServiceError("choose device_fingerprint or fastboot, not both")
+    if fingerprint is not None:
+        try:
+            binding = caller_device_binding(nonce, fingerprint)
+        except ApprovalError as exc:
+            raise ServiceError(str(exc), status=400) from exc
+        probed_tool = None
+    else:
+        if _opt_path(body, "simulate") is not None:
+            raise ServiceError("simulated probes are not device evidence", status=409)
+        if _opt_path(body, "fastboot") is None:
+            raise ServiceError("choose device_fingerprint or fastboot")
+        client, tool, simulated = _prepared_client(body)
+        if simulated:
+            raise ServiceError("simulated probes are not device evidence", status=409)
+        if for_issue and tool.get("manifest_ok") is not True:
+            raise ServiceError(
+                "fastboot tool is not acceptable: " + str(tool.get("manifest_detail") or ""),
+                status=409,
+            )
+        serial = _opt_str(body, "serial")
+        result = client.probe(serial=serial, expected_serial=serial, source=EvidenceSource.PROBED)
+        try:
+            binding = build_device_binding(result, nonce)
+        except ApprovalError as exc:
+            raise ServiceError(str(exc), status=400) from exc
+        probed_tool = _tool_binding_from_payload(tool)
+        if probed_tool is None:
+            raise ServiceError("fastboot tool identity is unavailable", status=409)
+    merged = list(tools)
+    if probed_tool is not None:
+        if any(tool.name == probed_tool.name for tool in tools):
+            raise ServiceError(f"tool {probed_tool.name!r} duplicates the probed fastboot binding")
+        merged.append(probed_tool)
+    try:
+        return ApprovalInputs.from_manifest(manifest, plan, pre_safety, binding, tools=merged)
+    except ApprovalError as exc:
+        raise ServiceError(str(exc), status=400) from exc
+
+
+def _approval(body: dict[str, Any], artifacts: ArtifactStore | None) -> dict[str, object]:
+    action = str(_require(body, "action"))
+    if action == "keygen":
+        out_path = _opt_path(body, "out")
+        key = generate_approval_key()
+        identifier = key_id(key)
+        if out_path is not None:
+            try:
+                write_approval_key(out_path, key, overwrite=bool(body.get("force")))
+            except ApprovalError as exc:
+                raise ServiceError(str(exc), status=400) from exc
+            return {"key": str(out_path), "key_id": identifier, "bytes": len(key)}
+        if artifacts is None:
+            raise ServiceError("approval keygen requires out or an artifact workspace", status=503)
+        stored = artifacts.add_bytes(
+            "approval_key",
+            f"approval-{identifier}.key",
+            (key.hex() + "\n").encode("ascii"),
+        )
+        return {"key_id": identifier, "bytes": len(key), "key_artifact": stored.to_dict()}
+    if action == "inspect":
+        key_path = _opt_path(body, "key")
+        token_path = _opt_path(body, "token")
+        if key_path is None:
+            raise ServiceError("missing required field: key")
+        if token_path is None:
+            raise ServiceError("missing required field: token")
+        try:
+            key = load_approval_key(key_path)
+            token_text = _read_token_text(token_path)
+            token = parse_approval_token(token_text, key)
+        except ApprovalError as exc:
+            raise ServiceError(str(exc), status=400) from exc
+        return token.to_dict() | {
+            "token_sha256": hashlib.sha256(token_text.encode("utf-8")).hexdigest()
+        }
+    if action == "issue":
+        key_path = _opt_path(body, "key")
+        if key_path is None:
+            raise ServiceError("missing required field: key")
+        operator = str(_require(body, "operator"))
+        reason = str(_require(body, "reason"))
+        try:
+            key = load_approval_key(key_path)
+            inputs = _approval_inputs(body, for_issue=True)
+            token = issue_approval(inputs, key, operator=operator, reason=reason)
+        except (ApprovalError, WizardError) as exc:
+            raise ServiceError(str(exc), status=400) from exc
+        token_text = token.to_json()
+        token_sha256 = hashlib.sha256(token_text.encode("utf-8")).hexdigest()
+        payload: dict[str, object] = {
+            "token_sha256": token_sha256,
+            "key_id": token.key_id,
+            "binding_sha256": token.binding_sha256,
+            "plan_sha256": token.inputs.plan_sha256,
+            "evidence_snapshot_sha256": token.inputs.evidence_snapshot_sha256,
+            "archive_sha256": token.inputs.archive_sha256,
+            "device_source": token.inputs.device.source.value,
+            "tools": [tool.to_dict() for tool in token.inputs.tools],
+        }
+        out_path = _opt_path(body, "out")
+        if out_path is not None:
+            try:
+                out_path.write_text(token_text, encoding="utf-8", newline="\n")
+            except OSError as exc:
+                raise ServiceError(f"cannot write token {out_path}: {exc}", status=400) from exc
+            return payload | {"token": str(out_path)}
+        if artifacts is None:
+            raise ServiceError("approval issue requires out or an artifact workspace", status=503)
+        stored = artifacts.add_bytes(
+            "approval_token",
+            f"approval-{token.key_id}-{token_sha256[:12]}.json",
+            token_text.encode("utf-8"),
+        )
+        return payload | {"token_artifact": stored.to_dict()}
+    if action == "verify":
+        key_path = _opt_path(body, "key")
+        token_path = _opt_path(body, "token")
+        if key_path is None:
+            raise ServiceError("missing required field: key")
+        if token_path is None:
+            raise ServiceError("missing required field: token")
+        try:
+            key = load_approval_key(key_path)
+            token_text = _read_token_text(token_path)
+            current = _approval_inputs(body, for_issue=False)
+            verdict = verify_approval(token_text, key, current)
+        except (ApprovalError, WizardError) as exc:
+            raise ServiceError(str(exc), status=400) from exc
+        return verdict.to_dict() | {
+            "plan_sha256": current.plan_sha256,
+            "evidence_snapshot_sha256": current.evidence_snapshot_sha256,
+            "archive_sha256": current.archive_sha256,
+            "device_source": current.device.source.value,
+            "tools": [tool.to_dict() for tool in current.tools],
+        }
+    raise ServiceError(f"unknown approval action {action!r}")
+
+
+def _sessions(body: dict[str, Any]) -> dict[str, object]:
+    action = str(_require(body, "action"))
+    if action != "inspect":
+        raise ServiceError(f"unknown sessions action {action!r}")
+    state_path = Path(str(_require(body, "state")))
+    try:
+        session = load_session(state_path)
+    except WizardError as exc:
+        raise ServiceError(str(exc), status=400) from exc
+    return session.to_dict() | {"exit_code": session_exit_code(session)}
+
+
+def _devices(body: dict[str, Any]) -> dict[str, object]:
+    client, tool, simulated = _prepared_client(body)
+    result = client.devices()
+    devices: list[dict[str, object]] = []
+    if result.ok:
+        for line in result.stdout.splitlines():
+            parts = line.strip().split()
+            if len(parts) < 2:
+                continue
+            serial = parts[0]
+            digest = hashlib.sha256(serial.encode("utf-8")).hexdigest()
+            devices.append(
+                {
+                    "id": f"fastboot:{digest[:16]}",
+                    "serial_sha256": digest,
+                    "state": parts[1],
+                    "transport": "fastboot",
+                }
+            )
+    return {
+        "simulated": simulated,
+        "tool": tool,
+        "ok": result.ok,
+        "detail": ""
+        if result.ok
+        else (result.stderr.strip() or result.stdout.strip() or "fastboot devices failed"),
+        "devices": devices,
+        "raw_serials_returned": False,
+    }
+
+
+# ---------------------------------------------------------------- samsung
+
+_SAMSUNG_ROLES = ("bl", "ap", "cp", "csc", "home_csc")
+
+
+def _samsung_tool(body: dict[str, Any], *, required: bool) -> HeimdallTool | None:
+    binary = _opt_path(body, "heimdall")
+    if binary is None:
+        configured = os.environ.get("CAIRN_HEIMDALL")
+        found = shutil.which("heimdall") if configured is None else configured
+        binary = Path(found) if found else None
+    if binary is None:
+        if required:
+            raise ServiceError(
+                "heimdall was not found; supply heimdall or set CAIRN_HEIMDALL",
+                status=400,
+            )
+        return None
+    return HeimdallTool(binary)
+
+
+def _samsung_md5(body: dict[str, Any]) -> dict[str, str]:
+    raw = body.get("md5")
+    if raw in (None, "", {}, []):
+        return {}
+    items: list[object]
+    if isinstance(raw, Mapping):
+        items = [f"{key}={value}" for key, value in raw.items()]
+    elif isinstance(raw, list):
+        items = list(raw)
+    else:
+        raise ServiceError("md5 must be an object mapping role to hex or a list of ROLE=HEX")
+    parsed: dict[str, str] = {}
+    for item in items:
+        role, separator, digest = str(item).partition("=")
+        role = role.strip().upper()
+        digest = digest.strip().lower()
+        if role not in ("BL", "AP", "CP", "CSC", "HOME_CSC") or not separator:
+            raise ServiceError(f"malformed md5 spec {item!r}; use ROLE=32-hex")
+        if len(digest) != 32 or any(character not in "0123456789abcdef" for character in digest):
+            raise ServiceError(f"malformed md5 digest for {role!r}; expected 32 hex characters")
+        parsed[role] = digest
+    return parsed
+
+
+def _samsung_package(body: dict[str, Any]) -> SamsungPackage:
+    paths = {role: _opt_path(body, role) for role in _SAMSUNG_ROLES}
+    if all(path is None for path in paths.values()):
+        raise ServiceError("supply at least one of bl, ap, cp, csc, or home_csc")
+    try:
+        return inspect_package(
+            bl=paths["bl"],
+            ap=paths["ap"],
+            cp=paths["cp"],
+            csc=paths["csc"],
+            home_csc=paths["home_csc"],
+            expected_md5=_samsung_md5(body),
+        )
+    except (VerificationError, OSError, ValueError) as exc:
+        raise ServiceError(str(exc), status=400) from exc
+
+
+def _samsung_pit(body: dict[str, Any]) -> Pit:
+    pit_path = _opt_path(body, "pit")
+    if pit_path is not None:
+        try:
+            return parse_pit_file(pit_path)
+        except (ProtocolError, OSError, ValueError) as exc:
+            raise ServiceError(str(exc), status=400) from exc
+    if body.get("simulated") is True or body.get("simulate") is True:
+        raise ServiceError(
+            "the simulated Heimdall has no PIT; upload a saved print-pit dump as pit",
+            status=400,
+        )
+    tool = _samsung_tool(body, required=True)
+    assert tool is not None
+    try:
+        tool.require_pinned_version()
+        return tool.print_pit()
+    except (ToolError, ConfigurationError, ProtocolError) as exc:
+        raise ServiceError(str(exc), status=409) from exc
+
+
+def _samsung_pit_payload(pit: Pit) -> dict[str, object]:
+    return {
+        "digest": pit.digest(),
+        "entry_count": pit.entry_count,
+        "partitions": [
+            {
+                "name": entry.partition_name,
+                "identifier": entry.identifier,
+                "block_offset": entry.block_offset,
+                "block_count": entry.block_count,
+                "flash_filename": entry.flash_filename,
+            }
+            for entry in pit.entries
+        ],
+    }
+
+
+def _samsung_package_payload(package: SamsungPackage) -> dict[str, object]:
+    return {
+        "model": package.model,
+        "pda_version": package.pda_version,
+        "csc_version": package.csc_version,
+        "binary_version": package.binary_version,
+        "wipe": package.wipe,
+        "files": [
+            {
+                "role": file.role,
+                "path": str(file.path),
+                "sha256": file.sha256,
+                "integrity": file.integrity,
+                "members": [
+                    {
+                        "name": member.name,
+                        "size": member.size,
+                        "md5": member.md5,
+                        "sha256": member.sha256,
+                        "compressed": member.compressed,
+                    }
+                    for member in file.members
+                ],
+            }
+            for file in package.files()
+        ],
+    }
+
+
+def _samsung_plan_payload(plan: SamsungFlashPlan) -> dict[str, object]:
+    return {
+        "plan_sha256": plan.plan_sha256,
+        "model": plan.model,
+        "pda_version": plan.pda_version,
+        "csc_version": plan.csc_version,
+        "binary_version": plan.binary_version,
+        "wipe": plan.wipe,
+        "heimdall_version": plan.heimdall_version,
+        "pit_sha256": plan.pit_sha256,
+        "entry_count": len(plan.entries),
+        "entries": [
+            {
+                "partition": entry.partition,
+                "size": entry.size,
+                "sha256": entry.sha256,
+                "from_role": entry.from_role,
+                "member_name": entry.member_name,
+            }
+            for entry in plan.entries
+        ],
+        "skipped": [
+            {
+                "role": skipped.role,
+                "member_name": skipped.member_name,
+                "reason": skipped.reason,
+            }
+            for skipped in plan.skipped
+        ],
+        "consent_sentence": (
+            wipe_consent_sentence(plan.model, plan.csc_version) if plan.wipe else None
+        ),
+    }
+
+
+def _samsung_plan(body: dict[str, Any], artifacts: ArtifactStore | None) -> dict[str, object]:
+    package = _samsung_package(body)
+    pit = _samsung_pit(body)
+    tool = _samsung_tool(body, required=False)
+    pinned = _opt_str(body, "heimdall_version")
+    if pinned is None:
+        if tool is not None:
+            try:
+                pinned = tool.require_pinned_version()
+            except (ToolError, ConfigurationError) as exc:
+                raise ServiceError(str(exc), status=409) from exc
+        else:
+            pinned = "v2.1.0"
+    images_dir = _opt_path(body, "images_dir")
+    if images_dir is None:
+        if artifacts is None:
+            raise ServiceError("plan requires images_dir or an artifact workspace", status=503)
+        images_dir = artifacts.state_dir / "samsung-plans" / secrets.token_hex(8) / "images"
+    try:
+        built = build_flash_entries(
+            package,
+            pit,
+            images_dir=images_dir,
+            lz4_binary=_opt_path(body, "lz4"),
+            skip_partitions=tuple(str(item) for item in body.get("skip_partition", []) or []),
+        )
+    except (VerificationError, ProtocolError, OSError) as exc:
+        raise ServiceError(str(exc), status=400) from exc
+    plan = SamsungFlashPlan(
+        model=package.model,
+        pda_version=package.pda_version,
+        csc_version=package.csc_version,
+        binary_version=package.binary_version,
+        wipe=package.wipe,
+        entries=built.entries,
+        skipped=built.skipped,
+        images_dir=images_dir,
+        heimdall_version=pinned,
+        pit_sha256=pit.digest(),
+    )
+    out = _opt_path(body, "out")
+    payload = _samsung_plan_payload(plan)
+    if out is not None:
+        try:
+            out.parent.mkdir(parents=True, exist_ok=True)
+            write_plan(plan, out)
+        except OSError as exc:
+            raise ServiceError(f"cannot write plan {out}: {exc}", status=400) from exc
+        return payload | {"plan": str(out)}
+    if artifacts is None:
+        raise ServiceError("plan requires out or an artifact workspace", status=503)
+    plan_path = images_dir.parent / "plan.json"
+    try:
+        write_plan(plan, plan_path)
+        stored = artifacts.add_bytes(
+            "samsung_plan",
+            f"samsung-plan-{plan.plan_sha256[:16]}.json",
+            plan_path.read_bytes(),
+        )
+    except (OSError, ArtifactError) as exc:
+        raise ServiceError(f"cannot store plan: {exc}", status=500) from exc
+    return payload | {"plan_artifact": stored.to_dict()}
+
+
+def _samsung_approval(
+    body: dict[str, Any],
+    artifacts: ArtifactStore | None,
+) -> dict[str, object]:
+    action = str(_require(body, "approval_action"))
+    if action == "keygen":
+        out_path = _opt_path(body, "out")
+        key = generate_approval_key()
+        identifier = key_id(key)
+        if out_path is not None:
+            try:
+                write_approval_key(out_path, key, overwrite=bool(body.get("force")))
+            except ApprovalError as exc:
+                raise ServiceError(str(exc), status=400) from exc
+            return {"key": str(out_path), "key_id": identifier, "bytes": len(key)}
+        if artifacts is None:
+            raise ServiceError(
+                "Samsung approval keygen requires out or an artifact workspace",
+                status=503,
+            )
+        stored = artifacts.add_bytes(
+            "approval_key",
+            f"samsung-approval-{identifier}.key",
+            (key.hex() + "\n").encode("ascii"),
+        )
+        return {"key_id": identifier, "bytes": len(key), "key_artifact": stored.to_dict()}
+    if action == "inspect":
+        key_path = _opt_path(body, "key")
+        token_path = _opt_path(body, "token")
+        if key_path is None or token_path is None:
+            raise ServiceError("Samsung approval inspect requires key and token")
+        try:
+            key = load_approval_key(key_path)
+            token_text = _read_token_text(token_path)
+            token = parse_samsung_approval_token(token_text, key)
+        except (ApprovalError, SamsungApprovalError) as exc:
+            raise ServiceError(str(exc), status=400) from exc
+        return token.to_dict() | {
+            "token_sha256": hashlib.sha256(token_text.encode("utf-8")).hexdigest()
+        }
+    if action in {"issue", "verify"}:
+        key_path = _opt_path(body, "key")
+        plan_path = _opt_path(body, "plan")
+        if key_path is None or plan_path is None:
+            raise ServiceError(f"Samsung approval {action} requires key and plan")
+        try:
+            key = load_approval_key(key_path)
+            plan = load_plan(plan_path)
+            current = samsung_approval_inputs(
+                plan,
+                device_model=_opt_str(body, "device_model"),
+                device_binary_floor=(
+                    None
+                    if body.get("device_binary_floor") is None
+                    else int(body["device_binary_floor"])
+                ),
+                wipe_consent=_opt_str(body, "consent"),
+            )
+        except (ApprovalError, SamsungApprovalError, VerificationError, OSError, ValueError) as exc:
+            raise ServiceError(str(exc), status=400) from exc
+        if action == "verify":
+            token_path = _opt_path(body, "token")
+            if token_path is None:
+                raise ServiceError("Samsung approval verify requires token")
+            try:
+                verdict = verify_samsung_approval(_read_token_text(token_path), key, current)
+            except (ApprovalError, SamsungApprovalError, OSError) as exc:
+                raise ServiceError(str(exc), status=400) from exc
+            return verdict.to_dict() | {
+                "current_binding_sha256": current.binding_sha256,
+                "plan_sha256": current.plan_sha256,
+                "pit_sha256": current.pit_sha256,
+                "device_model": current.device_model,
+                "device_binary_floor": current.device_binary_floor,
+                "heimdall_version": current.heimdall_version,
+            }
+        try:
+            validate_samsung_issue_context(
+                plan,
+                device_model=_opt_str(body, "device_model"),
+                device_binary_floor=(
+                    None
+                    if body.get("device_binary_floor") is None
+                    else int(body["device_binary_floor"])
+                ),
+                wipe_consent=_opt_str(body, "consent"),
+            )
+            token = issue_samsung_approval(
+                current,
+                key,
+                operator=str(_require(body, "operator")),
+                reason=str(_require(body, "reason")),
+            )
+        except (ApprovalError, SamsungApprovalError, ValueError) as exc:
+            raise ServiceError(str(exc), status=400) from exc
+        token_text = token.to_json()
+        token_sha256 = hashlib.sha256(token_text.encode("utf-8")).hexdigest()
+        payload: dict[str, object] = {
+            "token_sha256": token_sha256,
+            "key_id": token.key_id,
+            "binding_sha256": token.binding_sha256,
+            "plan_sha256": token.inputs.plan_sha256,
+            "pit_sha256": token.inputs.pit_sha256,
+            "device_model": token.inputs.device_model,
+            "device_binary_floor": token.inputs.device_binary_floor,
+            "wipe": token.inputs.wipe,
+        }
+        out_path = _opt_path(body, "out")
+        if out_path is not None:
+            try:
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                out_path.write_text(token_text, encoding="utf-8", newline="\n")
+            except OSError as exc:
+                raise ServiceError(
+                    f"cannot write Samsung approval token: {exc}", status=400
+                ) from exc
+            return payload | {"token": str(out_path)}
+        if artifacts is None:
+            raise ServiceError(
+                "Samsung approval issue requires out or an artifact workspace",
+                status=503,
+            )
+        stored = artifacts.add_bytes(
+            "samsung_approval_token",
+            f"samsung-approval-{token.key_id}-{token_sha256[:12]}.json",
+            token_text.encode("utf-8"),
+        )
+        return payload | {"token_artifact": stored.to_dict()}
+    raise ServiceError(f"unknown Samsung approval action {action!r}")
+
+
+def _samsung_pit_file(body: dict[str, Any], plan: SamsungFlashPlan) -> Pit | None:
+    pit_path = _opt_path(body, "pit")
+    if pit_path is None:
+        return None
+    try:
+        pinned = parse_pit_file(pit_path)
+    except (ProtocolError, OSError, ValueError) as exc:
+        raise ServiceError(str(exc), status=400) from exc
+    if pinned.digest() != plan.pit_sha256:
+        raise ServiceError(
+            "the supplied PIT digest does not match the plan's pit_sha256; "
+            "refusing to size-check against a foreign PIT",
+            status=409,
+        )
+    return pinned
+
+
+def _samsung_execute(
+    body: dict[str, Any],
+    artifacts: ArtifactStore | None,
+    policy: RealExecutionPolicy | None,
+) -> dict[str, object]:
+    plan_path = Path(str(_require(body, "plan")))
+    try:
+        plan = load_plan(plan_path)
+    except (VerificationError, OSError, ValueError, KeyError, TypeError) as exc:
+        raise ServiceError(str(exc), status=400) from exc
+    real = bool(body.get("real"))
+    active = policy if policy is not None else RealExecutionPolicy.from_env()
+    if real:
+        if not active.enabled:
+            raise ServiceError(
+                "real-device execution is disabled by local policy; set "
+                "CAIRN_ENABLE_REAL_EXECUTION=1 or start cairn ui with "
+                "--enable-real-execution, and remember the KU-032 reviews remain open",
+                status=403,
+            )
+        if (_opt_str(body, "confirmation") or "").strip() != active.confirmation_phrase:
+            raise ServiceError(
+                "real-device execution requires the exact confirmation phrase: "
+                f"{active.confirmation_phrase}",
+                status=400,
+            )
+    tool = _samsung_tool(body, required=real)
+    if real:
+        assert tool is not None
+        try:
+            tool.require_pinned_version()
+        except (ToolError, ConfigurationError) as exc:
+            raise ServiceError(str(exc), status=409) from exc
+        transport: HeimdallTool | SimulatedHeimdall = tool
+    else:
+        transport = SimulatedHeimdall()
+    token_path = _opt_path(body, "token")
+    key_path = _opt_path(body, "key")
+    if (token_path is None) != (key_path is None):
+        raise ServiceError("Samsung approval token and key must be supplied together")
+    token_text: str | None = None
+    key: bytes | None = None
+    if token_path is not None and key_path is not None:
+        try:
+            token_text = _read_token_text(token_path)
+            key = load_approval_key(key_path)
+        except ApprovalError as exc:
+            raise ServiceError(str(exc), status=400) from exc
+    state_dir = artifacts.state_dir if artifacts is not None else plan_path.parent
+    journal = _opt_path(body, "journal") or (
+        state_dir / "samsung-journals" / f"{plan.plan_sha256[:12]}-{secrets.token_hex(6)}.jsonl"
+    )
+    try:
+        journal.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise ServiceError(f"cannot create the journal directory: {exc}", status=400) from exc
+    resume_from = _opt_str(body, "resume_from")
+    pinned_pit: Pit | None = None
+    live_pit: Pit | None = None
+    if resume_from is not None:
+        try:
+            validate_resume_journal(Path(resume_from), plan)
+        except (VerificationError, OSError) as exc:
+            raise ServiceError(str(exc), status=409) from exc
+        pinned_pit = _samsung_pit_file(body, plan)
+        if pinned_pit is None:
+            raise ServiceError(
+                "a resumed Samsung run requires the digest-verified PIT (pit) "
+                "for the image-fit check",
+                status=400,
+            )
+    elif real:
+        assert tool is not None
+        try:
+            live_pit = tool.print_pit()
+        except (ToolError, ConfigurationError, ProtocolError) as exc:
+            raise ServiceError(str(exc), status=409) from exc
+    else:
+        pinned_pit = _samsung_pit_file(body, plan)
+    already = body.get("already_flashed", [])
+    if isinstance(already, str):
+        already_flashed = frozenset(item.strip() for item in already.split(",") if item.strip())
+    elif isinstance(already, list):
+        already_flashed = frozenset(str(item).strip() for item in already if str(item).strip())
+    else:
+        raise ServiceError("already_flashed must be a list or a comma-separated string")
+    try:
+        result = execute_samsung(
+            plan,
+            transport=transport,
+            real=real,
+            journal_path=journal,
+            consent=_opt_str(body, "consent"),
+            device_model=_opt_str(body, "device_model"),
+            device_binary_floor=(
+                None
+                if body.get("device_binary_floor") is None
+                else int(body["device_binary_floor"])
+            ),
+            live_pit=live_pit,
+            pit_digest_check=live_pit is not None,
+            already_flashed=already_flashed,
+            resumed_from=resume_from,
+            pinned_pit=pinned_pit,
+            stop_after=(None if body.get("stop_after") is None else int(body["stop_after"])),
+            approval_token=token_text,
+            approval_key=key,
+        )
+    except SamsungRefused as exc:
+        raise ServiceError(str(exc), status=409) from exc
+    except (ToolError, VerificationError, ProtocolError, ValueError) as exc:
+        raise ServiceError(str(exc), status=400) from exc
+    return {
+        "simulated": result.simulated,
+        "mode": "simulated" if result.simulated else "real",
+        "verification_level": "SIMULATED" if result.simulated else "V0",
+        "ok": result.ok,
+        "flashed": list(result.flashed),
+        "journal_path": str(result.journal_path),
+        "duration_s": result.duration_s,
+        "output": result.output,
+        "plan_sha256": plan.plan_sha256,
+    }
+
+
+def _samsung(
+    body: dict[str, Any],
+    artifacts: ArtifactStore | None,
+    policy: RealExecutionPolicy | None,
+) -> dict[str, object]:
+    action = str(_require(body, "action"))
+    if action == "detect":
+        if body.get("simulated") is True or body.get("simulate") is True:
+            return {
+                "simulated": True,
+                "version": SimulatedHeimdall().require_pinned_version(),
+                "detected": True,
+                "state": "detected",
+            }
+        tool = _samsung_tool(body, required=True)
+        assert tool is not None
+        try:
+            version = tool.require_pinned_version()
+            detected = tool.detect()
+        except (ToolError, ConfigurationError) as exc:
+            raise ServiceError(str(exc), status=409) from exc
+        return {
+            "simulated": False,
+            "version": version,
+            "detected": detected,
+            "state": "detected" if detected else "not detected",
+        }
+    if action == "pit":
+        pit = _samsung_pit(body)
+        return _samsung_pit_payload(pit) | {"simulated": bool(body.get("simulated") is True)}
+    if action == "inspect":
+        return _samsung_package_payload(_samsung_package(body))
+    if action == "plan":
+        return _samsung_plan(body, artifacts)
+    if action == "approval":
+        return _samsung_approval(body, artifacts)
+    if action == "execute":
+        return _samsung_execute(body, artifacts, policy)
+    raise ServiceError(f"unknown Samsung action {action!r}")
+
+
 # ---------------------------------------------------------------- dispatch
 
-_ENDPOINTS = {
+_ENDPOINTS: dict[tuple[str, str], Callable[[dict[str, Any]], dict[str, object]]] = {
     ("POST", "state"): _state,
     ("POST", "doctor"): _doctor,
     ("POST", "probe"): _probe,
-    ("POST", "wizard"): _wizard,
     ("POST", "plan"): _plan,
-    ("POST", "execute"): _execute,
+    ("POST", "sessions"): _sessions,
+    ("POST", "devices"): _devices,
     ("POST", "avb"): _avb,
     ("POST", "rollback"): _rollback,
     ("POST", "vab"): _vab,
@@ -690,13 +1767,48 @@ _ENDPOINTS = {
 }
 
 
-def dispatch(method: str, name: str, body: dict[str, Any]) -> tuple[int, dict[str, object]]:
+def dispatch(
+    method: str,
+    name: str,
+    body: dict[str, Any],
+    *,
+    artifacts: ArtifactStore | None = None,
+    policy: RealExecutionPolicy | None = None,
+) -> tuple[int, dict[str, object]]:
     """Run one service operation; returns (status, JSON payload)."""
-    handler = _ENDPOINTS.get((method, name))
+    handler: Callable[[dict[str, Any]], dict[str, object]] | None
+    if (method, name) == ("POST", "approval"):
+
+        def handler(_body: dict[str, Any]) -> dict[str, object]:
+            return _approval(_body, artifacts)
+
+    elif (method, name) == ("POST", "wizard"):
+
+        def handler(_body: dict[str, Any]) -> dict[str, object]:
+            return _wizard(_body, artifacts)
+
+    elif (method, name) == ("POST", "execute"):
+
+        def handler(_body: dict[str, Any]) -> dict[str, object]:
+            return _execute(_body, policy)
+
+    elif (method, name) == ("POST", "samsung"):
+
+        def handler(_body: dict[str, Any]) -> dict[str, object]:
+            return _samsung(_body, artifacts, policy)
+
+    elif (method, name) == ("POST", "policy"):
+
+        def handler(_body: dict[str, Any]) -> dict[str, object]:
+            return _policy(policy)
+
+    else:
+        handler = _ENDPOINTS.get((method, name))
     if handler is None:
         return 404, {"error": f"no such endpoint: {method} /api/{name}"}
     try:
-        return 200, handler(body)
+        resolved = resolve_artifacts(body, artifacts)
+        return 200, handler(resolved)
     except ServiceError as exc:
         return exc.status, {"error": str(exc)}
     except (OSError, ValueError, TypeError) as exc:
@@ -707,12 +1819,12 @@ def dispatch(method: str, name: str, body: dict[str, Any]) -> tuple[int, dict[st
 
 # ---------------------------------------------------------------- jobs
 
-JOB_KINDS: frozenset[str] = frozenset({"doctor", "probe", "plan", "wizard", "execute"})
+JOB_KINDS: frozenset[str] = frozenset({"doctor", "probe", "plan", "wizard", "execute", "samsung"})
 
 
 def job_device_key(request: Mapping[str, object]) -> str | None:
     """A stable, non-reversible key for serializing work on one device."""
-    for field in ("device_fingerprint", "product", "serial"):
+    for field in ("device_fingerprint", "device_model", "product", "serial"):
         value = request.get(field)
         if isinstance(value, str) and value.strip():
             text = value.strip()
@@ -725,14 +1837,53 @@ def job_device_key(request: Mapping[str, object]) -> str | None:
     return None
 
 
-def submit_job(manager: JobManager, body: Mapping[str, object]) -> Job:
+def _validate_queued_real_policy(
+    kind: str,
+    request: Mapping[str, object],
+    policy: RealExecutionPolicy | None,
+) -> None:
+    """Fail closed before a destructive job enters the queue.
+
+    The worker repeats every check; this early gate avoids storing a request that
+    can never run and gives the operator a deterministic error at submit time.
+    """
+    if kind not in {"execute", "samsung"} or request.get("real") is not True:
+        return
+    active = policy if policy is not None else RealExecutionPolicy.from_env()
+    if not active.enabled:
+        raise ServiceError(
+            "real-device execution is disabled by local policy; set "
+            "CAIRN_ENABLE_REAL_EXECUTION=1 or start cairn ui with "
+            "--enable-real-execution, and remember the KU-032 reviews remain open",
+            status=403,
+        )
+    confirmation = request.get("confirmation")
+    if not isinstance(confirmation, str) or confirmation.strip() != active.confirmation_phrase:
+        raise ServiceError(
+            "real-device execution requires the exact confirmation phrase: "
+            f"{active.confirmation_phrase}",
+            status=400,
+        )
+
+
+def submit_job(
+    manager: JobManager,
+    body: Mapping[str, object],
+    *,
+    artifacts: ArtifactStore | None = None,
+    policy: RealExecutionPolicy | None = None,
+) -> Job:
     kind = body.get("kind")
     if not isinstance(kind, str) or kind not in JOB_KINDS:
         raise ServiceError(f"job kind must be one of {', '.join(sorted(JOB_KINDS))}")
     raw_request = body.get("request", {})
     if not isinstance(raw_request, dict):
         raise ServiceError("job request must be a JSON object")
-    request = {str(key): value for key, value in raw_request.items()}
+    request = resolve_artifacts(
+        {str(key): value for key, value in raw_request.items()},
+        artifacts,
+    )
+    _validate_queued_real_policy(kind, request, policy)
     try:
         return manager.submit(kind, request, device_key=job_device_key(request))
     except JobError as exc:

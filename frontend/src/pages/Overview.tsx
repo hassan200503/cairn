@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { apiGet, apiPost } from "../api";
 import { Button, Card, EmptyState, Pill, ProgressBar, Spinner, formatTime } from "../components";
+import { usePolicy } from "../hooks";
 import { Icon } from "../icons";
 import type { PageId } from "../nav";
 import type { DemoWorkspace, JobListResult, StatePayload, WizardResult } from "../types";
@@ -43,6 +44,8 @@ const WORKFLOW: Array<{
 ];
 
 export function OverviewPage({ navigate }: { navigate: (page: PageId) => void }) {
+  const { policy } = usePolicy();
+  const realEnabled = policy?.enabled === true;
   const [state, setState] = useState<StatePayload | null>(null);
   const [stateError, setStateError] = useState<string | null>(null);
   const [jobs, setJobs] = useState<JobListResult["jobs"]>([]);
@@ -139,7 +142,7 @@ export function OverviewPage({ navigate }: { navigate: (page: PageId) => void })
             <div>
               <span>Write mode</span>
               <strong className="fact-sim">
-                <Icon name="lock" size={13} /> SIMULATED
+                <Icon name="lock" size={13} /> {realEnabled ? "REAL ENABLED (OPERATOR RISK)" : "SIMULATED"}
               </strong>
             </div>
           </div>
@@ -174,7 +177,7 @@ export function OverviewPage({ navigate }: { navigate: (page: PageId) => void })
           <Icon name="lock" size={16} />
         </span>
         <div>
-          <strong>Simulator-only surface</strong>
+          <strong>{realEnabled ? "Operator-enabled real path" : "Simulator-only surface"}</strong>
           <p>
             {state?.boundary ??
               "This dashboard executes writes only through the transcript simulator (ADR-027). The CLI exposes gated real transports separately."}

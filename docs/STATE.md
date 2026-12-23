@@ -754,12 +754,14 @@ cannot turn missing catalog/device facts into a pass. `READY` therefore remains
 unreachable until the existing device-bound/canonical-preflight unknowns are
 resolved; this is intentional fail-closed behavior, not a wizard defect.
 
-## 11a. Path to real UI flashing (remaining work, 2026-12-22)
+## 11a. Path to real UI flashing (updated 2026-12-23)
 
-The workbench flashes only the transcript simulator (ADR-027, ADR-036). The real
-paths exist only in the CLI (`cairn execute --real`, `cairn samsung execute`).
-Before a real phone can be flashed from UI buttons, both layers below must be
-complete.
+The gated service and UI work for this path landed in v0.3.2 (see §11b):
+workbench uploads, approvals, devices, Samsung flow, job progress/cancel, and a
+default-off real-execution policy with typed confirmation. The workbench stays
+simulator-only unless the local operator explicitly enables policy
+(`CAIRN_ENABLE_REAL_EXECUTION=1` or `cairn ui --enable-real-execution`). The
+safety gates below still block a *supported* real configuration.
 
 ### Safety gates (before any supported real write)
 
@@ -781,28 +783,63 @@ complete.
 - **M7.** Three verified devices end to end, a three-shop pilot, and published
   reliability numbers.
 
-### UI and application-layer work (after the gates)
+### UI and application-layer work (landed in v0.3.2; see §11b)
 
-- A gated real-execute operation in `cairn.service.app` using the same CLI gates:
-  TRUE safety verdict, READY/CLEARED session that observed the device, approval
-  token, journal, and hash re-checks.
-- A clear simulated vs real choice with typed operator confirmation.
-- Real file picker and upload for package, hash index, and catalog.
-- Live progress, safe abort, and recovery actions.
-- A plain-language explainer for every check.
-- Browser tests for every new UI action.
+- Gated real execute operation in `cairn.service.app` using the same CLI gates
+  (landed, ADR-032/ADR-040).
+- Simulated vs real choice with typed operator confirmation (landed).
+- File upload and artifact workspace for package, hash index, catalog, and
+  Samsung files (landed, ADR-038).
+- Live progress, cooperative cancel, and recovery actions (landed, ADR-037).
+- A plain-language explainer for every check (partial: check reasons and About
+  boundary remain; full per-check explainer not yet built).
+- Browser tests for the main UI actions (landed in `frontend/e2e/smoke.mjs`).
 
-### Release and distribution
+### Release and distribution (partial)
 
-- Code-sign the Windows installer (KU-034).
-- Signed catalog distribution with key rotation and revocation.
-- Tag-triggered release workflow.
+- Code-sign the Windows installer (KU-034) — not done; the release workflow
+  signs only when signing secrets exist and marks unsigned builds as unsigned.
+- Signed catalog distribution with key rotation and revocation — not done.
+- Tag-triggered release workflow — landed in `.github/workflows/release.yml`.
 
 ### Order
 
 fastboot hardware and G0 → KU-032 reviews → real M6 drill → real catalog and
-package data → gate-wired real UI execute → M7 hardware proof → signing and
-release.
+package data → M7 hardware proof → signing and release. (The gate-wired real UI
+execute path exists now, disabled by default.)
+
+## 11b. v0.3.2 workbench, approvals, and policy (2026-12-23)
+
+- **Phase 0c — service plumbing.** `POST /api/approval` (keygen/inspect/issue/
+  verify), `/api/sessions`, `/api/devices` (opaque IDs and serial hashes only),
+  `/api/policy`, and `/api/execute` policy gate. Job submit validates real-policy
+  at queue time; the worker re-checks. Wizard sessions can be server-managed and
+  stored as a `session` artifact. The artifact workspace (ADR-038) resolves
+  `*_artifact` IDs and refuses host-path/artifact ambiguity.
+- **Phase 1 — Samsung approval and service.** Strict HMAC token (ADR-039, KU-036
+  closed) and `POST /api/samsung` (detect, pit, inspect, plan, approval, execute).
+  Samsung plans and approval artifacts live in the managed workspace; execute
+  reports `SIMULATED` or `V0` and supports resume and stop-after. Cooperative
+  cancellation is checked before the single Heimdall write batch.
+- **Phase 2 — gated real service/UI path.** `RealExecutionPolicy` (ADR-040) is
+  off by default. `cairn ui --enable-real-execution` or
+  `CAIRN_ENABLE_REAL_EXECUTION=1` enables it for the process; the exact phrase
+  `I ACCEPT A REAL DEVICE WRITE` is still required, plus READY/CLEARED session,
+  TRUE verdict, and a verified token. The UI never enables policy and shows a
+  live badge.
+- **Phase 3/4 — hardening, release, docs.** Tag-triggered release workflow with
+  version check, checksums, conditional signing, and unsigned notice. Mutation
+  harness now covers **66 mutants** (42 safety-rule across 14 rules + 15 fastboot
+  approval + 8 Samsung approval + 1 policy), all killed in one full run. Version
+  bumped to `0.3.2`.
+- **UI — Workbench 2.0.** Artifacts (upload/list/download/delete), Approvals
+  (fastboot + Samsung), Devices (fastboot list + Samsung detect), Samsung Flash
+  workflow, policy-aware Execute, About, dynamic policy badge, and extended
+  browser E2E. Tests: Python suite plus frontend typecheck/build/E2E pass locally.
+
+Still open: the safety gates in §11a (G0, KU-032, real M6 drill, KU-029, KU-031,
+KU-016, KU-026, KU-028, KU-034, M9 second model, M7). The UI is not a supported
+real-flashing configuration while those remain open.
 
 ---
 

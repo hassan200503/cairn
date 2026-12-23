@@ -4,26 +4,37 @@ The server binds the loopback interface exclusively — the workbench is a local
 single-user tool, not a network service — and refuses request bodies above
 1 MiB. It serves the embedded dashboard, the JSON API, and the durable job
 event stream (SSE). A per-process token injected into the dashboard and a
-loopback Host/Origin check protect the API from cross-site requests; every
-operation is read-only or simulator-gated by construction (ADR-031).
+loopback Host/Origin check protect the API from cross-site requests. Writes use
+the transcript simulator unless the local operator explicitly enables gated
+real execution (ADR-032, KU-032 reviews remain open).
 """
 
 from __future__ import annotations
 
+import contextlib
 import hmac
 import json
 import os
 import secrets
 import webbrowser
+from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import SplitResult, parse_qs, urlsplit
 
 from cairn.core.errors import CairnError
-from cairn.jobs import TERMINAL_STATES, JobManager, JobStore
+from cairn.jobs import TERMINAL_STATES, JobManager, JobState, JobStore
 from cairn.service.app import ServiceError, dispatch, submit_job
+from cairn.service.policy import RealExecutionPolicy
 from cairn.ui.app import MAX_BODY_BYTES
 from cairn.ui.demo import prepare_demo_workspace
+from cairn.workspace import (
+    ARTIFACT_KINDS,
+    ArtifactError,
+    ArtifactInvalid,
+    ArtifactStore,
+    ArtifactTooLarge,
+)
 
 _STATIC_DIR = Path(__file__).parent / "static"
 _STATIC_ROOT = _STATIC_DIR.resolve()
@@ -57,6 +68,8 @@ class _Server(ThreadingHTTPServer):
     cairn_token: str | None = None
     jobs: JobManager | None = None
     demo_dir: Path | None = None
+    artifacts: ArtifactStore | None = None
+    real_policy: RealExecutionPolicy | None = None
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -121,6 +134,10 @@ class _Handler(BaseHTTPRequestHandler):
     def _jobs(self) -> JobManager | None:
         jobs = getattr(self.server, "jobs", None)
         return jobs if isinstance(jobs, JobManager) else None
+
+    def _artifacts(self) -> ArtifactStore | None:
+        artifacts = getattr(self.server, "artifacts", None)
+        return artifacts if isinstance(artifacts, ArtifactStore) else None
 
     def _serve_demo(self) -> None:
         directory = getattr(self.server, "demo_dir", None)
@@ -235,14 +252,74 @@ class _Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, OSError):
             return
 
+    def _list_artifacts(self, query: dict[str, list[str]]) -> None:
+        artifacts = self._artifacts()
+        if artifacts is None:
+            self._send_json(503, {"error": "the artifact workspace is not configured"})
+            return
+        raw_limit = query.get("limit", ["100"])[0]
+        try:
+            limit = int(raw_limit)
+        except ValueError:
+            self._send_json(400, {"error": "limit must be an integer"})
+            return
+        try:
+            listed = [artifact.to_dict() for artifact in artifacts.list(limit=limit)]
+        except ArtifactError as exc:
+            self._send_json(500, {"error": str(exc)})
+            return
+        self._send_json(200, {"artifacts": listed, "max_bytes": artifacts.max_bytes})
+
+    def _download_artifact(self, artifact_id: str) -> None:
+        artifacts = self._artifacts()
+        if artifacts is None:
+            self._send_json(503, {"error": "the artifact workspace is not configured"})
+            return
+        try:
+            artifact = artifacts.get(artifact_id)
+            if artifact is None:
+                self._send_json(404, {"error": f"unknown artifact {artifact_id}"})
+                return
+            blob = artifacts.path(artifact_id)
+        except ArtifactError as exc:
+            self._send_json(404, {"error": str(exc)})
+            return
+        try:
+            size = blob.stat().st_size
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(size))
+            self.send_header(
+                "Content-Disposition",
+                f'attachment; filename="{artifact.name}"',
+            )
+            self.send_header("Cache-Control", "no-store")
+            self._send_security_headers()
+            self.end_headers()
+            with blob.open("rb") as source:
+                while chunk := source.read(1024 * 1024):
+                    self.wfile.write(chunk)
+        except (OSError, BrokenPipeError, ConnectionResetError):
+            return
+
     def _serve_api_get(self, target: str) -> None:
+        parsed = urlsplit(target)
+        path = parsed.path
+        query = parse_qs(parsed.query)
+        if path == "/api/artifacts":
+            self._list_artifacts(query)
+            return
+        if path.startswith("/api/artifacts/"):
+            artifact_id = path.removeprefix("/api/artifacts/")
+            if not artifact_id or "/" in artifact_id:
+                self._send_json(404, {"error": "not found"})
+                return
+            self._download_artifact(artifact_id)
+            return
         jobs = self._jobs()
         if jobs is None:
             self._send_json(503, {"error": "the job manager is not running"})
             return
-        parsed = urlsplit(target)
-        path = parsed.path
-        query = parse_qs(parsed.query)
         if path == "/api/jobs":
             raw_limit = query.get("limit", ["50"])[0]
             try:
@@ -308,7 +385,12 @@ class _Handler(BaseHTTPRequestHandler):
             self._send_json(503, {"error": "the job manager is not running"})
             return
         try:
-            job = submit_job(jobs, body)
+            job = submit_job(
+                jobs,
+                body,
+                artifacts=self._artifacts(),
+                policy=getattr(self.server, "real_policy", None),
+            )
         except ServiceError as exc:
             self._send_json(exc.status, {"error": str(exc)})
             return
@@ -323,18 +405,138 @@ class _Handler(BaseHTTPRequestHandler):
         if current is None:
             self._send_json(404, {"error": f"unknown job {job_id}"})
             return
-        cancelled = jobs.cancel(job_id)
-        if cancelled is None:
+        job = jobs.request_cancel(job_id)
+        if job is None:
             self._send_json(
                 409,
                 {
                     "cancelled": False,
+                    "cancel_requested": False,
                     "job": current.to_dict(),
-                    "error": "only a queued job can be cancelled",
+                    "error": "the job is not queued or running; it cannot be cancelled",
                 },
             )
             return
-        self._send_json(200, {"cancelled": True, "job": cancelled.to_dict()})
+        if job.state is JobState.CANCELLED:
+            self._send_json(
+                200,
+                {"cancelled": True, "cancel_requested": False, "job": job.to_dict()},
+            )
+            return
+        self._send_json(
+            202,
+            {"cancelled": False, "cancel_requested": True, "job": job.to_dict()},
+        )
+
+    def _drain_small_body(self) -> None:
+        length_header = self.headers.get("Content-Length")
+        if length_header is None:
+            return
+        try:
+            length = int(length_header)
+        except ValueError:
+            return
+        if length <= 0 or length > MAX_BODY_BYTES:
+            return
+        with contextlib.suppress(OSError):
+            self.rfile.read(length)
+
+    def _reject_unauthorized(self, message: str) -> None:
+        self._drain_small_body()
+        self.close_connection = True
+        self._send_json(403, {"error": message})
+
+    def _receive_artifact(self, parsed: SplitResult) -> None:
+        artifacts = self._artifacts()
+        if artifacts is None:
+            self._drain_small_body()
+            self.close_connection = True
+            self._send_json(503, {"error": "the artifact workspace is not configured"})
+            return
+        query = parse_qs(parsed.query)
+        kind = (query.get("kind") or [""])[0]
+        name = (query.get("name") or [""])[0]
+        if not name.strip():
+            self._drain_small_body()
+            self.close_connection = True
+            self._send_json(400, {"error": "artifact name is required"})
+            return
+        if not kind.strip():
+            self._drain_small_body()
+            self.close_connection = True
+            self._send_json(400, {"error": "artifact kind is required"})
+            return
+        if kind.strip().lower() not in ARTIFACT_KINDS:
+            self._drain_small_body()
+            self.close_connection = True
+            allowed = ", ".join(sorted(ARTIFACT_KINDS))
+            self._send_json(
+                400, {"error": f"unsupported artifact kind {kind!r}; allowed kinds: {allowed}"}
+            )
+            return
+        length_header = self.headers.get("Content-Length")
+        if length_header is None:
+            self.close_connection = True
+            self._send_json(411, {"error": "Content-Length is required for an artifact upload"})
+            return
+        try:
+            length = int(length_header)
+        except ValueError:
+            self.close_connection = True
+            self._send_json(400, {"error": "invalid Content-Length"})
+            return
+        if length < 0:
+            self.close_connection = True
+            self._send_json(400, {"error": "invalid Content-Length"})
+            return
+        if length > artifacts.max_bytes:
+            self._drain_small_body()
+            self.close_connection = True
+            self._send_json(
+                413,
+                {"error": "artifact is too large", "max_bytes": artifacts.max_bytes},
+            )
+            return
+        try:
+            self.connection.settimeout(120.0)
+            artifact = artifacts.save_stream(kind, name, self.rfile, length=length)
+        except ArtifactTooLarge as exc:
+            self.close_connection = True
+            self._send_json(
+                413,
+                {"error": str(exc), "max_bytes": artifacts.max_bytes},
+            )
+            return
+        except ArtifactInvalid as exc:
+            self.close_connection = True
+            self._send_json(400, {"error": str(exc)})
+            return
+        except ArtifactError as exc:
+            self._send_json(500, {"error": str(exc)})
+            return
+        except OSError as exc:
+            self.close_connection = True
+            self._send_json(400, {"error": f"artifact upload failed: {exc}"})
+            return
+        finally:
+            with contextlib.suppress(OSError):
+                self.connection.settimeout(None)
+        self._send_json(201, {"artifact": artifact.to_dict()})
+
+    def _delete_artifact(self, artifact_id: str) -> None:
+        artifacts = self._artifacts()
+        if artifacts is None:
+            self._send_json(503, {"error": "the artifact workspace is not configured"})
+            return
+        try:
+            removed = artifacts.delete(artifact_id)
+        except ArtifactError as exc:
+            self._send_json(500, {"error": str(exc)})
+            return
+        if not removed:
+            self._send_json(404, {"error": f"unknown artifact {artifact_id}"})
+            return
+        self._send_json(200, {"deleted": True, "id": artifact_id})
 
     def do_POST(self) -> None:
         parsed = urlsplit(self.path)
@@ -343,6 +545,15 @@ class _Handler(BaseHTTPRequestHandler):
             self._send_json(404, {"error": "not found"})
             return
         name = parsed.path.removeprefix("/api/").strip("/")
+        if name == "artifacts":
+            if not self._host_and_origin_allowed():
+                self._reject_unauthorized("forbidden host or origin")
+                return
+            if not self._token_allowed():
+                self._reject_unauthorized("missing or invalid X-Cairn-Token")
+                return
+            self._receive_artifact(parsed)
+            return
         length_header = self.headers.get("Content-Length")
         try:
             length = int(length_header) if length_header is not None else 0
@@ -375,6 +586,13 @@ class _Handler(BaseHTTPRequestHandler):
         if name == "jobs":
             self._post_jobs(body)
             return
+        if name.startswith("artifacts/") and name.endswith("/delete"):
+            artifact_id = name.removeprefix("artifacts/").removesuffix("/delete").strip("/")
+            if not artifact_id or "/" in artifact_id:
+                self._send_json(404, {"error": "not found"})
+                return
+            self._delete_artifact(artifact_id)
+            return
         if name.startswith("jobs/") and name.endswith("/cancel"):
             job_id = name.removeprefix("jobs/").removesuffix("/cancel").strip("/")
             if not job_id or "/" in job_id:
@@ -382,12 +600,27 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             self._cancel_job(job_id)
             return
-        status, payload = dispatch("POST", name, body)
+        status, payload = dispatch(
+            "POST",
+            name,
+            body,
+            artifacts=self._artifacts(),
+            policy=getattr(self.server, "real_policy", None),
+        )
         self._send_json(status, payload)
 
 
 def _job_handler(kind: str, request: dict[str, object]) -> tuple[int, dict[str, object]]:
     return dispatch("POST", kind, dict(request))
+
+
+def _serve_job_handler(
+    policy: RealExecutionPolicy,
+) -> Callable[[str, dict[str, object]], tuple[int, dict[str, object]]]:
+    def handler(kind: str, request: dict[str, object]) -> tuple[int, dict[str, object]]:
+        return dispatch("POST", kind, dict(request), policy=policy)
+
+    return handler
 
 
 def _default_state_dir() -> Path:
@@ -400,34 +633,54 @@ def serve(
     *,
     open_browser: bool = True,
     state_dir: Path | None = None,
+    enable_real_execution: bool = False,
 ) -> None:
     """Serve the dashboard and job API on the loopback interface."""
     directory = state_dir if state_dir is not None else _default_state_dir()
     directory.mkdir(parents=True, exist_ok=True)
-    store = JobStore(directory / "jobs.sqlite3")
-    manager = JobManager(store, _job_handler, workers=2)
+    policy = RealExecutionPolicy.from_env()
+    if enable_real_execution:
+        policy = RealExecutionPolicy(enabled=True)
+    artifacts = ArtifactStore(directory)
     try:
-        manager.start()
-    except Exception:
-        manager.close()
-        raise
-    server = _Server(("127.0.0.1", port), _Handler)
-    server.cairn_token = secrets.token_urlsafe(32)
-    server.jobs = manager
-    server.demo_dir = directory / "demo"
-    url = f"http://127.0.0.1:{server.server_address[1]}/"
-    print(f"cairn ui: serving the local workbench at {url} (loopback only)")
-    print(f"cairn ui: job store {store.path}")
-    print("read-only checks and simulator-gated writes; close with Ctrl+C")
-    if open_browser:
-        webbrowser.open(url)
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
+        store = JobStore(directory / "jobs.sqlite3")
+        manager = JobManager(store, _serve_job_handler(policy), workers=2)
+        try:
+            manager.start()
+        except Exception:
+            manager.close()
+            raise
+        server = _Server(("127.0.0.1", port), _Handler)
+        server.cairn_token = secrets.token_urlsafe(32)
+        server.jobs = manager
+        server.artifacts = artifacts
+        server.real_policy = policy
+        server.demo_dir = directory / "demo"
+        url = f"http://127.0.0.1:{server.server_address[1]}/"
+        print(f"cairn ui: serving the local workbench at {url} (loopback only)")
+        print(f"cairn ui: job store {store.path}")
+        if policy.enabled:
+            print(
+                "cairn ui: real execution enabled by local operator policy "
+                "(KU-032 reviews remain open)"
+            )
+        else:
+            print(
+                "cairn ui: simulator-only writes; --enable-real-execution or "
+                "CAIRN_ENABLE_REAL_EXECUTION=1 enables the gated real path"
+            )
+        print("read-only checks and simulator writes; close with Ctrl+C")
+        if open_browser:
+            webbrowser.open(url)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            server.server_close()
+            manager.close()
     finally:
-        server.server_close()
-        manager.close()
+        artifacts.close()
 
 
 if __name__ == "__main__":
@@ -436,10 +689,16 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Serve the Cairn local workbench")
     parser.add_argument("--port", type=int, default=8722)
     parser.add_argument("--no-browser", action="store_true")
-    parser.add_argument("--state-dir", type=Path, help="directory for the job store")
+    parser.add_argument("--state-dir", type=Path, help="directory for state")
+    parser.add_argument(
+        "--enable-real-execution",
+        action="store_true",
+        help="allow gated real-device execution from this local session (ADR-032; KU-032 open)",
+    )
     arguments = parser.parse_args()
     serve(
         arguments.port,
         open_browser=not arguments.no_browser,
         state_dir=arguments.state_dir,
+        enable_real_execution=arguments.enable_real_execution,
     )

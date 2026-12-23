@@ -97,6 +97,7 @@ export interface WizardResult {
   stages?: WizardStage[];
   pre_safety?: WizardSafety | null;
   state_path?: string;
+  session_artifact?: Artifact;
   error?: string;
 }
 
@@ -166,6 +167,11 @@ export interface RecoveryDrillResult {
   cross_device_refused?: boolean;
 }
 
+export interface ExecutionResultMeta {
+  simulated?: boolean;
+  mode?: string;
+}
+
 export interface ExecutionStep {
   number: number;
   action: string;
@@ -192,4 +198,142 @@ export interface JobListResult {
 export interface JobDetailResult {
   job?: Job;
   events?: JobEvent[];
+}
+
+export interface Artifact {
+  id: string;
+  name: string;
+  kind: string;
+  size: number;
+  sha256: string;
+  created_at: string;
+  url: string;
+}
+
+export interface ArtifactListResult {
+  artifacts?: Artifact[];
+  max_bytes?: number;
+  error?: string;
+}
+
+export interface PolicyInfo {
+  enabled: boolean;
+  default: string;
+  env_var: string;
+  confirmation_phrase: string;
+  gate: string;
+  support_note: string;
+}
+
+export interface PolicyResult {
+  real_execution?: PolicyInfo;
+}
+
+export interface DeviceEntry {
+  id: string;
+  serial_sha256: string;
+  state: string;
+  transport: string;
+}
+
+export interface DeviceListResult {
+  simulated?: boolean;
+  ok?: boolean;
+  detail?: string;
+  devices?: DeviceEntry[];
+  raw_serials_returned?: boolean;
+  error?: string;
+}
+
+export interface SamsungPitResult {
+  digest?: string;
+  entry_count?: number;
+  partitions?: Array<{
+    name: string;
+    identifier: number;
+    block_offset: number;
+    block_count: number;
+    flash_filename: string;
+  }>;
+  error?: string;
+}
+
+export interface SamsungInspectResult {
+  model?: string | null;
+  pda_version?: string | null;
+  csc_version?: string | null;
+  binary_version?: number | null;
+  wipe?: boolean;
+  files?: Array<{
+    role: string;
+    path: string;
+    sha256: string;
+    integrity: string;
+    members: Array<{
+      name: string;
+      size: number;
+      md5: string | null;
+      sha256: string;
+      compressed: boolean;
+    }>;
+  }>;
+  error?: string;
+}
+
+export interface SamsungPlanResult {
+  plan_sha256?: string;
+  model?: string | null;
+  pda_version?: string | null;
+  csc_version?: string | null;
+  binary_version?: number | null;
+  wipe?: boolean;
+  heimdall_version?: string;
+  pit_sha256?: string;
+  entry_count?: number;
+  entries?: Array<{
+    partition: string;
+    sha256: string;
+    size: number;
+    from_role: string;
+    member_name: string;
+  }>;
+  skipped?: Array<{ role: string; member_name: string; reason: string }>;
+  consent_sentence?: string | null;
+  plan?: string;
+  plan_artifact?: Artifact;
+  error?: string;
+}
+
+export interface SamsungApprovalResult {
+  key_id?: string;
+  bytes?: number;
+  key?: string;
+  key_artifact?: Artifact;
+  token?: string;
+  token_artifact?: Artifact;
+  token_sha256?: string;
+  binding_sha256?: string;
+  plan_sha256?: string;
+  pit_sha256?: string;
+  device_model?: string;
+  device_binary_floor?: number;
+  wipe?: boolean;
+  state?: string;
+  reasons?: string[];
+  mismatches?: string[];
+  warnings?: string[];
+  error?: string;
+}
+
+export interface SamsungExecuteResult {
+  simulated?: boolean;
+  mode?: string;
+  verification_level?: string;
+  ok?: boolean;
+  flashed?: string[];
+  journal_path?: string;
+  duration_s?: number;
+  output?: string;
+  plan_sha256?: string;
+  error?: string;
 }
