@@ -8,6 +8,15 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Samsung Download-Mode factory reset through the Odin session command
+  `0x64/0x07` (`cairn.samsung.execute.wipe_samsung`, `HeimdallTool.erase_userdata`,
+  `cairn samsung wipe --plan PLAN --simulate|--real`; ADR-044, KU-037). Reuses
+  the full Samsung gate stack (typed wipe consent sentence, approval token for
+  real runs, live-PIT digest, SR-001/SR-021/SR-022/SR-023, hash-chained journal)
+  and journals V0 erase-confirmation evidence. Requires the extended Heimdall
+  v2.1.0 build; never bypasses FRP. The extended build also adds flash-count
+  reset, env packet/sequence tuning, protocol-version print, pipe-halt clear,
+  and timing trace for diagnosing the HF-0003 sequence wall (KU-037).
 - Source-cited check knowledge base (`cairn.knowledge`, ADR-043): plain-language
   entries for every safety rule (SR-001…SR-023), hardware finding
   (HF-0001…HF-0005), and verification level (V0…V3) with sources, blocking

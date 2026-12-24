@@ -306,6 +306,8 @@ cairn samsung plan --bl BL_A065F.tar.md5 --ap AP_A065F.tar.md5 \
     --pit a06_pit.txt --images-dir images --out plan.json
 cairn samsung budget --plan plan.json --already-flashed vbmeta,vbmeta_system
 cairn samsung execute --plan plan.json --simulate --journal journal.jsonl
+cairn samsung wipe --plan plan.json --simulate --journal journal.jsonl \
+    --consent "I ACCEPT THE FULL WIPE OF DEVICE A065F WITH CSC A065FOJM7BYJ1"
 cairn samsung diagnose --log heimdall_flash.log --partition super
 
 # Offline, source-cited plain-language explanations for rules, findings, levels.

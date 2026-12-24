@@ -1025,3 +1025,37 @@ changes no verdict, has no device access, and is not a safety control. Tests
 pin coverage of every rule/finding/level, source presence, the unlevelled
 wording guard, and the CLI/service surfaces.
 
+## ADR-044 - Samsung factory reset through the Odin session command 0x64/0x07
+
+Date: 2026-12-24
+
+**Context.** ADR-034 routed `userdata` to a recovery-menu factory reset, but
+the Odin protocol defines its own session commands that Heimdall v2.1.0 never
+implemented: `0x64/0x01` flash count reset and `0x64/0x07` erase userdata (a
+bootloader-side hardware erase of userdata, documented as a factory reset;
+Thor, odin4, rodin, and samloader-rs all expose it). Meanwhile the HF-0003
+"3 sequences (~90 MiB) per Download-Mode entry" wall has no protocol basis in
+Odin, which flashes `super` as 300+ sequences: the custom Heimdall build gains
+the missing commands plus experiment knobs (protocol version print, env packet
+and sequence size, flash-count reset per sequence, pipe-halt clear, timing
+trace) so the wall's cause can be tested instead of assumed (KU-037).
+
+**Decision.** The extended Heimdall v2.1.0 build adds `erase-userdata`
+(`0x64/0x07`) and flash-count reset (`0x64/0x01`). `cairn.samsung.heimdall`
+adds `erase_userdata()`; success requires exit 0 AND the device-confirmation
+line, because an older build prints help and exits 0. `cairn.samsung.execute`
+adds `wipe_samsung()` with the full Samsung gate stack: pinned Heimdall
+version, exact typed wipe consent sentence, Samsung approval token for real
+runs, SR-001/SR-021/SR-022/SR-023, live-PIT digest check, hash-chained journal,
+and V0 evidence (`erase confirmation`; no read-back). The CLI exposes
+`cairn samsung wipe --plan ... --simulate|--real`; the simulator records the
+argv. This is a factory reset, never an FRP bypass: if the device asks for the
+previously synced account after the erase, Cairn stops (hard rule 5).
+
+**Consequences.** A forgotten screen lock now has a gated Download-Mode route
+that does not depend on navigating the recovery menu. The command has not yet
+been observed on the A06 (KU-037); until it is, it stays an unverified
+capability and no documentation claims it works on hardware. The transfer wall
+remains a device-class budget (ADR-042) until real A06 runs with the extended
+build show otherwise.
+

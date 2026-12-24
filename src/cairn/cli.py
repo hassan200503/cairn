@@ -144,6 +144,7 @@ from cairn.samsung.execute import (
     SamsungRefused,
     execute_samsung,
     validate_resume_journal,
+    wipe_samsung,
 )
 from cairn.samsung.failures import classify_heimdall_output
 from cairn.samsung.heimdall import HeimdallTool, SimulatedHeimdall
@@ -1518,6 +1519,53 @@ def build_parser() -> argparse.ArgumentParser:
         help="approval key file used to verify --token",
     )
     samsung_execute.add_argument("--json", action="store_true", help="emit machine-readable output")
+    samsung_wipe = samsung_sub.add_parser(
+        "wipe",
+        help="request the Odin factory reset (erase userdata); --real requires a TRUE verdict",
+    )
+    samsung_wipe.add_argument(
+        "--plan", type=Path, required=True, help="plan file from cairn samsung plan"
+    )
+    samsung_wipe.add_argument(
+        "--heimdall",
+        type=Path,
+        help="path to the pinned Heimdall binary with erase-userdata (default: CAIRN_HEIMDALL)",
+    )
+    wipe_mode_group = samsung_wipe.add_mutually_exclusive_group(required=True)
+    wipe_mode_group.add_argument(
+        "--simulate",
+        action="store_true",
+        help="rehearse against the recording simulator; no device is touched (ADR-027)",
+    )
+    wipe_mode_group.add_argument(
+        "--real",
+        action="store_true",
+        help="send the erase-userdata command to the connected device",
+    )
+    samsung_wipe.add_argument(
+        "--journal", type=Path, required=True, help="write-ahead journal path for this run"
+    )
+    samsung_wipe.add_argument(
+        "--consent",
+        help="the exact typed wipe sentence printed by the plan step",
+    )
+    samsung_wipe.add_argument(
+        "--device-model",
+        help="the model exactly as shown on the Download Mode screen (e.g. SM-A065F)",
+    )
+    samsung_wipe.add_argument(
+        "--device-binary-floor",
+        type=int,
+        metavar="N",
+        help="the device's Knox binary floor (U<N>) as shown on the Download Mode screen",
+    )
+    samsung_wipe.add_argument(
+        "--token",
+        type=Path,
+        help="Samsung approval token JSON (required with --real; ADR-039)",
+    )
+    samsung_wipe.add_argument("--key", type=Path, help="approval key file used to verify --token")
+    samsung_wipe.add_argument("--json", action="store_true", help="emit machine-readable output")
     samsung_budget = samsung_sub.add_parser(
         "budget",
         help="analyze a plan against the HF-0003 Heimdall transfer budget (no device writes)",
@@ -4199,6 +4247,8 @@ def _run_samsung(args: argparse.Namespace) -> int:
         return _samsung_plan(args, command)
     if subcommand == "execute":
         return _samsung_execute(args, command)
+    if subcommand == "wipe":
+        return _samsung_wipe(args, command)
     if subcommand == "approval":
         return _samsung_approval(args, command)
     if subcommand == "budget":
@@ -4206,7 +4256,8 @@ def _run_samsung(args: argparse.Namespace) -> int:
     if subcommand == "diagnose":
         return _samsung_diagnose(args, command)
     print(
-        f"{command}: choose detect, pit, inspect, plan, execute, approval, budget, or diagnose",
+        f"{command}: choose detect, pit, inspect, plan, execute, wipe, approval, "
+        "budget, or diagnose",
         file=sys.stderr,
     )
     return EXIT_USAGE
@@ -4871,6 +4922,93 @@ def _samsung_execute(args: argparse.Namespace, command: str) -> int:
                     "simulated": result.simulated,
                     "ok": result.ok,
                     "flashed": list(result.flashed),
+                    "journal": str(result.journal_path),
+                    "duration_s": result.duration_s,
+                },
+                indent=2,
+            )
+        )
+    return EXIT_OK
+
+
+def _samsung_wipe(args: argparse.Namespace, command: str) -> int:
+    if (args.token is None) != (args.key is None):
+        print(f"{command}: --token and --key must be supplied together", file=sys.stderr)
+        return EXIT_USAGE
+    if args.real and args.token is None:
+        print(
+            f"{command}: --real requires --token and --key; issue a Samsung approval "
+            "token with `cairn samsung approval issue`",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
+    approval_token: str | None = None
+    approval_key: bytes | None = None
+    if args.token is not None:
+        try:
+            approval_token = _read_token_text(args.token)
+            approval_key = load_approval_key(args.key)
+        except ApprovalError as exc:
+            print(f"{command}: {exc}", file=sys.stderr)
+            return EXIT_FAILED
+    try:
+        plan = load_plan(args.plan)
+    except (VerificationError, OSError, ValueError) as exc:
+        print(f"{command}: {exc}", file=sys.stderr)
+        return EXIT_FAILED
+
+    tool = _heimdall_from(args, command)
+    if tool is None:
+        return EXIT_USAGE
+
+    live_pit: Pit | None = None
+    pit_digest_check = False
+    if args.real:
+        try:
+            tool.require_pinned_version()
+            live_pit = tool.print_pit()
+            pit_digest_check = True
+        except (ToolError, ConfigurationError, ProtocolError) as exc:
+            print(f"{command}: {exc}", file=sys.stderr)
+            return EXIT_FAILED
+
+    try:
+        result = wipe_samsung(
+            plan,
+            transport=tool if args.real else SimulatedHeimdall(),
+            real=args.real,
+            journal_path=args.journal,
+            consent=args.consent,
+            device_model=args.device_model,
+            device_binary_floor=args.device_binary_floor,
+            live_pit=live_pit,
+            pit_digest_check=pit_digest_check,
+            approval_token=approval_token,
+            approval_key=approval_key,
+        )
+    except SamsungRefused as exc:
+        print(f"{command}: {exc}", file=sys.stderr)
+        return EXIT_UNKNOWN
+    except (ToolError, VerificationError, ProtocolError) as exc:
+        print(f"{command}: {exc}", file=sys.stderr)
+        return EXIT_FAILED
+
+    mode = "SIMULATED" if result.simulated else "REAL"
+    print(
+        f"cairn samsung wipe [{mode}]: device confirmed userdata erase "
+        f"(factory reset, V0: erase confirmation is the evidence, no read-back) "
+        f"in {result.duration_s:.1f}s; journal {result.journal_path}"
+    )
+    if result.simulated:
+        print("No device was touched: this was a simulator rehearsal (ADR-027).")
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "simulated": result.simulated,
+                    "ok": result.ok,
+                    "operation": "erase-userdata",
+                    "max_verification_level": "V0",
                     "journal": str(result.journal_path),
                     "duration_s": result.duration_s,
                 },

@@ -721,6 +721,13 @@ flash in the bootloader with the force mode. Unknown `super` metadata is
   recovery factory reset and other oversized images (e.g. `super`) to the
   vendor emergency-recovery tool (ADR-042). Every Heimdall failure is classified
   with a stable code, a next safe action, and its finding citation.
+- A factory reset can be requested through the Odin session command
+  `0x64/0x07` (`cairn samsung wipe`, ADR-044) using the extended Heimdall build:
+  the same gate stack applies (typed consent, approval token for real runs,
+  live-PIT digest, journal, V0 erase-confirmation evidence). It is a factory
+  reset, not an FRP bypass. Whether the A06 accepts the command, and whether the
+  HF-0003 sequence wall is a device limit or a Heimdall artifact, are open
+  (KU-037).
 
 Sources: [SAMSUNG-2026], [WIKI-ODIN], [GH-THOR].
 

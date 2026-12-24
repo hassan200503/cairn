@@ -39,6 +39,19 @@ class HeimdallFlashResult:
     exit_code: int
 
 
+@dataclass(frozen=True, slots=True)
+class HeimdallWipeResult:
+    ok: bool
+    output: str
+    duration_s: float
+    exit_code: int
+
+
+# The extended v2.1.0 build (HF-0006) prints this exact line only after the
+# device confirms the Odin session command 0x64/0x07 (erase userdata).
+WIPE_CONFIRM_LINE = "Userdata erase confirmed by device."
+
+
 class HeimdallTool:
     """A pinned, bounded Heimdall client process."""
 
@@ -148,6 +161,34 @@ class HeimdallTool:
             exit_code=result.exit_code,
         )
 
+    def erase_userdata(
+        self,
+        *,
+        resume: bool = False,
+        timeout_s: float = 900.0,
+        tee_path: Path | None = None,
+    ) -> HeimdallWipeResult:
+        """Request a device-side userdata erase (Odin session command 0x64/0x07).
+
+        This is the Odin protocol's own factory reset: the bootloader erases
+        userdata without any host write. It is destructive and callers must
+        have passed consent, safety, PIT, and approval gates (ADR-044). Success
+        requires BOTH exit 0 and the confirmation line, because an older build
+        that does not know the action prints help and exits 0.
+        """
+        argv: tuple[str, ...] = (str(self._binary), "erase-userdata")
+        if resume:
+            argv += ("--resume",)
+        argv += ("--no-reboot",)
+        result = self._runner.run(argv, timeout_s=timeout_s, tee_path=tee_path)
+        ok = result.ok and WIPE_CONFIRM_LINE in result.stdout
+        return HeimdallWipeResult(
+            ok=ok,
+            output=result.combined_output,
+            duration_s=result.duration_s,
+            exit_code=result.exit_code,
+        )
+
 
 class SimulatedHeimdall:
     """A recording stand-in used by the simulator-gated execute path.
@@ -201,6 +242,21 @@ class SimulatedHeimdall:
         # executor parses for its journal records.
         output = "\n".join(f"{p} upload successful" for p in sorted(entries))
         return HeimdallFlashResult(ok=True, output=output, duration_s=0.0, exit_code=0)
+
+    def erase_userdata(
+        self,
+        *,
+        resume: bool = False,
+        timeout_s: float = 900.0,
+        tee_path: Path | None = None,
+    ) -> HeimdallWipeResult:
+        del timeout_s, tee_path
+        argv = ["heimdall", "erase-userdata"]
+        if resume:
+            argv.append("--resume")
+        argv.append("--no-reboot")
+        self.issued.append(tuple(argv))
+        return HeimdallWipeResult(ok=True, output=WIPE_CONFIRM_LINE, duration_s=0.0, exit_code=0)
 
 
 def tri_of_detect(detected: bool) -> Tri:

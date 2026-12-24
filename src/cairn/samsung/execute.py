@@ -71,6 +71,15 @@ class SamsungExecuteResult:
     duration_s: float
 
 
+@dataclass(frozen=True, slots=True)
+class SamsungWipeResult:
+    ok: bool
+    simulated: bool
+    journal_path: Path
+    output: str
+    duration_s: float
+
+
 def samsung_rule_engine() -> SafetyEngine:
     """The rule subset evaluated for a Samsung Download-Mode write.
 
@@ -567,6 +576,234 @@ def execute_samsung(
         flashed=tuple(sorted(set(completed) | already_flashed)),
         output=output_tail[:4000],
         duration_s=total_duration,
+    )
+
+
+def wipe_samsung(
+    plan: SamsungFlashPlan,
+    *,
+    transport: HeimdallTool | SimulatedHeimdall,
+    real: bool,
+    journal_path: Path,
+    consent: str | None,
+    device_model: str | None,
+    device_binary_floor: int | None,
+    live_pit: Pit | None = None,
+    pit_digest_check: bool = True,
+    approval_token: str | None = None,
+    approval_key: bytes | None = None,
+    now: datetime | None = None,
+) -> SamsungWipeResult:
+    """Request the Odin protocol's own factory reset (erase userdata).
+
+    This is a destructive Download-Mode session command (0x64/0x07), not a
+    host write: the bootloader erases userdata in place, which also clears a
+    forgotten screen lock (ADR-034, ADR-044). It does NOT bypass FRP: if the
+    device still asks for the previously synced account after the erase, that
+    is the expected FRP state and Cairn stops there (hard rule 5).
+
+    Every gate of ``execute_samsung`` still applies: pinned Heimdall version,
+    typed consent sentence, Samsung approval token for real runs, the Samsung
+    rule subset, the live-PIT digest check, and the hash-chained journal.
+    Success requires the device's own erase-confirmation response (V0: the
+    erase confirmation is the evidence; userdata is not read back).
+    """
+    if now is None:
+        now = datetime.now(UTC)
+    checkpoint()
+    report_progress(5, "samsung: validating plan and approval for factory reset")
+    simulated = isinstance(transport, SimulatedHeimdall)
+    if real and simulated:
+        raise SamsungRefused(
+            "--real requires the pinned Heimdall transport; a simulated transport "
+            "cannot perform a real wipe (ADR-027)"
+        )
+    if not real and not simulated:
+        raise SamsungRefused(
+            "real Heimdall transport supplied without --real; pass --simulate to rehearse"
+        )
+    if (approval_token is None) != (approval_key is None):
+        raise SamsungRefused("Samsung approval token and key must be supplied together")
+    if real and approval_token is None:
+        raise SamsungRefused(
+            "real Samsung factory reset requires a signed approval token and key; issue "
+            "one with `cairn samsung approval issue` (ADR-039, KU-036)"
+        )
+    heimdall_version = transport.require_pinned_version()
+    if heimdall_version != plan.heimdall_version:
+        raise SamsungRefused(
+            f"plan was built for Heimdall {plan.heimdall_version!r} but the pinned "
+            f"transport reports {heimdall_version!r}; rebuild the plan with the "
+            "current pinned tool"
+        )
+    journal = Journal.create(
+        journal_path,
+        {
+            "transport": "heimdall-simulated" if simulated else "heimdall-real",
+            "operation": "erase-userdata",
+            "plan_sha256": plan.plan_sha256,
+            "model": plan.model,
+            "pda_version": plan.pda_version,
+            "csc_version": plan.csc_version,
+            "heimdall_version": heimdall_version,
+            "approval_required": real,
+        },
+    )
+
+    checkpoint()
+    # A factory reset always destroys userdata, so the exact typed wipe
+    # sentence is required regardless of which CSC slot built the plan.
+    expected = wipe_consent_sentence(plan.model or "", plan.csc_version or "")
+    if consent is None or consent.strip() != expected:
+        journal.append(JournalKind.ABORTED, {"reason": "wipe consent sentence missing"})
+        raise SamsungRefused(f"a factory reset needs the exact typed sentence:\n  {expected}")
+    recovery_check = CheckState(
+        state=Tri.TRUE,
+        detail="operator typed the exact wipe acknowledgment and accepted service risk",
+        evidence_ids=("consent:wipe",),
+    )
+    journal.append(JournalKind.RECONCILED, {"step": "consent", "detail": recovery_check.detail})
+
+    _verify_samsung_approval(
+        plan,
+        journal=journal,
+        token=approval_token,
+        key=approval_key,
+        device_model=device_model,
+        device_binary_floor=device_binary_floor,
+        consent=consent,
+        heimdall_version=heimdall_version,
+    )
+
+    partition_check = CheckState(
+        state=Tri.TRUE,
+        detail=(
+            f"all {len(plan.entries)} plan entries map to PIT partitions; "
+            "none is a protected partition; erase-userdata targets userdata only"
+        ),
+        # userdata is not a plan entry, so the fact that the session command
+        # targets only userdata is its own evidence reference (SR-023).
+        evidence_ids=(
+            "wipe:userdata:session-0x07",
+            *(f"img:{e.partition}:{e.sha256[:16]}" for e in plan.entries),
+        ),
+    )
+    binary_check = _binary_floor_check(plan, device_binary_floor)
+    engine = samsung_rule_engine()
+    evidence_ids, package_product = _identity_evidence(plan)
+    device_product = normalize_model(device_model)
+    context = SafetyContext(
+        samsung_recovery_path=recovery_check,
+        samsung_partitions=partition_check,
+        samsung_binary_floor=binary_check,
+        identity_evidence_ids=evidence_ids,
+        package_identity=PackageIdentity(product=package_product),
+        device_identity=(
+            DeviceIdentity(product=device_product) if device_product is not None else None
+        ),
+    )
+    report = engine.evaluate(context, now=now)
+    journal.append(
+        JournalKind.RECONCILED,
+        {
+            "step": "safety-verdict",
+            "verdict": report.verdict.name,
+            "blocking": list(report.blocking),
+        },
+    )
+    if not report.can_proceed:
+        journal.append(JournalKind.ABORTED, {"reason": "safety verdict is not TRUE"})
+        raise SamsungRefused(
+            "safety verdict is "
+            f"{report.verdict.name}; blocking: {', '.join(report.blocking) or 'none'}"
+        )
+
+    checkpoint()
+    report_progress(30, "samsung: checking device PIT before factory reset")
+    if pit_digest_check:
+        if live_pit is None:
+            raise SamsungRefused(
+                "no live PIT supplied; the executor refuses to wipe without "
+                "confirming the device's partition layout matches the plan"
+            )
+        if live_pit.digest() != plan.pit_sha256:
+            journal.append(JournalKind.ABORTED, {"reason": "live PIT does not match the plan"})
+            raise SamsungRefused(
+                "the device's live PIT does not match the plan's PIT; the partition "
+                "layout changed since the plan was built"
+            )
+        journal.append(
+            JournalKind.RECONCILED,
+            {
+                "step": "live-pit",
+                "detail": "device PIT digest matches the plan",
+                "pit_sha256": plan.pit_sha256,
+            },
+        )
+
+    if real:
+        time.sleep(_SESSION_SETTLE_S)
+    journal.append(
+        JournalKind.STEP_STARTED,
+        {
+            "step": "heimdall-wipe",
+            "operation": "erase-userdata",
+            "detail": "Odin session command 0x64/0x07 (factory reset; no host write)",
+        },
+    )
+    started = datetime.now(UTC)
+    result = transport.erase_userdata(
+        timeout_s=900.0,
+        tee_path=journal_path.parent / (journal_path.stem + "_wipe_live.log"),
+    )
+    duration = round(result.duration_s, 3)
+    if not result.ok:
+        diagnosis = classify_heimdall_output(
+            result.output, exit_code=result.exit_code, partition="userdata"
+        )
+        journal.append(
+            JournalKind.STEP_FAILED,
+            {
+                "step": "heimdall-wipe",
+                "operation": "erase-userdata",
+                "exit_code": result.exit_code,
+                "output": result.output[:2000],
+                "diagnosis": diagnosis.to_dict(),
+            },
+        )
+        journal.append(JournalKind.ABORTED, {"reason": "erase-userdata not confirmed"})
+        raise SamsungRefused(
+            f"heimdall erase-userdata was not confirmed by the device (exit "
+            f"{result.exit_code}, {diagnosis.code}): {result.output.strip()[-500:]}; "
+            f"next: {diagnosis.remediation}"
+        )
+    journal.append(
+        JournalKind.STEP_DONE,
+        {
+            "step": "heimdall-wipe",
+            "operation": "erase-userdata",
+            "duration_s": duration,
+            "verification_level": "V0",
+            "evidence": "device confirmed userdata erase (factory reset); no read-back",
+        },
+    )
+    finished = datetime.now(UTC)
+    journal.append(
+        JournalKind.COMPLETED,
+        {
+            "operation": "erase-userdata",
+            "max_verification_level": "V0",
+            "duration_s": round((finished - started).total_seconds(), 3),
+            "detail": "factory reset confirmed; FRP state is not bypassed or evaluated",
+        },
+    )
+    report_progress(100, "samsung: userdata erase confirmed")
+    return SamsungWipeResult(
+        ok=True,
+        simulated=simulated,
+        journal_path=journal_path,
+        output=result.output[:4000],
+        duration_s=result.duration_s,
     )
 
 

@@ -12,7 +12,8 @@ does not belong here; it belongs in [`KNOWN_UNKNOWNS.md`](KNOWN_UNKNOWNS.md).
 
 **Last updated:** 2026-12-24, after v0.3.2, the advisory AI explainer slice
 (ADR-041), the Samsung transfer-budget / failure-classifier slice (ADR-042),
-and the source-cited knowledge-base slice (ADR-043).
+the source-cited knowledge-base slice (ADR-043), and the Samsung factory-reset
+(erase-userdata) slice (ADR-044, KU-037).
 The latest release is still v0.3.2 (Workbench 2.0, approvals, default-off
 real policy, tag-triggered release workflow, 66/66 mutants killed). The ADR-042
 slice adds `cairn.samsung.transfer`, `cairn.samsung.failures`, the
@@ -27,8 +28,8 @@ service/job layer ADR-035, React workbench ADR-036, artifacts ADR-038, Samsung
 approval ADR-039, local real-execution policy ADR-040) remains as recorded below.
 The KU-032 external crypto/safety reviews remain open; real-device use before them
 is the operator's explicit risk decision, not a supported configuration. All
-checks green after the ADR-041/ADR-042/ADR-043 slices: 827 passed / 7 skipped,
-ruff/mypy/format clean; the mutation harness was not rerun because no
+checks green after the ADR-041/ADR-042/ADR-043/ADR-044 slices: 835 passed / 7
+skipped, ruff/mypy/format clean; the mutation harness was not rerun because no
 safety-rule or approval-binding logic changed.
 
 **How to maintain it:** update this file in the *same commit* as the code change
@@ -183,6 +184,7 @@ Design notes, in the order the reader should meet them:
 | `cairn vab merge --simulate TRANSCRIPT --acknowledgment TEXT --recovery-asset IMG --recovery-sha256 H --last-resort TEXT [--json]` | merge an in-progress snapshot: same gates as cancel, but the merge state must be `merging`; simulator only (ADR-027) | 0 / 1 refused or failed / 2 usage / 3 simulator error |
 | `cairn samsung budget --plan PLAN [--already-flashed P,P] [--json]` | classify every plan entry against the HF-0003 Loke transfer budget and print the routes plus the next Download-Mode session (ADR-042); no device access | 0 / 1 failed / 2 usage |
 | `cairn samsung diagnose --log FILE [--partition P] [--exit-code N] [--json]` | classify a saved Heimdall output into a stable code, next safe action, and HF citation (ADR-042); no device access | 0 clean / 1 known failure / 3 unknown failure |
+| `cairn samsung wipe --plan PLAN --heimdall BINARY (--simulate \| --real) --journal PATH [--consent TEXT] [--device-model M] [--device-binary-floor N] [--token T --key K] [--json]` | request the Odin factory reset (session command 0x64/0x07, erase userdata) through the extended Heimdall build; same gates as `samsung execute` plus the exact wipe sentence and approval token for `--real`; not an FRP bypass (ADR-044, KU-037) | 0 confirmed / 1 failed / 2 usage / 3 refused |
 | `cairn explain [ID] [--search TEXT] [--kind rule\|finding\|level] [--json]` | print the source-cited plain-language explanation for a safety rule, hardware finding, or verification level; offline and read-only (ADR-043) | 0 / 3 unknown ID or query |
 
 Exit code constants: `EXIT_OK=0`, `EXIT_FAILED=1`, `EXIT_USAGE=2`, `EXIT_UNKNOWN=3`.
@@ -442,7 +444,7 @@ Local baseline at the time of writing:
 uv run ruff format --check .   # clean
 uv run ruff check .            # clean
 uv run mypy src                # clean
-uv run pytest -q               # 827 passed, 7 skipped (834 tests)
+uv run pytest -q               # 835 passed, 7 skipped (842 tests)
 ```
 
 The 827-passed baseline was confirmed locally on 2026-12-24 after the ADR-043
@@ -930,6 +932,36 @@ real-flashing configuration while those remain open.
   presence, the unlevelled-wording guard, case-insensitive lookup, bounded
   search, CLI output/exit codes, and service actions; the browser E2E exercises
   the About explainer and `ui-about.png` was refreshed to show it.
+
+## 11f. Samsung factory reset via Odin session command 0x64/0x07 (2026-12-24, ADR-044, KU-037)
+
+- **Protocol gap.** Heimdall v2.1.0 never implemented the Odin session commands
+  `0x64/0x01` (flash count reset), `0x64/0x07` (erase userdata = factory reset),
+  `0x6a` (dynamic-partition pre-flight), or `0x69` (protocol v4 secure-download
+  auth). Published protocol references (samsung-loki docs, odin4 THOR_PROTOCOL,
+  rodin, Thor, samloader-rs) document all four. Odin flashes `super` as 300+
+  sequences, so the HF-0003 "~90 MiB / 3-sequence" wall has no protocol basis
+  and is tracked as KU-037 until real A06 runs with the extended build say why.
+- **Extended tool.** The local Heimdall v2.1.0 source
+  (`C:/Users/kkc36/cairn-tools/heimdall2-src`) is built with the HF-0006 patch
+  (`cairn-tools/patch_heimdall_hf0006.py`): a new `erase-userdata` action,
+  flash-count reset per sequence (`HEIMDALL_HF_RESET_FC`), env overrides
+  `HEIMDALL_HF_PACKET_SIZE` / `HEIMDALL_HF_SEQ_LEN`, protocol-version print,
+  timing trace (`HEIMDALL_HF_TRACE`), and a `libusb_clear_halt` on bulk pipe
+  stalls (-9). It builds and its `version`/`help` output is checked; no
+  hardware result is claimed yet.
+- **Cairn capability.** `HeimdallTool.erase_userdata()` requires exit 0 and the
+  confirmation line (an older build prints help and exits 0). `wipe_samsung()`
+  reuses the Samsung gate stack (pinned version, exact wipe consent sentence,
+  Samsung approval token for real runs, SR-001/SR-021/SR-022/SR-023, live-PIT
+  digest, hash-chained journal) and journals V0 evidence (erase confirmation, no
+  read-back); `cairn samsung wipe --plan ... --simulate|--real` is the CLI.
+  FRP is never bypassed: if the device asks for the old Google account after
+  the erase, Cairn stops.
+- **Tests.** `tests/test_samsung_wipe.py` covers simulated flow and journal V0,
+  refusal on missing/paraphrased consent, PIT mismatch, real-without-token,
+  simulated-transport-with-real, the confirmation-line requirement, and the
+  pinned-version mismatch. Full local result: 835 passed / 7 skipped.
 
 ## 12. Working agreements
 
