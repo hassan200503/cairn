@@ -196,6 +196,40 @@ def test_wipe_refuses_mismatched_heimdall_version(tmp_path: Path) -> None:
         )
 
 
+def test_wipe_cli_simulate_with_pit_does_not_touch_a_device(tmp_path: Path, capsys) -> None:
+    from cairn.cli import EXIT_OK, main
+    from cairn.samsung.plan import write_plan
+
+    plan = _plan(tmp_path)
+    plan_path = tmp_path / "plan.json"
+    write_plan(plan, plan_path)
+    pit_path = tmp_path / "pit.txt"
+    pit_path.write_text((FIXTURES / "a06_pit.txt").read_text(encoding="utf-8"), encoding="utf-8")
+    rc = main(
+        [
+            "samsung",
+            "wipe",
+            "--plan",
+            str(plan_path),
+            "--heimdall",
+            str(tmp_path / "heimdall.exe"),
+            "--pit",
+            str(pit_path),
+            "--simulate",
+            "--journal",
+            str(tmp_path / "cli.jsonl"),
+            "--consent",
+            CONSENT,
+            "--device-model",
+            "SM-A065F",
+            "--device-binary-floor",
+            "5",
+        ]
+    )
+    assert rc == EXIT_OK
+    assert "SIMULATED" in capsys.readouterr().out
+
+
 def test_wipe_plan_hash_covers_model_and_csc(tmp_path: Path) -> None:
     plan = _plan(tmp_path)
     other = SamsungFlashPlan(

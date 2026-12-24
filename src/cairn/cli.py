@@ -1543,6 +1543,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="send the erase-userdata command to the connected device",
     )
     samsung_wipe.add_argument(
+        "--pit",
+        type=Path,
+        help="digest-verified PIT dump (cairn samsung pit output); required with --real "
+        "so the erase is the Download-Mode entry's first session (HF-0002)",
+    )
+    samsung_wipe.add_argument(
         "--journal", type=Path, required=True, help="write-ahead journal path for this run"
     )
     samsung_wipe.add_argument(
@@ -4964,13 +4970,30 @@ def _samsung_wipe(args: argparse.Namespace, command: str) -> int:
     live_pit: Pit | None = None
     pit_digest_check = False
     if args.real:
+        if args.pit is None:
+            print(
+                f"{command}: --real requires --pit with a saved PIT dump; on this device "
+                "class a second session in one Download-Mode entry fails the handshake "
+                "(HF-0002), so the erase must be the entry's first action. Read the PIT "
+                "in its own entry with `cairn samsung pit > pit.txt` first.",
+                file=sys.stderr,
+            )
+            return EXIT_USAGE
         try:
             tool.require_pinned_version()
-            live_pit = tool.print_pit()
-            pit_digest_check = True
-        except (ToolError, ConfigurationError, ProtocolError) as exc:
-            print(f"{command}: {exc}", file=sys.stderr)
+            pinned = parse_pit_text(args.pit.read_text(encoding="utf-8"))
+        except (ToolError, ConfigurationError, OSError, ValueError) as exc:
+            print(f"{command}: --pit could not be read: {exc}", file=sys.stderr)
             return EXIT_FAILED
+        if pinned.digest() != plan.pit_sha256:
+            print(
+                f"{command}: --pit digest does not match the plan's pit_sha256; refusing "
+                "to wipe against a foreign PIT",
+                file=sys.stderr,
+            )
+            return EXIT_FAILED
+        live_pit = pinned
+        pit_digest_check = True
 
     try:
         result = wipe_samsung(
