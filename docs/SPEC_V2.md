@@ -633,6 +633,16 @@ explainer and catalog assistant:
 - have output validated against structured findings;
 - are advisory only.
 
+**Implementation (ADR-041):** `cairn.advisor` provides the advisory explainer used
+by `POST /api/advisor` and the Workbench Advisor page. It builds bounded, scrubbed
+facts, calls an operator-configured OpenAI-compatible chat endpoint when
+`CAIRN_LLM_BASE_URL` and `CAIRN_LLM_MODEL` are set, and validates the reply
+against the exact draft schema, allowed citations from the supplied facts, and
+the verification-level wording rule. Invalid, oversized, or ungrounded model
+replies are discarded for deterministic safety guidance. The advisor never
+receives tools, never approves or executes a write, and never changes a safety
+verdict or plan.
+
 ---
 
 ## 6. Device state machines

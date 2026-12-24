@@ -101,12 +101,19 @@ try {
   await page.getByText("Samsung detection").waitFor({ timeout: 15000 });
   await page.screenshot({ path: path.join(outDir, "ui-devices.png") });
 
+  await page.getByRole("button", { name: "Advisor", exact: true }).click();
+  await page.getByRole("heading", { name: "Advisor", exact: true }).waitFor();
+  await page.getByText("Advisor boundary").waitFor();
+  await page.screenshot({ path: path.join(outDir, "ui-advisor.png") });
+
   await page.getByRole("button", { name: "About", exact: true }).click();
   await page.getByRole("heading", { name: "About Cairn", exact: true }).waitFor();
   await page.getByText("Verification levels").waitFor();
   await page.screenshot({ path: path.join(outDir, "ui-about.png") });
 
-  console.log("screenshots written: ui-overview, ui-artifacts, ui-samsung, ui-devices, ui-about");
+  console.log(
+    "screenshots written: ui-overview, ui-artifacts, ui-samsung, ui-devices, ui-advisor, ui-about",
+  );
 } finally {
   if (browser) await browser.close();
   if (server && server.exitCode === null) {

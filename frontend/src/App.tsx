@@ -3,6 +3,7 @@ import { usePolicy } from "./hooks";
 import { Icon } from "./icons";
 import { NAV_GROUPS, PAGE_LABELS, isPageId, type PageId } from "./nav";
 import { AboutPage } from "./pages/About";
+import { AdvisorPage } from "./pages/Advisor";
 import { ApprovalsPage } from "./pages/Approvals";
 import { ArtifactsPage } from "./pages/Artifacts";
 import { AvbPage, CatalogPage, RollbackPage, VabPage } from "./pages/Checks";
@@ -39,6 +40,8 @@ function renderPage(page: PageId, navigate: (page: PageId) => void) {
       return <ApprovalsPage />;
     case "samsung":
       return <SamsungPage />;
+    case "advisor":
+      return <AdvisorPage />;
     case "about":
       return <AboutPage />;
     case "avb":
@@ -136,7 +139,7 @@ export default function App() {
               <span className="status-dot" />
               <strong>Local workbench</strong>
             </div>
-            <p>Loopback only. No telemetry. No cloud dependency.</p>
+            <p>Loopback only. No telemetry. Requires no cloud; the AI advisor is optional and advisory.</p>
             <div className="foot-chips">
               <span>ADR-027</span>
               <span>ADR-031</span>

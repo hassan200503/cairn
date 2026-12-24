@@ -4,6 +4,21 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project aims to
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Advisory AI explainer (`cairn.advisor`, ADR-041, SR-020 implementation):
+  `POST /api/advisor` and a Workbench Advisor page explain jobs and answer
+  questions. The advisor has no tool access and never influences the write path.
+  It sends only bounded, scrubbed facts to an optional OpenAI-compatible endpoint
+  configured with `CAIRN_LLM_BASE_URL`, `CAIRN_LLM_MODEL`, `CAIRN_LLM_API_KEY`,
+  and `CAIRN_LLM_TIMEOUT_S`, validates the exact draft schema, accepts citations
+  only from supplied facts, rejects unlevelled "verified" wording, and falls back
+  to deterministic safety guidance on any failure or when no model is configured.
+- Workbench Advisor page and refreshed `ui-advisor.png` screenshot; browser E2E
+  now checks the Advisor page.
+
 ## [0.3.2] - 2026-12-23
 
 ### Added

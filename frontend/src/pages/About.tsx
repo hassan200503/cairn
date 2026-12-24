@@ -42,7 +42,10 @@ export function AboutPage() {
               ["Version", state?.version ?? "—"],
               ["Platform", state?.platform ?? "—"],
               ["Python", state?.python ?? "—"],
-              ["Loopback only", "Yes. No telemetry and no cloud dependency."],
+              [
+                "Loopback only",
+                "Yes. No telemetry. Works without cloud. The optional AI advisor sends scrubbed facts to the endpoint you configure and is advisory only.",
+              ],
             ]}
           />
         </Card>

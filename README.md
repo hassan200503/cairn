@@ -27,11 +27,13 @@ loopback-only React workbench, and a per-user Windows installer.
 </p>
 <p align="center"><em>The Cairn Workbench v0.3.2 with the one-click synthetic demo preflight (simulator-only by default).</em></p>
 
-**Current release: v0.3.2 (alpha).** The preflight → plan → safety gate → approve
-→ journaled execute pipeline is implemented and tested, as are the recovery kit, the
-resumable wizard, the service/job layer, the React workbench with uploads, approvals,
-devices, live jobs, browser E2E, a gated real fastboot transport, and a gated Samsung
-Download Mode path with its own bound approval token (ADR-039).
+**Current release: v0.3.2 (alpha), plus the advisory AI explainer slice.** The
+preflight → plan → safety gate → approve → journaled execute pipeline is
+implemented and tested, as are the recovery kit, the resumable wizard, the
+service/job layer, the React workbench with uploads, approvals, devices, live
+jobs, the optional advisory AI explainer (ADR-041), browser E2E, a gated real
+fastboot transport, and a gated Samsung Download Mode path with its own bound
+approval token (ADR-039).
 **Cairn is not yet supported for general real-device flashing.** See
 [Deployment readiness](#deployment-readiness) for the exact remaining gates.
 
@@ -68,6 +70,10 @@ guess:
   makes resume deterministic and never re-runs an interrupted reboot blindly.
 - **Check recovery first.** Critical partitions are backed up into an encrypted,
   device-bound vault, and recovery readiness is a gate before wipe or relock.
+- **Explain without authority.** An optional AI advisor explains results and job
+  failures in plain language. It has no tool access, never influences the write
+  path, validates model replies against the supplied facts, and falls back to
+  deterministic safety guidance when no model is configured (ADR-041, SR-020).
 
 Cairn does not promise that nothing can go wrong. It promises to **fail safe, not
 fail never**, and to never hide which of the two happened.
@@ -80,7 +86,7 @@ intentionally gated on the items below.
 
 | Area | State in v0.3.2 | What remains before full deployment |
 | --- | --- | --- |
-| Local workbench and demo | Ready for evaluation; simulator-only by default, with uploads, approvals, devices, Samsung flow, job progress/cancel, and an opt-in real path gated by local policy (ADR-037..040) | Full per-check explainer/link model; desktop shell; supported real flashing still waits on the safety gates |
+| Local workbench and demo | Ready for evaluation; simulator-only by default, with uploads, approvals, devices, Samsung flow, job progress/cancel, an advisory AI explainer (ADR-041), and an opt-in real path gated by local policy (ADR-037..040) | Link model and per-check knowledge base; desktop shell; supported real flashing still waits on the safety gates |
 | CLI diagnostics, planning, AVB, rollback, VAB, recovery | Implemented and tested; read-only on real devices | Real vendor package corpus and golden plans; nested factory-zip support (KU-026); slot/retrofit modeling (KU-028) |
 | Safety catalog | Strict schema, bounds, HMAC signing, and rotation tests implemented | Populate with real packages and scrubbed device probes; bind remaining safety inputs (KU-031) |
 | Real fastboot writes | Implemented behind the full gate stack (`cairn execute --real`, ADR-032) | KU-032 external crypto and safety reviews; real M6 recovery drill; hardware-bound key anchor (KU-029); generic/OEM rollback policy (KU-030) |
@@ -139,6 +145,10 @@ never touches a real device.
 | --- | --- |
 | <img src="docs/screenshots/ui-devices.png" alt="Cairn Workbench devices page with simulated Samsung detection" width="420"> | <img src="docs/screenshots/ui-about.png" alt="Cairn Workbench About page with policy and verification levels" width="420"> |
 | Fastboot listing and Samsung detection are read-only; only opaque IDs and serial hashes leave the service. | The About page states the build, local policy, and the V0–V3 verification levels. |
+
+| Advisor — optional AI explanation with no tools | Boundary and fallback |
+| --- | --- |
+| <img src="docs/screenshots/ui-advisor.png" alt="Cairn Workbench Advisor page with job selector, question box, and boundary card" width="420"> | The advisor has no tool access and never influences the write path. Without a configured model it returns deterministic safety guidance; `CAIRN_LLM_BASE_URL` and `CAIRN_LLM_MODEL` enable the optional model. |
 
 The CLI renders the same safety model and evidence. `cairn wizard` runs the
 read-only preflight stages; `cairn plan` prints a vendor-order dry run plus a separate
@@ -218,7 +228,27 @@ cairn ui
 The server binds to loopback only. Click **Run demo preflight** on the overview to
 generate a clearly labelled synthetic package, hash index, and probe transcript and
 run the read-only wizard through the same service layer as the CLI. The workbench
-has no real-device write path.
+has no real-device write path unless the local operator explicitly enables it
+(ADR-040).
+
+### Optional AI advisor
+
+The **Advisor** page explains a job or answers a question. It is advisory only:
+no tools, no approval authority, and no write-path influence (ADR-041). It works
+without a model by returning deterministic safety guidance. To enable a model,
+set an OpenAI-compatible endpoint and model:
+
+```console
+export CAIRN_LLM_BASE_URL=https://api.example.com/v1   # https, or http for loopback
+export CAIRN_LLM_MODEL=your-model-name
+export CAIRN_LLM_API_KEY=...                            # only if the endpoint needs it
+cairn ui
+```
+
+The service scrubs host paths and credential-like keys, bounds the facts, sends
+only the bounded question/facts JSON, and validates the reply against an exact
+JSON schema. Replies with unknown citations or unlevelled "verified" wording are
+discarded for deterministic guidance. The default install has no cloud dependency.
 
 A read-only CLI tour:
 
@@ -368,7 +398,8 @@ Safety properties that are tested, not just claimed:
 | Super-metadata parser | Implemented; differentially tested against pinned-source AOSP `lpmake` |
 | Resumable preflight wizard | Implemented; read-only stages with strict sessions |
 | Application service layer and durable job queue | Implemented; SQLite store, worker pool, per-device locks, SSE events (ADR-035) |
-| React workbench (`cairn ui`) | Implemented; loopback-only, simulator-only by default, uploads/artifacts workspace, approvals, devices, Samsung flow, job progress/cancel, opt-in real policy, one-click demo preflight, committed browser E2E (ADR-036..040) |
+| React workbench (`cairn ui`) | Implemented; loopback-only, simulator-only by default, uploads/artifacts workspace, approvals, devices, Samsung flow, job progress/cancel, advisory AI explainer page, opt-in real policy, one-click demo preflight, committed browser E2E (ADR-036..041) |
+| Advisory AI explainer | Implemented; optional OpenAI-compatible endpoint, scrubbed bounded facts, strict schema/citation validation, deterministic fallback, no tool access, no write-path influence (ADR-041, SR-020) |
 | Samsung Download Mode path | Detect, PIT, package inspection, plan, bound approval token (KU-036 closed), simulator, and gated real execute (ADR-033/034/039); HF-0001–HF-0003 and HF-0005, plus HF-0004 (A05, ADB mode only) |
 | Windows installer | Implemented; per-user, unsigned (KU-034) |
 | Supported real-device flashing | **Gated** on KU-032, M6 hardware evidence, catalog corpus, and M7 pilot |
@@ -399,10 +430,11 @@ src/cairn/
   jobs/          durable SQLite job store, worker pool, per-device locks, SSE events
   ui/            loopback-only HTTP adapter, token-protected API, SSE, static React build
   sim/           transcript schema, recorder/replayer, fault-injecting fastboot simulator
+  advisor/       advisory-only AI explainer with no tools and no write-path influence (ADR-041)
 frontend/        React 19 + Vite 8 + TypeScript 7 workbench source (ADR-036)
 docs/            specification, safety rules, ADRs, unknowns, hardware findings, runbooks
 tools/           mutation harness, installer build, AOSP oracle builders
-tests/           801 tests with scrubbed fixtures, golden oracles, and crash coverage
+tests/           817 tests (810 passed, 7 environment skips locally) with scrubbed fixtures, golden oracles, and crash coverage
 ```
 
 The main design rule is separation of authority:
@@ -421,7 +453,7 @@ The main design rule is separation of authority:
   them implicitly (ADR-035).
 
 Release and design decisions are recorded in [DECISIONS.md](docs/DECISIONS.md)
-(ADR-001 through ADR-040).
+(ADR-001 through ADR-041).
 
 ## Development
 
@@ -479,7 +511,7 @@ and is exactly what the recovery vault and drill exist for.
 | [docs/STATE.md](docs/STATE.md) | canonical current state, blockers, and next steps — start here |
 | [docs/SPEC_V2.md](docs/SPEC_V2.md) | the reviewed v2 specification |
 | [docs/SAFETY_RULES.md](docs/SAFETY_RULES.md) | every rule, its tri-state defaults, and sources |
-| [docs/DECISIONS.md](docs/DECISIONS.md) | architecture decision records (ADR-001–ADR-036) |
+| [docs/DECISIONS.md](docs/DECISIONS.md) | architecture decision records (ADR-001–ADR-041) |
 | [docs/KNOWN_UNKNOWNS.md](docs/KNOWN_UNKNOWNS.md) | unresolved facts and what would resolve them |
 | [docs/FLASH_RUNBOOK.md](docs/FLASH_RUNBOOK.md) | operating procedure for a gated real flash |
 | [docs/EXECUTION_PLAN.md](docs/EXECUTION_PLAN.md) | workstreams, gates, definition of done |

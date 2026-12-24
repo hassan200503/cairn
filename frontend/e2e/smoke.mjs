@@ -185,6 +185,7 @@ try {
     ["Catalog", "Catalog"],
     ["Recovery Kit", "Recovery Kit"],
     ["Samsung Flash", "Samsung Flash"],
+    ["Advisor", "Advisor"],
     ["About", "About Cairn"],
     ["Execute (SIM) SIM", "Execute (SIM)"],
   ]) {

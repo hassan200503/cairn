@@ -26,6 +26,7 @@ from typing import Any
 from cairn import __version__
 from cairn.adapters.fastboot import FastbootClient, ProbeResult
 from cairn.adapters.prepare import PrepareError, prepare_fastboot
+from cairn.advisor import AdvisorError, AdvisorService
 from cairn.approval.binding import ApprovalError, ApprovalInputs, ToolBinding
 from cairn.approval.device import (
     build_device_binding,
@@ -594,6 +595,22 @@ def _execute(
 def _policy(policy: RealExecutionPolicy | None) -> dict[str, object]:
     active = policy if policy is not None else RealExecutionPolicy.from_env()
     return {"real_execution": active.to_dict()}
+
+
+def _advisor(body: dict[str, Any]) -> dict[str, object]:
+    action = str(_require(body, "action"))
+    try:
+        service = AdvisorService()
+        if action == "status":
+            return service.status()
+        if action == "explain":
+            facts = body.get("facts")
+            if facts is not None and not isinstance(facts, Mapping):
+                raise ServiceError("facts must be a JSON object")
+            return service.explain(str(_require(body, "question")), facts)
+    except AdvisorError as exc:
+        raise ServiceError(str(exc), status=400) from exc
+    raise ServiceError("unknown advisor action; use status, explain, or explain_job", status=400)
 
 
 def _avb(body: dict[str, Any]) -> dict[str, object]:
@@ -1764,6 +1781,7 @@ _ENDPOINTS: dict[tuple[str, str], Callable[[dict[str, Any]], dict[str, object]]]
     ("POST", "vab"): _vab,
     ("POST", "catalog"): _catalog,
     ("POST", "recovery"): _recovery,
+    ("POST", "advisor"): _advisor,
 }
 
 

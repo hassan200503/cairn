@@ -22,6 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import SplitResult, parse_qs, urlsplit
 
+from cairn.advisor import AdvisorError, AdvisorService
 from cairn.core.errors import CairnError
 from cairn.jobs import TERMINAL_STATES, JobManager, JobState, JobStore
 from cairn.service.app import ServiceError, dispatch, submit_job
@@ -379,6 +380,37 @@ class _Handler(BaseHTTPRequestHandler):
             return
         self._send_json(404, {"error": "not found"})
 
+    def _post_advisor(self, body: dict[str, object]) -> None:
+        if body.get("action") != "explain_job":
+            status, payload = dispatch(
+                "POST",
+                "advisor",
+                body,
+                artifacts=self._artifacts(),
+                policy=getattr(self.server, "real_policy", None),
+            )
+            self._send_json(status, payload)
+            return
+        jobs = self._jobs()
+        if jobs is None:
+            self._send_json(503, {"error": "the job manager is not running"})
+            return
+        job_id = body.get("job_id")
+        if not isinstance(job_id, str) or not job_id.strip():
+            self._send_json(400, {"error": "explain_job requires a job_id string"})
+            return
+        job = jobs.get_job(job_id.strip())
+        if job is None:
+            self._send_json(404, {"error": f"unknown job {job_id}"})
+            return
+        events = [event.to_dict() for event in jobs.list_events(job.id, limit=500)]
+        try:
+            payload = AdvisorService().explain_job(job.to_dict(), events)
+        except AdvisorError as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        self._send_json(200, payload)
+
     def _post_jobs(self, body: dict[str, object]) -> None:
         jobs = self._jobs()
         if jobs is None:
@@ -582,6 +614,9 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if name == "demo":
             self._serve_demo()
+            return
+        if name == "advisor":
+            self._post_advisor(body)
             return
         if name == "jobs":
             self._post_jobs(body)

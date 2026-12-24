@@ -930,3 +930,32 @@ verification level are always explicit (`SIMULATED` or `V0`). Enabling the polic
 is the operator's explicit risk decision, not a supported configuration while
 KU-032 remains open.
 
+## ADR-041 - Advisory AI explainer stays outside the write path
+
+Date: 2026-12-24
+
+**Context.** Operators asked for an AI brain that could diagnose failures and
+explain what to do next. SPEC_V2 §5.4 and AGENTS.md rule 8 allow only an advisory
+assistant: device strings, logs, release notes, and package metadata are untrusted
+input; LLM components have no tool access and never influence the write path.
+An autonomous model that invokes tools or approves writes would violate the
+product's fail-safe promise.
+
+**Decision.** `cairn.advisor` is a bounded advisory layer with no tool access,
+no imports from write transports, and no authority over plans, verdicts, approval,
+or execution. It accepts a question and optional facts (or a sanitized job record),
+scrubs paths, long tokens, and credential-like keys, bounds depth and size, and
+optionally calls an OpenAI-compatible chat endpoint configured only through
+`CAIRN_LLM_BASE_URL`, `CAIRN_LLM_MODEL`, `CAIRN_LLM_API_KEY`, and
+`CAIRN_LLM_TIMEOUT_S`. Non-loopback endpoints require HTTPS. The model reply is
+treated as untrusted JSON: strict schema, bounded text, citations only from the
+facts, and no unlevelled "verified" claim. Any failure produces deterministic
+safety guidance instead. The Workbench Advisor page and `POST /api/advisor`
+expose status, question/answer, and job explanation; they add no write action.
+
+**Consequences.** The default build still has no cloud dependency and works
+offline. Model use is an explicit operator configuration, and even a configured
+model cannot mark a check TRUE or authorize a flash. Job explanation reads only
+the job record and event metadata, never raw device serials or host paths. The
+advisor is not a safety control and carries no verification level.
+

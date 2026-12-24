@@ -10,38 +10,21 @@ Everything here is verifiable against the repository. If a claim in this file
 cannot be checked from the code, the tests, the fixtures, or a cited source, it
 does not belong here; it belongs in [`KNOWN_UNKNOWNS.md`](KNOWN_UNKNOWNS.md).
 
-**Last updated:** 2026-12-22, after v0.3.1: two read-only hardware findings were
-added (HF-0004 Galaxy A05 in ADB mode; HF-0005 A06 PIT read after the documented
-WinUSB driver swap). v0.3.1 release preparation (refreshed README/screenshots,
-version bump, and installer rebuild on top of the Phase 1b follow-up) is the
-last code release. The
-real fastboot transport (ADR-032) and the Samsung Heimdall path (ADR-033/034,
-HF-0001–HF-0003, HF-0005, plus the HF-0004 ADB-mode observation of a Galaxy A05)
-are committed. Phase 0 fixed the executor's real-run completion
-reason to report V0 instead of a false V2, made every transport declare
-`simulated` and made the executor refuse a contradictory request/transport pair,
-removed the raw serial from the UI probe response, fixed the UI execute error
-panel, and added loopback Host/Origin checks, an injected request token, CSP and
-security headers to the local dashboard. Phase 1a extracted the endpoint
-operations into `cairn.service.app` (ADR-035), added the stdlib SQLite
-`cairn.jobs` store with an in-process worker pool, per-device locks, and an SSE
-job stream. Phase 1b replaced the single-file dashboard with a React 19 + Vite 8
-+ TypeScript 7 workbench built from `frontend/` into `src/cairn/ui/static/`
-(ADR-036), moved the injected token into a meta element, tightened CSP to
-`script-src 'self'`, added path-contained asset serving, and exposed a guided
-overview, dedicated check pages, and a live job timeline. The follow-up added a
-one-click synthetic demo preflight (`POST /api/demo` plus the Overview control)
-and a committed Playwright-core browser smoke (`frontend/e2e/smoke.mjs`) in CI.
-The Windows installer was rebuilt for 0.3.1 (`CairnSetup-0.3.1.exe`, unsigned) as a
-PyInstaller onedir bundle and smoke-tested on loopback: bundled UI assets,
-`/api/demo`, `/api/wizard` simulated stages, and the browser smoke all pass from the
-packaged binary. Frozen dispatch uses a hidden launcher flag instead of `python -m`,
-which PyInstaller does not support. The KU-032 external
-crypto/safety reviews remain open; real-device use before them is the operator's
-explicit risk decision, not a supported configuration. All checks green:
-764 passed / 7 skipped, ruff/mypy/format clean; the mutation harness remains 48/48 from
-the prior slice and was not rerun because no safety-rule or approval-binding logic
-changed.
+**Last updated:** 2026-12-24, after v0.3.2 and the advisory AI explainer slice
+(ADR-041). The latest release is v0.3.2 (Workbench 2.0, approvals, default-off
+real policy, tag-triggered release workflow, 66/66 mutants killed). The advisor
+slice adds `cairn.advisor`, `POST /api/advisor`, the Workbench Advisor page,
+prompt-injection/validation tests, and refreshed docs and screenshots. It is
+advisory only: no tool access, no write-path influence, no authority over plans,
+verdicts, approvals, or execution. The prior v0.3.1/v0.3.2 history (Phase 0–4,
+real fastboot transport ADR-032, Samsung Heimdall path ADR-033/034, HF-0001–HF-0005,
+service/job layer ADR-035, React workbench ADR-036, artifacts ADR-038, Samsung
+approval ADR-039, local real-execution policy ADR-040) remains as recorded below.
+The KU-032 external crypto/safety reviews remain open; real-device use before them
+is the operator's explicit risk decision, not a supported configuration. All
+checks green after the advisor slice: 810 passed / 7 skipped, ruff/mypy/format
+clean; the mutation harness was not rerun because no safety-rule or
+approval-binding logic changed.
 
 **How to maintain it:** update this file in the *same commit* as the code change
 it describes. If a slice changes what is implemented, this file changes with it.
@@ -54,7 +37,7 @@ If it gets stale, the next model will trust it and be wrong.
 1. [`STATE.md`](STATE.md) — this file.
 2. [`SPEC_V2.md`](SPEC_V2.md) — the reviewed v2 specification.
 3. [`SAFETY_RULES.md`](SAFETY_RULES.md) — rule IDs, defaults, provenance requirements.
-4. [`DECISIONS.md`](DECISIONS.md) — architecture decision records (ADR-001 … ADR-036).
+4. [`DECISIONS.md`](DECISIONS.md) — architecture decision records (ADR-001 … ADR-041).
 5. [`KNOWN_UNKNOWNS.md`](KNOWN_UNKNOWNS.md) — everything not yet known.
 6. [`EXECUTION_PLAN.md`](EXECUTION_PLAN.md) — workstreams T01…T33.
 7. [`ROADMAP.md`](ROADMAP.md) — milestones M0…M12.
@@ -102,6 +85,7 @@ src/cairn/
   rollback/      rollback oracle plus vendor-specific device stored-index reader
   safety/        safety rule engine and override policy
   sim/           transcript schema, recorder/replayer, fault-injecting fastboot simulator
+  advisor/       advisory-only AI explainer with no tools and no write-path influence (ADR-041)
   wizard/        resumable read-only preflight stages, strict session persistence, rendering
   executor/      simulator + gated real fastboot transports, hash-chained write-ahead journal
   recovery/      encrypted device-bound vault, SR-008/SR-009 asset checks, M6 drill
@@ -449,14 +433,16 @@ Local baseline at the time of writing:
 uv run ruff format --check .   # clean
 uv run ruff check .            # clean
 uv run mypy src                # clean
-uv run pytest -q               # 764 passed, 7 skipped
+uv run pytest -q               # 810 passed, 7 skipped (817 tests)
 ```
 
-The 764-test baseline above was confirmed locally on 2026-12-22 after the frozen
-simulator-dispatch tests for v0.3.1; the prior 759 baseline included the
-one-click demo preflight, and the prior 758 baseline was Phase 1b (React
-workbench shell, asset serving, tightened CSP). CI also runs the browser E2E
-job, which is green on `main` alongside the other eight jobs.
+The 810-passed baseline was confirmed locally on 2026-12-24 after the advisory
+AI explainer slice (9 new tests in `tests/test_advisor.py`). The prior 764-test
+baseline was v0.3.1; the prior 759 baseline included the one-click demo
+preflight, and the prior 758 baseline was Phase 1b (React workbench shell, asset
+serving, tightened CSP). The prior v0.3.2 baseline was 801 passed / 7 skipped.
+CI also runs the browser E2E job, which is green on `main` alongside the other
+eight jobs.
 
 The seven local skips are environmental, not gaps in coverage:
 
@@ -840,6 +826,38 @@ execute path exists now, disabled by default.)
 Still open: the safety gates in §11a (G0, KU-032, real M6 drill, KU-029, KU-031,
 KU-016, KU-026, KU-028, KU-034, M9 second model, M7). The UI is not a supported
 real-flashing configuration while those remain open.
+
+## 11c. Advisory AI explainer (2026-12-24, ADR-041)
+
+- **Module.** `cairn.advisor` is a separate advisory layer. It has no tool access,
+  no imports from write transports, and no authority over plans, verdicts,
+  approvals, or execution. `AdvisorService.status()`, `explain()`, and
+  `explain_job()` return dict payloads with `advisory_only=true`, `tool_access=false`,
+  `influences_write_path=false`, and the SR-020/ADR-041 boundary statement.
+- **Configuration.** Optional OpenAI-compatible endpoint via
+  `CAIRN_LLM_BASE_URL`, `CAIRN_LLM_MODEL`, `CAIRN_LLM_API_KEY`, and
+  `CAIRN_LLM_TIMEOUT_S`. Non-loopback URLs require HTTPS; URL credentials, queries,
+  and fragments are refused. With no endpoint configured, the default remains
+  offline and deterministic.
+- **Input hygiene.** Facts and job records are bounded by depth, item count, and
+  byte size. Credential-like keys and any key ending in `_key` are dropped; host
+  paths and long tokens are redacted from strings before they can reach a model.
+  Device/log text is explicitly labelled untrusted data in the system prompt, and
+  no prompt-injection test can add a tool or alter the write path.
+- **Output validation.** The model must return the exact draft schema. Lists are
+  bounded, citations must appear in the supplied facts (or be the static SR-020 /
+  ADR-041 references), and any unlevelled "verified" wording rejects the reply.
+  Transport, JSON, schema, size, or citation failure falls back to deterministic
+  safety guidance with the reason recorded; the unsafe/model text is discarded.
+- **Surfaces.** `POST /api/advisor` supports `status`, `explain`, and (owned by the
+  local server so it can read the job queue) `explain_job`. The Workbench Advisor
+  page shows the model status, boundary card, question box, job selector, and the
+  validated answer. Browser E2E checks the page renders. No CLI command was added
+  in this slice; the endpoint and page are the operator surface.
+- **Tests.** `tests/test_advisor.py` covers disabled/configured status, URL rules,
+  credential/path scrubbing, injection text staying data, exact schema and citation
+  validation, unlevelled wording rejection, deterministic fallbacks, job-context
+  scrubbing, and the HTTP job endpoint.
 
 ---
 

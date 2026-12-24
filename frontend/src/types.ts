@@ -325,6 +325,35 @@ export interface SamsungApprovalResult {
   error?: string;
 }
 
+export interface AdvisorStatus {
+  configured: boolean;
+  provider: string;
+  model: string | null;
+  endpoint: string | null;
+  api_key_set: boolean;
+  env_vars: string[];
+  guidance: string;
+  advisory_only: boolean;
+  tool_access: boolean;
+  influences_write_path: boolean;
+  boundary: string;
+}
+
+export interface AdvisorAnswer {
+  mode: "model" | "deterministic";
+  advisory_only: boolean;
+  tool_access: boolean;
+  influences_write_path: boolean;
+  boundary: string;
+  model: string | null;
+  fallback_reason: string | null;
+  summary: string;
+  observations: string[];
+  recommended_checks: string[];
+  questions_for_operator: string[];
+  citations: string[];
+}
+
 export interface SamsungExecuteResult {
   simulated?: boolean;
   mode?: string;

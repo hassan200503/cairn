@@ -347,6 +347,14 @@ override.
 **Test:** prompt injection in a device string; injected log line; fabricated finding
 in release notes.
 
+**Implementation (ADR-041, 2026-12-24):** the advisory explainer
+(`cairn.advisor`) is separate from the write path. It sends only bounded, scrubbed
+facts to an optional OpenAI-compatible endpoint, has no tool access, validates the
+model reply against the exact schema, accepts citations only from the supplied
+facts, rejects unlevelled "verified" wording, and falls back to deterministic
+guidance on any failure. Tests and mutation review cover prompt injection,
+fabricated citations, credential/path scrubbing, and schema violations.
+
 ### SR-021 - Samsung recovery path
 
 **Condition:** a recovery path is reachable, or the operator explicitly accepts

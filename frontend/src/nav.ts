@@ -14,6 +14,7 @@ export type PageId =
   | "devices"
   | "approvals"
   | "samsung"
+  | "advisor"
   | "jobs"
   | "execute"
   | "about";
@@ -59,6 +60,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { id: "devices", label: "Devices", icon: "device" },
       { id: "approvals", label: "Approvals", icon: "shield" },
       { id: "samsung", label: "Samsung Flash", icon: "terminal" },
+      { id: "advisor", label: "Advisor", icon: "spark" },
       { id: "jobs", label: "Jobs", icon: "jobs" },
       { id: "execute", label: "Execute (SIM)", icon: "execute" },
     ],
@@ -83,6 +85,7 @@ export const PAGE_LABELS: Record<PageId, string> = {
   devices: "Devices",
   approvals: "Approvals",
   samsung: "Samsung Flash",
+  advisor: "Advisor",
   jobs: "Jobs",
   execute: "Execute (SIM)",
   about: "About Cairn",
