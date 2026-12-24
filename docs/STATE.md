@@ -948,8 +948,12 @@ real-flashing configuration while those remain open.
   flash-count reset per sequence (`HEIMDALL_HF_RESET_FC`), env overrides
   `HEIMDALL_HF_PACKET_SIZE` / `HEIMDALL_HF_SEQ_LEN`, protocol-version print,
   timing trace (`HEIMDALL_HF_TRACE`), and a `libusb_clear_halt` on bulk pipe
-  stalls (-9). It builds and its `version`/`help` output is checked; no
-  hardware result is claimed yet.
+  stalls (-9). A second env-gated mode (`HEIMDALL_HF_ODIN_STYLE`) follows the
+  odin4 reference loop exactly (no ZLP before each part, ZLP before the
+  end-sequence command only), and `HEIMDALL_HF_RESET_FC_FILE` sends the
+  post-file flash-count reset Odin sends. The reference diff is kept at
+  `C:/Users/kkc36/cairn-tools/heimdall_hf0006.patch`. It builds and its
+  `version`/`help` output is checked; no hardware result is claimed yet.
 - **Cairn capability.** `HeimdallTool.erase_userdata()` requires exit 0 and the
   confirmation line (an older build prints help and exits 0). `wipe_samsung()`
   reuses the Samsung gate stack (pinned version, exact wipe consent sentence,
