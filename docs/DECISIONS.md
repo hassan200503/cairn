@@ -986,7 +986,10 @@ output shapes to stable codes (`TRANSFER_BUDGET_EXCEEDED`,
 `SIZE_CHECK_OVERFLOW`, `DEVICE_NOT_DETECTED`, `USB_TRANSFER_TIMEOUT`,
 `UNKNOWN_FAILURE`), each with a next safe action and its HF citation; the
 executor stores the diagnosis in the `step_failed` journal record and in the
-error, and `cairn samsung diagnose` classifies a saved log offline.
+error, and `cairn samsung diagnose` classifies a saved log offline. The service
+layer exposes the same analysis as `POST /api/samsung` action `budget` and
+inside plan payloads, and the Workbench Samsung page shows it read-only with an
+already-flashed input so the operator can follow the session cadence by click.
 
 **Consequences.** A plan with super or userdata in its write set now fails fast
 with the HF-0003 route instead of exhausting a session. The budget is a

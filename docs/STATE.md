@@ -26,7 +26,7 @@ service/job layer ADR-035, React workbench ADR-036, artifacts ADR-038, Samsung
 approval ADR-039, local real-execution policy ADR-040) remains as recorded below.
 The KU-032 external crypto/safety reviews remain open; real-device use before them
 is the operator's explicit risk decision, not a supported configuration. All
-checks green after the ADR-041/ADR-042 slices: 821 passed / 7 skipped,
+checks green after the ADR-041/ADR-042 slices: 822 passed / 7 skipped,
 ruff/mypy/format clean; the mutation harness was not rerun because no
 safety-rule or approval-binding logic changed.
 
@@ -439,11 +439,11 @@ Local baseline at the time of writing:
 uv run ruff format --check .   # clean
 uv run ruff check .            # clean
 uv run mypy src                # clean
-uv run pytest -q               # 821 passed, 7 skipped (828 tests)
+uv run pytest -q               # 822 passed, 7 skipped (829 tests)
 ```
 
-The 821-passed baseline was confirmed locally on 2026-12-24 after the ADR-042
-Samsung transfer-budget slice (11 new tests in `tests/test_samsung_transfer.py`).
+The 822-passed baseline was confirmed locally on 2026-12-24 after the ADR-042
+Samsung transfer-budget slice (12 new tests in `tests/test_samsung_transfer.py`).
 The prior 810-passed baseline was the advisory AI explainer slice (9 new tests
 in `tests/test_advisor.py`). The prior 764-test
 baseline was v0.3.1; the prior 759 baseline included the one-click demo
@@ -897,9 +897,17 @@ real-flashing configuration while those remain open.
   flashable; `super` routes to `vendor-tool` (307 sequences at 30 MiB each) and
   `userdata` to `recovery-wipe`. `run62_err.txt` classifies as
   `TRANSFER_BUDGET_EXCEEDED` (HF-0003).
+- **Surfaces.** `POST /api/samsung` action `budget` takes a plan (path or
+  artifact) plus optional `already_flashed` and returns the analysis and next
+  session; the Samsung plan payload also carries `transfer_analysis` and
+  `next_session`. The Workbench Samsung page has a “3b · Transfer budget
+  (HF-0003)” card (already-flashed input, analyze action, route/cadence
+  results); the plan list shows each entry's route. Browser E2E waits for the
+  card and `ui-samsung.png` was refreshed to show it.
 - **Tests.** `tests/test_samsung_transfer.py` covers sequence math, routing,
   session cadence, executor refusal before transport use, failure diagnosis in
-  the journal, classifier patterns, and both CLI commands.
+  the journal, classifier patterns, both CLI commands, and the service `budget`
+  action.
 
 ## 12. Working agreements
 

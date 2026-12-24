@@ -93,6 +93,7 @@ try {
 
   await page.getByRole("button", { name: "Samsung Flash", exact: true }).click();
   await page.getByRole("heading", { name: "Samsung Flash", exact: true }).waitFor();
+  await page.getByText("Transfer budget (HF-0003)").scrollIntoViewIfNeeded();
   await page.screenshot({ path: path.join(outDir, "ui-samsung.png") });
 
   await page.getByRole("button", { name: "Devices", exact: true }).click();

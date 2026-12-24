@@ -811,7 +811,10 @@ Commercial shape:
   UI never labels a write verified without a level and never enables policy.
 - Samsung Download-Mode plans require a dedicated bound approval token
   (ADR-039, KU-036 closed) covering plan hash, PIT digest, image hashes, model,
-  binary floor, Heimdall version, and wipe consent.
+  binary floor, Heimdall version, and wipe consent. Plan payloads and the
+  `POST /api/samsung` `budget` action include the HF-0003 transfer-budget
+  analysis and next-session cadence; the Workbench Samsung page shows them
+  read-only (ADR-042).
 - Long jobs report progress and accept cooperative cancellation only at safe
   checkpoints; a started write step is never interrupted mid-flight (ADR-037).
 

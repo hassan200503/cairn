@@ -16,6 +16,7 @@ import {
 import { useArtifacts, usePolicy } from "../hooks";
 import type {
   SamsungApprovalResult,
+  SamsungBudgetResult,
   SamsungExecuteResult,
   SamsungInspectResult,
   SamsungPitResult,
@@ -44,6 +45,9 @@ export function SamsungPage() {
   const [plan, setPlan] = useState<SamsungPlanResult | null>(null);
   const [planError, setPlanError] = useState<string | null>(null);
   const [planId, setPlanId] = useState("");
+  const [alreadyFlashed, setAlreadyFlashed] = useState("");
+  const [budget, setBudget] = useState<SamsungBudgetResult | null>(null);
+  const [budgetError, setBudgetError] = useState<string | null>(null);
 
   const [keyId, setKeyId] = useState("");
   const [tokenId, setTokenId] = useState("");
@@ -126,6 +130,22 @@ export function SamsungPage() {
       await refresh();
     } catch (err) {
       setPlanError(err instanceof Error ? err.message : "Plan build failed");
+    }
+  }
+
+  async function analyzeBudget() {
+    setBudgetError(null);
+    setBudget(null);
+    try {
+      setBudget(
+        (await runStep("budget", {
+          action: "budget",
+          plan_artifact: planId,
+          already_flashed: alreadyFlashed,
+        })) as SamsungBudgetResult,
+      );
+    } catch (err) {
+      setBudgetError(err instanceof Error ? err.message : "Transfer budget analysis failed");
     }
   }
 
@@ -342,15 +362,89 @@ export function SamsungPage() {
               ]}
             />
             <StepList
-              steps={(plan.entries ?? []).map((entry) => ({
-                name: `${entry.partition} · ${entry.from_role}`,
-                state: "PLANNED",
-                detail: `${entry.size} bytes · ${entry.sha256.slice(0, 16)}… · ${entry.member_name}`,
-              }))}
+              steps={(plan.entries ?? []).map((entry) => {
+                const route = plan.transfer_analysis?.entries.find(
+                  (item) => item.partition === entry.partition,
+                );
+                return {
+                  name: `${entry.partition} · ${entry.from_role}`,
+                  state: route ? route.route.toUpperCase() : "PLANNED",
+                  detail:
+                    `${entry.size} bytes · ${entry.sha256.slice(0, 16)}… · ${entry.member_name}` +
+                    (route ? ` · ${route.sequences} seq · ${route.reason}` : ""),
+                };
+              })}
             />
           </Card>
         )}
       </div>
+
+      <Card
+        title="3b · Transfer budget (HF-0003)"
+        subtitle="Per-session cadence from the measured Loke transfer limit"
+        icon="layers"
+      >
+        <div className="form-grid form-grid-2">
+          <Field
+            label="already flashed"
+            hint="Comma-separated partitions written in prior sessions"
+          >
+            <input
+              className="input mono"
+              value={alreadyFlashed}
+              onChange={(event) => setAlreadyFlashed(event.target.value)}
+              placeholder="vbmeta,vbmeta_system,vendor_boot"
+            />
+          </Field>
+        </div>
+        <div className="form-actions">
+          <Button
+            variant="secondary"
+            icon="search"
+            loading={loading === "budget"}
+            disabled={!planId}
+            onClick={() => void analyzeBudget()}
+          >
+            Analyze transfer budget
+          </Button>
+          <span className="muted">
+            Read-only: partitions above the ~90 MiB session budget are routed, not retried.
+          </span>
+        </div>
+        {budgetError && <ErrorBox message={budgetError} />}
+        {budget && (
+          <div className="result-area" aria-live="polite">
+            <KeyValue
+              rows={[
+                ["Flashable", (budget.flashable ?? []).join(", ") || "none"],
+                [
+                  "Next session",
+                  (budget.next_session?.flash_now ?? []).join(", ") || "nothing flashable remains",
+                ],
+                [
+                  "Next --already-flashed",
+                  <span className="mono">
+                    {(budget.next_session?.next_already_flashed ?? []).join(",") || "—"}
+                  </span>,
+                ],
+                [
+                  "Not via Heimdall",
+                  (budget.unflashable ?? [])
+                    .map((item) => `${item.partition} → ${item.route}`)
+                    .join(", ") || "none",
+                ],
+              ]}
+            />
+            <StepList
+              steps={(budget.entries ?? []).map((entry) => ({
+                name: `${entry.partition} · ${entry.size} bytes`,
+                state: entry.route.toUpperCase(),
+                detail: `${entry.sequences} sequences · ${entry.reason} (${entry.citations.join(", ")})`,
+              }))}
+            />
+          </div>
+        )}
+      </Card>
 
       <Card title="4 · Approval (KU-036)" subtitle="Issue and verify the bound HMAC token" icon="shield">
         <div className="form-grid form-grid-3">

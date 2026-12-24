@@ -191,6 +191,9 @@ try {
   ]) {
     await page.getByRole("button", { name: nav, exact: true }).click();
     await page.getByRole("heading", { name: heading, exact: true }).waitFor();
+    if (nav === "Samsung Flash") {
+      await page.getByText("Transfer budget (HF-0003)").waitFor({ timeout: 5000 });
+    }
   }
 
   if (errors.length) throw new Error(errors.join("\n"));

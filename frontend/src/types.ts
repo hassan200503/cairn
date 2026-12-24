@@ -301,6 +301,43 @@ export interface SamsungPlanResult {
   consent_sentence?: string | null;
   plan?: string;
   plan_artifact?: Artifact;
+  transfer_analysis?: SamsungTransferAnalysis;
+  next_session?: SamsungNextSession;
+  error?: string;
+}
+
+export interface SamsungTransferEntry {
+  partition: string;
+  size: number;
+  sequences: number;
+  route: string;
+  reason: string;
+  citations: string[];
+}
+
+export interface SamsungTransferAnalysis {
+  entries: SamsungTransferEntry[];
+  flashable: string[];
+  unflashable: SamsungTransferEntry[];
+  total_sequences: number;
+}
+
+export interface SamsungNextSession {
+  flash_now: string[];
+  deferred_flashable: string[];
+  unflashable: SamsungTransferEntry[];
+  already_flashed: string[];
+  next_already_flashed: string[];
+}
+
+export interface SamsungBudgetResult {
+  plan_sha256?: string;
+  already_flashed?: string[];
+  entries?: SamsungTransferEntry[];
+  flashable?: string[];
+  unflashable?: SamsungTransferEntry[];
+  total_sequences?: number;
+  next_session?: SamsungNextSession;
   error?: string;
 }
 

@@ -15,7 +15,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   tool. The executor refuses an over-budget write set before any USB traffic,
   journals the analysis, and records a source-cited diagnosis in every
   `step_failed` record. New commands: `cairn samsung budget --plan PLAN` and
-  `cairn samsung diagnose --log FILE`.
+  `cairn samsung diagnose --log FILE`. The service exposes `POST /api/samsung`
+  action `budget`; plan payloads include the analysis and next session; the
+  Workbench Samsung page adds a Transfer budget (HF-0003) card; refreshed
+  `ui-samsung.png` screenshot.
 - Advisory AI explainer (`cairn.advisor`, ADR-041, SR-020 implementation):
   `POST /api/advisor` and a Workbench Advisor page explain jobs and answer
   questions. The advisor has no tool access and never influences the write path.

@@ -22,6 +22,7 @@ from cairn.samsung.transfer import (
     next_session,
     over_budget,
 )
+from cairn.service.app import dispatch
 
 FIXTURES = Path(__file__).parent / "fixtures" / "samsung"
 
@@ -279,6 +280,45 @@ def test_cli_budget_lists_routes_and_next_session(tmp_path: Path, capsys) -> Non
         == 2
     )
     capsys.readouterr()
+
+
+def test_service_samsung_budget_reports_routes_and_next_session(tmp_path: Path) -> None:
+    plan = _plan(
+        tmp_path,
+        (
+            _entry(tmp_path, "boot", 64 * MIB),
+            _entry(tmp_path, "cache", 8 * MIB),
+            _entry(tmp_path, "super", 4 * SEQUENCE_BYTES),
+        ),
+    )
+    plan_path = tmp_path / "plan.json"
+    write_plan(plan, plan_path)
+    status, payload = dispatch(
+        "POST",
+        "samsung",
+        {"action": "budget", "plan": str(plan_path), "already_flashed": "boot"},
+    )
+    assert status == 200, payload
+    assert payload["already_flashed"] == ["boot"]
+    assert payload["flashable"] == ["boot", "cache"]
+    assert [entry["partition"] for entry in payload["unflashable"]] == ["super"]
+    assert payload["next_session"]["flash_now"] == ["cache"]
+    assert payload["next_session"]["next_already_flashed"] == ["boot", "cache"]
+
+    status, error = dispatch(
+        "POST",
+        "samsung",
+        {"action": "budget", "plan": str(plan_path), "already_flashed": ["nope"]},
+    )
+    assert status == 400
+    assert "not in this plan" in str(error.get("error"))
+
+    status, error = dispatch(
+        "POST",
+        "samsung",
+        {"action": "budget", "plan": str(tmp_path / "missing.json")},
+    )
+    assert status == 400
 
 
 def test_cli_diagnose_classifies_saved_log(tmp_path: Path, capsys) -> None:

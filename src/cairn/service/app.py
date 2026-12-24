@@ -104,6 +104,7 @@ from cairn.samsung.plan import (
     wipe_consent_sentence,
     write_plan,
 )
+from cairn.samsung.transfer import analyze_entries, next_session
 from cairn.service.policy import RealExecutionPolicy
 from cairn.sim.invocation import fastboot_simulator_prefix
 from cairn.sim.transcript import TRANSCRIPT_ENV
@@ -1355,6 +1356,7 @@ def _samsung_package_payload(package: SamsungPackage) -> dict[str, object]:
 
 
 def _samsung_plan_payload(plan: SamsungFlashPlan) -> dict[str, object]:
+    analysis = analyze_entries(plan.entries)
     return {
         "plan_sha256": plan.plan_sha256,
         "model": plan.model,
@@ -1386,7 +1388,40 @@ def _samsung_plan_payload(plan: SamsungFlashPlan) -> dict[str, object]:
         "consent_sentence": (
             wipe_consent_sentence(plan.model, plan.csc_version) if plan.wipe else None
         ),
+        "transfer_analysis": analysis.to_dict(),
+        "next_session": next_session(analysis).to_dict(),
     }
+
+
+def _samsung_once_flashed(body: dict[str, Any]) -> frozenset[str]:
+    raw = body.get("already_flashed", [])
+    if isinstance(raw, str):
+        return frozenset(item.strip() for item in raw.split(",") if item.strip())
+    if isinstance(raw, list):
+        return frozenset(str(item).strip() for item in raw if str(item).strip())
+    raise ServiceError("already_flashed must be a list or a comma-separated string")
+
+
+def _samsung_budget(body: dict[str, Any]) -> dict[str, object]:
+    plan_path = Path(str(_require(body, "plan")))
+    try:
+        plan = load_plan(plan_path)
+    except (VerificationError, OSError, ValueError, KeyError, TypeError) as exc:
+        raise ServiceError(str(exc), status=400) from exc
+    already = _samsung_once_flashed(body)
+    unknown = sorted(already - {entry.partition for entry in plan.entries})
+    if unknown:
+        raise ServiceError(
+            "already_flashed names partitions not in this plan: " + ", ".join(unknown),
+            status=400,
+        )
+    analysis = analyze_entries(plan.entries)
+    advice = next_session(analysis, already)
+    return (
+        {"plan_sha256": plan.plan_sha256, "already_flashed": sorted(already)}
+        | analysis.to_dict()
+        | {"next_session": advice.to_dict()}
+    )
 
 
 def _samsung_plan(body: dict[str, Any], artifacts: ArtifactStore | None) -> dict[str, object]:
@@ -1764,6 +1799,8 @@ def _samsung(
         return _samsung_approval(body, artifacts)
     if action == "execute":
         return _samsung_execute(body, artifacts, policy)
+    if action == "budget":
+        return _samsung_budget(body)
     raise ServiceError(f"unknown Samsung action {action!r}")
 
 
