@@ -959,3 +959,40 @@ model cannot mark a check TRUE or authorize a flash. Job explanation reads only
 the job record and event metadata, never raw device serials or host paths. The
 advisor is not a safety control and carries no verification level.
 
+## ADR-042 - Samsung transfer budget and Heimdall failure classifier
+
+Date: 2026-12-24
+
+**Context.** HF-0003 measured a per-session transfer budget on the Galaxy A06's
+Loke bootloader: one cleanly confirmed file and about three 30 MiB sequences
+(~90 MiB) per Download-Mode entry, after which the next sequence's data is
+NAKed forever. The executor previously sent whatever the operator selected and
+let the write fail after minutes of retries; a super (9.65 GiB) or userdata
+(16 GiB) attempt only burns a Download-Mode entry and hides the real cause in a
+long Heimdall log. HF-0003 also states the routing rule: userdata by a recovery
+factory reset, other oversized images by the vendor's emergency-recovery tool.
+
+**Decision.** `cairn.samsung.transfer` encodes the measured budget (1 MiB parts,
+30 parts per sequence, 3 sequences and one file per session) and classifies
+every plan entry as `heimdall`, `recovery-wipe` (userdata), or `vendor-tool`
+(everything else above the budget), citing HF-0003. The executor refuses a
+write set containing an over-budget pending partition before any USB traffic,
+journals the `transfer-budget` analysis and an `aborted` record, and tells the
+operator to exclude the partition. `cairn samsung budget` prints the routes and
+the next Download-Mode session (one file per entry plus the next
+`--already-flashed` value). `cairn.samsung.failures` maps recorded Heimdall
+output shapes to stable codes (`TRANSFER_BUDGET_EXCEEDED`,
+`END_CONFIRM_MISSING`, `HEIMDALL_DRIVER_UNBOUND`, `SESSION_REJECTED`,
+`SIZE_CHECK_OVERFLOW`, `DEVICE_NOT_DETECTED`, `USB_TRANSFER_TIMEOUT`,
+`UNKNOWN_FAILURE`), each with a next safe action and its HF citation; the
+executor stores the diagnosis in the `step_failed` journal record and in the
+error, and `cairn samsung diagnose` classifies a saved log offline.
+
+**Consequences.** A plan with super or userdata in its write set now fails fast
+with the HF-0003 route instead of exhausting a session. The budget is a
+measured device-class limit, not a user-tunable setting, so it stays a constant
+in code with its finding citation. The classifier never changes a safety
+verdict or authorizes a write; it only explains a failure and points to the
+next safe action. A partition not covered by the budget can still be flashed
+one per session with `--stop-after 1` and `--already-flashed` as before.
+

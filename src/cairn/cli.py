@@ -138,6 +138,7 @@ from cairn.samsung.execute import (
     execute_samsung,
     validate_resume_journal,
 )
+from cairn.samsung.failures import classify_heimdall_output
 from cairn.samsung.heimdall import HeimdallTool, SimulatedHeimdall
 from cairn.samsung.package import inspect_package
 from cairn.samsung.pit import Pit, parse_pit_file, parse_pit_text
@@ -148,6 +149,7 @@ from cairn.samsung.plan import (
     wipe_consent_sentence,
     write_plan,
 )
+from cairn.samsung.transfer import analyze_entries, next_session
 from cairn.sim.invocation import fastboot_simulator_prefix
 from cairn.sim.transcript import TRANSCRIPT_ENV
 from cairn.tools.manifest import TOOL_MANIFEST
@@ -1488,6 +1490,34 @@ def build_parser() -> argparse.ArgumentParser:
         help="approval key file used to verify --token",
     )
     samsung_execute.add_argument("--json", action="store_true", help="emit machine-readable output")
+    samsung_budget = samsung_sub.add_parser(
+        "budget",
+        help="analyze a plan against the HF-0003 Heimdall transfer budget (no device writes)",
+    )
+    samsung_budget.add_argument(
+        "--plan", type=Path, required=True, help="plan file from cairn samsung plan"
+    )
+    samsung_budget.add_argument(
+        "--already-flashed",
+        default="",
+        help="comma-separated partitions written in prior interrupted runs",
+    )
+    samsung_budget.add_argument("--json", action="store_true", help="emit machine-readable output")
+    samsung_diagnose = samsung_sub.add_parser(
+        "diagnose",
+        help="classify a saved Heimdall / Samsung flash log (no device access)",
+    )
+    samsung_diagnose.add_argument("--log", type=Path, required=True, help="saved Heimdall output")
+    samsung_diagnose.add_argument("--partition", help="partition the session was writing")
+    samsung_diagnose.add_argument(
+        "--exit-code",
+        type=int,
+        default=1,
+        help="Heimdall exit code (default 1 for a failed run)",
+    )
+    samsung_diagnose.add_argument(
+        "--json", action="store_true", help="emit machine-readable output"
+    )
 
     samsung_approval = samsung_sub.add_parser(
         "approval",
@@ -4104,11 +4134,96 @@ def _run_samsung(args: argparse.Namespace) -> int:
         return _samsung_execute(args, command)
     if subcommand == "approval":
         return _samsung_approval(args, command)
+    if subcommand == "budget":
+        return _samsung_budget(args, command)
+    if subcommand == "diagnose":
+        return _samsung_diagnose(args, command)
     print(
-        f"{command}: choose detect, pit, inspect, plan, execute, or approval",
+        f"{command}: choose detect, pit, inspect, plan, execute, approval, budget, or diagnose",
         file=sys.stderr,
     )
     return EXIT_USAGE
+
+
+def _samsung_budget(args: argparse.Namespace, command: str) -> int:
+    try:
+        plan = load_plan(args.plan)
+    except (VerificationError, OSError, ValueError) as exc:
+        print(f"{command}: {exc}", file=sys.stderr)
+        return EXIT_FAILED
+    already = frozenset(p.strip() for p in args.already_flashed.split(",") if p.strip())
+    analysis = analyze_entries(plan.entries)
+    unknown = sorted(already - {e.partition for e in plan.entries})
+    if unknown:
+        print(
+            f"{command}: --already-flashed names partitions not in this plan: "
+            + ", ".join(unknown),
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
+    advice = next_session(analysis, already)
+    if args.json:
+        print(json.dumps(advice.to_dict(), indent=2))
+        return EXIT_OK
+    print(
+        f"cairn samsung budget: plan {plan.plan_sha256[:16]}...: "
+        f"{len(analysis.flashable)} flashable / {len(analysis.unflashable)} over budget"
+    )
+    for entry in analysis.entries:
+        mark = "flashable" if entry.fits_heimdall else entry.route.upper()
+        print(
+            f"  {entry.partition:<16} {entry.size:>12} B  {entry.sequences:>4} seq  "
+            f"{mark}: {entry.reason}"
+        )
+    if advice.flash_now:
+        print(
+            "Next Download-Mode session (one file per entry, HF-0003): "
+            + ", ".join(advice.flash_now)
+        )
+        print(
+            "  continue afterwards with --already-flashed "
+            + ",".join(advice.next_already_flashed or ("(none)",))
+        )
+    else:
+        print("Next Download-Mode session: nothing flashable remains")
+    if advice.deferred_flashable:
+        print("Flashable, later sessions: " + ", ".join(advice.deferred_flashable))
+    for entry in advice.unflashable:
+        print(
+            f"  NOT VIA HEIMDALL {entry.partition}: route {entry.route} "
+            f"({', '.join(entry.citations)}) - {entry.reason}"
+        )
+    return EXIT_OK
+
+
+def _samsung_diagnose(args: argparse.Namespace, command: str) -> int:
+    try:
+        text = args.log.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        print(f"{command}: cannot read {args.log}: {exc}", file=sys.stderr)
+        return EXIT_FAILED
+    diagnosis = classify_heimdall_output(
+        text,
+        exit_code=args.exit_code,
+        partition=args.partition,
+    )
+    if args.json:
+        print(json.dumps(diagnosis.to_dict(), indent=2))
+    else:
+        print(f"code:        {diagnosis.code}")
+        print(f"summary:     {diagnosis.summary}")
+        print(f"retryable:   {diagnosis.retryable}")
+        print(f"citations:   {', '.join(diagnosis.citations)}")
+        if diagnosis.route is not None:
+            print(f"route:       {diagnosis.route}")
+        print(f"remediation: {diagnosis.remediation}")
+        if diagnosis.uploaded_partitions:
+            print("observed upload evidence (V0): " + ", ".join(diagnosis.uploaded_partitions))
+    if diagnosis.ok:
+        return EXIT_OK
+    if diagnosis.code == "UNKNOWN_FAILURE":
+        return EXIT_UNKNOWN
+    return EXIT_FAILED
 
 
 def _heimdall_from(args: argparse.Namespace, command: str) -> HeimdallTool | None:

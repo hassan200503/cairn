@@ -44,6 +44,7 @@ from cairn.samsung.approval import (
     samsung_approval_inputs,
     verify_samsung_approval,
 )
+from cairn.samsung.failures import classify_heimdall_output
 from cairn.samsung.heimdall import HeimdallTool, SimulatedHeimdall
 from cairn.samsung.pit import Pit
 from cairn.samsung.plan import (
@@ -51,6 +52,7 @@ from cairn.samsung.plan import (
     normalize_model,
     wipe_consent_sentence,
 )
+from cairn.samsung.transfer import analyze_entries
 
 _SESSION_SETTLE_S: Final = 5.0
 
@@ -358,6 +360,41 @@ def execute_samsung(
             raise SamsungRefused("--stop-after must be at least 1")
         deferred = [e.partition for e in pending[stop_after:]]
         pending = pending[:stop_after]
+    # HF-0003: the Loke accepts ~3 sequences (~90 MiB) per Download-Mode entry
+    # and NAKs the next sequence's data forever. Classify the write set before
+    # any USB traffic; refuse images above the budget instead of spending a
+    # session on a write the device cannot accept.
+    budget_analysis = analyze_entries(pending)
+    if budget_analysis.unflashable:
+        journal.append(
+            JournalKind.RECONCILED,
+            {
+                "step": "transfer-budget",
+                **budget_analysis.to_dict(),
+            },
+        )
+        details = "; ".join(
+            f"{entry.partition} ({entry.size} B, {entry.sequences} sequences) -> "
+            f"{entry.route}: {entry.reason}"
+            for entry in budget_analysis.unflashable
+        )
+        journal.append(
+            JournalKind.ABORTED,
+            {"reason": "write set exceeds the Heimdall transfer budget", "detail": details},
+        )
+        raise SamsungRefused(
+            "these partitions exceed the Heimdall transfer budget on this device class: "
+            f"{details}; exclude them with --skip-partition or --already-flashed "
+            "(citations: HF-0003)"
+        )
+    journal.append(
+        JournalKind.RECONCILED,
+        {
+            "step": "transfer-budget",
+            "partitions": [entry.partition for entry in budget_analysis.flashable],
+            "detail": "every pending image fits the measured session transfer budget",
+        },
+    )
     # Image-fit check with exact integer arithmetic. Heimdall's own check is
     # bypassed (--skip-size-check) because its Windows build overflows 32-bit
     # unsigned long for multi-gigabyte images (HF-0002): a 9.65 GB partition
@@ -455,6 +492,11 @@ def execute_samsung(
         for entry in pending:
             partition = entry.partition
             if f"{partition} upload successful" not in result.output:
+                diagnosis = classify_heimdall_output(
+                    result.output,
+                    exit_code=result.exit_code,
+                    partition=partition,
+                )
                 journal.append(
                     JournalKind.STEP_FAILED,
                     {
@@ -462,14 +504,16 @@ def execute_samsung(
                         "partition": partition,
                         "exit_code": result.exit_code,
                         "output": result.output[:2000],
+                        "diagnosis": diagnosis.to_dict(),
                     },
                 )
                 journal.append(JournalKind.ABORTED, {"completed": sorted(completed)})
                 raise SamsungRefused(
                     f"heimdall flash failed on partition {partition!r} (exit "
-                    f"{result.exit_code}): {result.output.strip()[-500:]}; completed so "
+                    f"{result.exit_code}, {diagnosis.code}: {diagnosis.summary}): "
+                    f"{result.output.strip()[-500:]}; completed so "
                     f"far: {', '.join(sorted(completed)) or 'none'}; resume with "
-                    "--already-flashed"
+                    f"--already-flashed; next: {diagnosis.remediation}"
                 )
             record: dict[str, object] = {
                 "step": "heimdall-flash",

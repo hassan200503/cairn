@@ -304,7 +304,9 @@ cairn samsung pit > a06_pit.txt
 cairn samsung inspect --bl BL_A065F.tar.md5 --ap AP_A065F.tar.md5
 cairn samsung plan --bl BL_A065F.tar.md5 --ap AP_A065F.tar.md5 \
     --pit a06_pit.txt --images-dir images --out plan.json
+cairn samsung budget --plan plan.json --already-flashed vbmeta,vbmeta_system
 cairn samsung execute --plan plan.json --simulate --journal journal.jsonl
+cairn samsung diagnose --log heimdall_flash.log --partition super
 ```
 
 Use `cairn <command> --help` for exact flags and `--json` output. Exit codes are
@@ -425,7 +427,7 @@ src/cairn/
   executor/      simulator + gated real fastboot transports, hash-chained journal
   recovery/      encrypted device-bound vault, asset checks, M6 drill
   vab/           merge-state gate, dynamic-partition gate, snapshot flows, super metadata
-  samsung/       Samsung Download Mode detect, PIT, package, plan, gated Heimdall path
+  samsung/       Samsung Download Mode detect, PIT, package, plan, transfer budget, failure classifier, gated Heimdall path
   service/       typed application service layer over the audited core (ADR-035)
   jobs/          durable SQLite job store, worker pool, per-device locks, SSE events
   ui/            loopback-only HTTP adapter, token-protected API, SSE, static React build

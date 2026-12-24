@@ -309,7 +309,12 @@ evidence) and pre-write slot/VAB reconciliation: the executor reads
 `snapshot-update-status` and `current-slot` through the transport's read-only
 seam, journals a `reconciled` record, and aborts on a mid-merge state (SR-010
 FALSE; UNKNOWN is journaled as a warning in the simulator-only executor).
-Pending: the real-device transport behind T15 and the M6 gate.
+Pending: the real-device transport behind T15 and the M6 gate. The Samsung
+Download-Mode slice (ADR-042) added transfer-budget classification against the
+HF-0003 Loke session budget (executor refuses an over-budget write set before
+any USB traffic; `cairn samsung budget`) and a source-cited Heimdall failure
+classifier (`cairn.samsung.failures`, journal `diagnosis`, `cairn samsung
+diagnose`). Fastboot-path adaptive transfer remains open.
 
 ### T15 - Recovery Kit, Vault design review, M6 gate
 

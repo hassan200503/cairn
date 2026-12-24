@@ -10,9 +10,13 @@ Everything here is verifiable against the repository. If a claim in this file
 cannot be checked from the code, the tests, the fixtures, or a cited source, it
 does not belong here; it belongs in [`KNOWN_UNKNOWNS.md`](KNOWN_UNKNOWNS.md).
 
-**Last updated:** 2026-12-24, after v0.3.2 and the advisory AI explainer slice
-(ADR-041). The latest release is v0.3.2 (Workbench 2.0, approvals, default-off
-real policy, tag-triggered release workflow, 66/66 mutants killed). The advisor
+**Last updated:** 2026-12-24, after v0.3.2, the advisory AI explainer slice
+(ADR-041), and the Samsung transfer-budget / failure-classifier slice (ADR-042).
+The latest release is still v0.3.2 (Workbench 2.0, approvals, default-off
+real policy, tag-triggered release workflow, 66/66 mutants killed). The ADR-042
+slice adds `cairn.samsung.transfer`, `cairn.samsung.failures`, the
+`cairn samsung budget` and `cairn samsung diagnose` commands, and an executor
+refusal for partitions above the HF-0003 Loke session budget. The advisor
 slice adds `cairn.advisor`, `POST /api/advisor`, the Workbench Advisor page,
 prompt-injection/validation tests, and refreshed docs and screenshots. It is
 advisory only: no tool access, no write-path influence, no authority over plans,
@@ -22,9 +26,9 @@ service/job layer ADR-035, React workbench ADR-036, artifacts ADR-038, Samsung
 approval ADR-039, local real-execution policy ADR-040) remains as recorded below.
 The KU-032 external crypto/safety reviews remain open; real-device use before them
 is the operator's explicit risk decision, not a supported configuration. All
-checks green after the advisor slice: 810 passed / 7 skipped, ruff/mypy/format
-clean; the mutation harness was not rerun because no safety-rule or
-approval-binding logic changed.
+checks green after the ADR-041/ADR-042 slices: 821 passed / 7 skipped,
+ruff/mypy/format clean; the mutation harness was not rerun because no
+safety-rule or approval-binding logic changed.
 
 **How to maintain it:** update this file in the *same commit* as the code change
 it describes. If a slice changes what is implemented, this file changes with it.
@@ -37,7 +41,7 @@ If it gets stale, the next model will trust it and be wrong.
 1. [`STATE.md`](STATE.md) — this file.
 2. [`SPEC_V2.md`](SPEC_V2.md) — the reviewed v2 specification.
 3. [`SAFETY_RULES.md`](SAFETY_RULES.md) — rule IDs, defaults, provenance requirements.
-4. [`DECISIONS.md`](DECISIONS.md) — architecture decision records (ADR-001 … ADR-041).
+4. [`DECISIONS.md`](DECISIONS.md) — architecture decision records (ADR-001 … ADR-042).
 5. [`KNOWN_UNKNOWNS.md`](KNOWN_UNKNOWNS.md) — everything not yet known.
 6. [`EXECUTION_PLAN.md`](EXECUTION_PLAN.md) — workstreams T01…T33.
 7. [`ROADMAP.md`](ROADMAP.md) — milestones M0…M12.
@@ -175,6 +179,8 @@ Design notes, in the order the reader should meet them:
 | `cairn vab dynpart --mode fastbootd\|bootloader [--fastboot PATH] [--serial S] [--simulate TRANSCRIPT]` | read-only SR-011 mode check: three getvars (`is-userspace`, `dynamic-partition`, `super-partition-name`) are compared with the job's required mode; a fastbootd job from the bootloader is FALSE, unreadable facts are UNKNOWN | 0 TRUE / 1 FALSE / 2 usage / 3 UNKNOWN |
 | `cairn vab cancel --simulate TRANSCRIPT --acknowledgment TEXT --recovery-asset IMG --recovery-sha256 H --last-resort TEXT [--json]` | cancel an in-progress snapshot: exact typed acknowledgment, verified recovery assets, stated last-resort path, and a matching merge state are all required; simulator only (ADR-027) | 0 / 1 refused or failed / 2 usage / 3 simulator error |
 | `cairn vab merge --simulate TRANSCRIPT --acknowledgment TEXT --recovery-asset IMG --recovery-sha256 H --last-resort TEXT [--json]` | merge an in-progress snapshot: same gates as cancel, but the merge state must be `merging`; simulator only (ADR-027) | 0 / 1 refused or failed / 2 usage / 3 simulator error |
+| `cairn samsung budget --plan PLAN [--already-flashed P,P] [--json]` | classify every plan entry against the HF-0003 Loke transfer budget and print the routes plus the next Download-Mode session (ADR-042); no device access | 0 / 1 failed / 2 usage |
+| `cairn samsung diagnose --log FILE [--partition P] [--exit-code N] [--json]` | classify a saved Heimdall output into a stable code, next safe action, and HF citation (ADR-042); no device access | 0 clean / 1 known failure / 3 unknown failure |
 
 Exit code constants: `EXIT_OK=0`, `EXIT_FAILED=1`, `EXIT_USAGE=2`, `EXIT_UNKNOWN=3`.
 Every command supports `--json` where structured output makes sense.
@@ -433,11 +439,13 @@ Local baseline at the time of writing:
 uv run ruff format --check .   # clean
 uv run ruff check .            # clean
 uv run mypy src                # clean
-uv run pytest -q               # 810 passed, 7 skipped (817 tests)
+uv run pytest -q               # 821 passed, 7 skipped (828 tests)
 ```
 
-The 810-passed baseline was confirmed locally on 2026-12-24 after the advisory
-AI explainer slice (9 new tests in `tests/test_advisor.py`). The prior 764-test
+The 821-passed baseline was confirmed locally on 2026-12-24 after the ADR-042
+Samsung transfer-budget slice (11 new tests in `tests/test_samsung_transfer.py`).
+The prior 810-passed baseline was the advisory AI explainer slice (9 new tests
+in `tests/test_advisor.py`). The prior 764-test
 baseline was v0.3.1; the prior 759 baseline included the one-click demo
 preflight, and the prior 758 baseline was Phase 1b (React workbench shell, asset
 serving, tightened CSP). The prior v0.3.2 baseline was 801 passed / 7 skipped.
@@ -589,8 +597,10 @@ push, confirm CI green.
    executor reads `snapshot-update-status` and `current-slot` through the
    transport's read-only seam, journals a `reconciled` record, and aborts on a
    mid-merge state (SR-010 FALSE; UNKNOWN is journaled as a warning in the
-   simulator and aborts a real run, ADR-032). Remaining work: adaptive transfer
-   and the failure classifier.
+   simulator and aborts a real run, ADR-032). The Samsung Download-Mode slice
+   (ADR-042) added transfer-budget classification against the HF-0003 Loke
+   session budget and a source-cited Heimdall failure classifier; remaining
+   work is fastboot-path adaptive transfer.
 5a. **T29/T30 — Device catalog and lock/key anchoring (landed, schema half).**
    `cairn.catalog` defines the strict, source-cited catalog schema KU-031
    asked for: device entries bind `product` + `fingerprint_sha256` (+ optional
@@ -860,6 +870,36 @@ real-flashing configuration while those remain open.
   scrubbing, and the HTTP job endpoint.
 
 ---
+
+## 11d. Samsung transfer budget and Heimdall failure classifier (2026-12-24, ADR-042)
+
+- **Transfer budget.** `cairn.samsung.transfer` encodes the measured Loke limit
+  from HF-0003 (1 MiB parts, 30 parts per 30 MiB sequence, 3 sequences and one
+  cleanly confirmed file per Download-Mode session). Every plan entry is routed
+  `heimdall` (fits), `recovery-wipe` (`userdata`: HF-0003 completed it with the
+  recovery factory reset), or `vendor-tool` (any other oversized image, e.g.
+  `super`). `next_session()` computes the one-partition-per-entry cadence and
+  the next `--already-flashed` value.
+- **Executor.** Before any USB traffic, `execute_samsung` classifies the pending
+  write set. An over-budget pending partition journals a `transfer-budget`
+  analysis and an `aborted` record, then raises `SamsungRefused` with the HF-0003
+  route instead of spending a session on a write the device cannot accept.
+- **Failure classifier.** `cairn.samsung.failures.classify_heimdall_output` maps
+  recorded Heimdall output shapes to stable codes
+  (`TRANSFER_BUDGET_EXCEEDED`, `TRANSFER_PART_TIMEOUT`, `END_CONFIRM_MISSING`,
+  `HEIMDALL_DRIVER_UNBOUND`, `SESSION_REJECTED`, `SIZE_CHECK_OVERFLOW`,
+  `DEVICE_NOT_DETECTED`, `USB_TRANSFER_TIMEOUT`, `UNKNOWN_FAILURE`), each with
+  a next safe action and its HF citation. The executor stores the diagnosis in
+  `step_failed` and in the error message; a clean upload is `OK`.
+- **Commands.** `cairn samsung budget --plan PLAN [--already-flashed ...]` and
+  `cairn samsung diagnose --log FILE` are read-only and offline. Verified on the
+  real `plan_a065f_v7.json`: `vbmeta`/`vbmeta_system`/`vendor_boot` are
+  flashable; `super` routes to `vendor-tool` (307 sequences at 30 MiB each) and
+  `userdata` to `recovery-wipe`. `run62_err.txt` classifies as
+  `TRANSFER_BUDGET_EXCEEDED` (HF-0003).
+- **Tests.** `tests/test_samsung_transfer.py` covers sequence math, routing,
+  session cadence, executor refusal before transport use, failure diagnosis in
+  the journal, classifier patterns, and both CLI commands.
 
 ## 12. Working agreements
 

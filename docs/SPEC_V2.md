@@ -715,6 +715,12 @@ flash in the bootloader with the force mode. Unknown `super` metadata is
 - Until M9: detect, validate, and dry-run only. No real write path.
 - A Samsung job requires SR-021: a stated recovery path or a typed acceptance of
   service-center risk.
+- The Download-Mode transfer budget is a measured device limit (HF-0003: one
+  cleanly confirmed file and about three 30 MiB sequences per session). Plans
+  above the budget are refused before USB traffic; `userdata` routes to a
+  recovery factory reset and other oversized images (e.g. `super`) to the
+  vendor emergency-recovery tool (ADR-042). Every Heimdall failure is classified
+  with a stable code, a next safe action, and its finding citation.
 
 Sources: [SAMSUNG-2026], [WIKI-ODIN], [GH-THOR].
 

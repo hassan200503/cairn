@@ -8,6 +8,14 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Samsung Download-Mode transfer-budget planner and Heimdall failure classifier
+  (ADR-042): `cairn.samsung.transfer` classifies every plan entry against the
+  HF-0003 Loke session budget and routes `userdata` to the recovery factory
+  reset and oversized images such as `super` to the vendor emergency-recovery
+  tool. The executor refuses an over-budget write set before any USB traffic,
+  journals the analysis, and records a source-cited diagnosis in every
+  `step_failed` record. New commands: `cairn samsung budget --plan PLAN` and
+  `cairn samsung diagnose --log FILE`.
 - Advisory AI explainer (`cairn.advisor`, ADR-041, SR-020 implementation):
   `POST /api/advisor` and a Workbench Advisor page explain jobs and answer
   questions. The advisor has no tool access and never influences the write path.
