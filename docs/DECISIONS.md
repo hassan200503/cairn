@@ -999,3 +999,29 @@ verdict or authorizes a write; it only explains a failure and points to the
 next safe action. A partition not covered by the budget can still be flashed
 one per session with `--stop-after 1` and `--already-flashed` as before.
 
+## ADR-043 - Source-cited knowledge base for every check
+
+Date: 2026-12-24
+
+**Context.** STATE §11a listed a plain-language explainer for every check as
+pending. Operators see rule IDs (SR-001…SR-023), hardware finding IDs
+(HF-0001…HF-0005), and verification levels (V0–V3) in reports, and the advisor
+requires a configured model. A deterministic offline explanation for every ID
+removes that gap without adding an authority over verdicts.
+
+**Decision.** `cairn.knowledge` is static, source-cited data: one entry for
+every safety rule, finding, and verification level with a plain meaning, what
+blocks, the next safe action, override behavior, and document sources. Lookup
+is case-insensitive; an unknown ID fails with `KNOWLEDGE_ERROR`; search is a
+bounded case-insensitive substring over ID, title, text, and sources. The CLI
+adds `cairn explain [ID] [--search TEXT] [--kind rule|finding|level] [--json]`;
+the service adds `POST /api/explain` (`get`, `list`, `search`); the About page
+gains a Check explainer card that displays one entry. No entry uses the word
+"verified" without a level.
+
+**Consequences.** Every check ID that appears in output has an offline
+explanation with its document source. The knowledge base evaluates nothing,
+changes no verdict, has no device access, and is not a safety control. Tests
+pin coverage of every rule/finding/level, source presence, the unlevelled
+wording guard, and the CLI/service surfaces.
+

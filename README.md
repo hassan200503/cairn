@@ -307,6 +307,10 @@ cairn samsung plan --bl BL_A065F.tar.md5 --ap AP_A065F.tar.md5 \
 cairn samsung budget --plan plan.json --already-flashed vbmeta,vbmeta_system
 cairn samsung execute --plan plan.json --simulate --journal journal.jsonl
 cairn samsung diagnose --log heimdall_flash.log --partition super
+
+# Offline, source-cited plain-language explanations for rules, findings, levels.
+cairn explain SR-004
+cairn explain --search WinUSB
 ```
 
 Use `cairn <command> --help` for exact flags and `--json` output. Exit codes are
@@ -428,6 +432,7 @@ src/cairn/
   recovery/      encrypted device-bound vault, asset checks, M6 drill
   vab/           merge-state gate, dynamic-partition gate, snapshot flows, super metadata
   samsung/       Samsung Download Mode detect, PIT, package, plan, transfer budget, failure classifier, gated Heimdall path
+  knowledge/     source-cited plain-language explanations for every check (ADR-043)
   service/       typed application service layer over the audited core (ADR-035)
   jobs/          durable SQLite job store, worker pool, per-device locks, SSE events
   ui/            loopback-only HTTP adapter, token-protected API, SSE, static React build

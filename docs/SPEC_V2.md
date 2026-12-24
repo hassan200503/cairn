@@ -817,6 +817,10 @@ Commercial shape:
   read-only (ADR-042).
 - Long jobs report progress and accept cooperative cancellation only at safe
   checkpoints; a started write step is never interrupted mid-flight (ADR-037).
+- Every safety rule, hardware finding, and verification level has an offline,
+  source-cited plain-language explanation (`cairn explain`, `POST /api/explain`,
+  Workbench About); it is static data with no verdict or write authority
+  (ADR-043).
 
 ---
 

@@ -109,7 +109,10 @@ try {
 
   await page.getByRole("button", { name: "About", exact: true }).click();
   await page.getByRole("heading", { name: "About Cairn", exact: true }).waitFor();
-  await page.getByText("Verification levels").waitFor();
+  await page.getByPlaceholder("SR-004").fill("SR-004");
+  await page.getByRole("button", { name: "Explain check" }).click();
+  await page.getByText("Rollback Oracle").waitFor({ timeout: 5000 });
+  await page.getByText("Check explainer").scrollIntoViewIfNeeded();
   await page.screenshot({ path: path.join(outDir, "ui-about.png") });
 
   console.log(

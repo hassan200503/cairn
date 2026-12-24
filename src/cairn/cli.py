@@ -65,6 +65,13 @@ from cairn.executor import (
 )
 from cairn.executor.real_transport import RealFastbootTransport
 from cairn.host.doctor import SOAK_ATTEMPTS_DEFAULT, HostDoctor, HostReport
+from cairn.knowledge import (
+    ExplainEntry,
+    KnowledgeError,
+    explain_entry,
+    list_entries,
+    search_entries,
+)
 from cairn.package.archive import PackageError, PackageManifest, load_package
 from cairn.plan.planner import (
     PlanAction,
@@ -251,6 +258,27 @@ def build_parser() -> argparse.ArgumentParser:
         "levels",
         help="print the verification levels used in every report",
     )
+
+    explain_parser = subparsers.add_parser(
+        "explain",
+        help="explain a safety rule, hardware finding, or verification level (offline, read-only)",
+    )
+    explain_parser.add_argument(
+        "entry",
+        nargs="?",
+        help="entry ID such as SR-004, HF-0003, or V1; omit to list everything",
+    )
+    explain_parser.add_argument(
+        "--search",
+        metavar="TEXT",
+        help="case-insensitive search over IDs, titles, text, and sources",
+    )
+    explain_parser.add_argument(
+        "--kind",
+        choices=("rule", "finding", "level"),
+        help="filter the list or search to one kind",
+    )
+    explain_parser.add_argument("--json", action="store_true", help="emit machine-readable output")
 
     ui = subparsers.add_parser(
         "ui",
@@ -1613,6 +1641,42 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _print_explain_entry(entry: ExplainEntry) -> None:
+    print(f"{entry.id} ({entry.kind}) - {entry.title}")
+    print(f"  Plain:    {entry.plain}")
+    print(f"  Blocks:   {entry.blocks}")
+    print(f"  Next:     {entry.next_action}")
+    print(f"  Override: {entry.override}")
+    print("  Sources:  " + ", ".join(entry.sources))
+
+
+def _run_explain(args: argparse.Namespace) -> int:
+    try:
+        if args.search is not None:
+            entries = search_entries(args.search, args.kind)
+        elif args.entry:
+            entries = (explain_entry(args.entry),)
+        else:
+            entries = list_entries(args.kind)
+    except KnowledgeError as exc:
+        print(f"cairn explain: {exc}", file=sys.stderr)
+        return EXIT_UNKNOWN
+    single = args.search is None and bool(args.entry)
+    if args.json:
+        payload = entries[0].to_dict() if single else [entry.to_dict() for entry in entries]
+        print(json.dumps(payload, indent=2))
+        return EXIT_OK
+    if not entries:
+        print("cairn explain: no entries match")
+        return EXIT_OK
+    if single:
+        _print_explain_entry(entries[0])
+        return EXIT_OK
+    for entry in entries:
+        print(f"{entry.id:<8} {entry.kind:<8} {entry.title}")
+    return EXIT_OK
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -1629,6 +1693,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         for level in VerificationLevel:
             print(f"{level.name}: {level.label}")
         return EXIT_OK
+
+    if args.command == "explain":
+        return _run_explain(args)
 
     if args.command == "ui":
         if args.port < 1 or args.port > 65535:

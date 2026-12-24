@@ -1,13 +1,38 @@
 import { useEffect, useState } from "react";
 import { apiPost } from "../api";
-import { Card, KeyValue, PageHeader, Pill } from "../components";
+import { Button, Card, ErrorBox, Field, KeyValue, PageHeader, Pill } from "../components";
 import { usePolicy } from "../hooks";
-import type { StatePayload } from "../types";
+import type { ExplainEntryResult, ExplainResult, StatePayload } from "../types";
 
 export function AboutPage() {
   const { policy, error: policyError } = usePolicy();
   const [state, setState] = useState<StatePayload | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [entryId, setEntryId] = useState("");
+  const [explained, setExplained] = useState<ExplainEntryResult | null>(null);
+  const [explainError, setExplainError] = useState<string | null>(null);
+  const [explainLoading, setExplainLoading] = useState(false);
+
+  async function explain() {
+    setExplainError(null);
+    setExplained(null);
+    if (!entryId.trim()) {
+      setExplainError("Type a rule, finding, or level ID, for example SR-004, HF-0003, or V1.");
+      return;
+    }
+    setExplainLoading(true);
+    try {
+      const payload = await apiPost<ExplainResult>("explain", {
+        action: "get",
+        entry: entryId.trim(),
+      });
+      setExplained(payload.entry ?? null);
+    } catch (err) {
+      setExplainError(err instanceof Error ? err.message : "Lookup failed");
+    } finally {
+      setExplainLoading(false);
+    }
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -83,6 +108,46 @@ export function AboutPage() {
             label as string,
           ])}
         />
+      </Card>
+
+      <Card
+        title="Check explainer"
+        subtitle="Plain language for every rule, finding, and level (offline, read-only)"
+        icon="search"
+      >
+        <div className="form-grid form-grid-2">
+          <Field label="check ID" hint="SR-001…SR-023, HF-0001…HF-0005, V0…V3">
+            <input
+              className="input mono"
+              value={entryId}
+              onChange={(event) => setEntryId(event.target.value)}
+              placeholder="SR-004"
+            />
+          </Field>
+        </div>
+        <div className="form-actions">
+          <Button icon="search" loading={explainLoading} onClick={() => void explain()}>
+            Explain check
+          </Button>
+          <span className="muted">Static, source-cited text. It never changes a verdict.</span>
+        </div>
+        {explainError && <ErrorBox message={explainError} />}
+        {explained && (
+          <div className="result-area" aria-live="polite">
+            <KeyValue
+              rows={[
+                ["ID", <span className="mono">{explained.id}</span>],
+                ["Kind", explained.kind ?? "—"],
+                ["Title", explained.title ?? "—"],
+                ["Plain meaning", explained.plain ?? "—"],
+                ["Blocks", explained.blocks ?? "—"],
+                ["Next action", explained.next_action ?? "—"],
+                ["Override", explained.override ?? "—"],
+                ["Sources", <span className="mono">{(explained.sources ?? []).join(", ")}</span>],
+              ]}
+            />
+          </div>
+        )}
       </Card>
 
       <Card title="Safety boundary" subtitle="Stated by the service" icon="shield">

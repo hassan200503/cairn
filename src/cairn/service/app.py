@@ -65,6 +65,12 @@ from cairn.executor.journal import JournalCorruptError, JournalWriteError
 from cairn.executor.real_transport import RealFastbootTransport
 from cairn.host.doctor import HostDoctor
 from cairn.jobs import Job, JobError, JobManager
+from cairn.knowledge import (
+    KnowledgeError,
+    explain_entry,
+    list_entries,
+    search_entries,
+)
 from cairn.package.archive import PackageError, load_package
 from cairn.plan.planner import PlanError, PlanOptions, SlotPolicy, build_plan
 from cairn.plan.safety import assess_plan
@@ -1804,6 +1810,24 @@ def _samsung(
     raise ServiceError(f"unknown Samsung action {action!r}")
 
 
+def _explain(body: dict[str, Any]) -> dict[str, object]:
+    action = str(body.get("action") or "list")
+    kind = _opt_str(body, "kind")
+    try:
+        if action == "get":
+            entry = explain_entry(str(_require(body, "entry")))
+            return {"entry": entry.to_dict()}
+        if action == "search":
+            matches = search_entries(str(_require(body, "query")), kind)
+            return {"entries": [entry.to_dict() for entry in matches], "count": len(matches)}
+        if action == "list":
+            entries = list_entries(kind)
+            return {"entries": [entry.to_dict() for entry in entries], "count": len(entries)}
+    except KnowledgeError as exc:
+        raise ServiceError(str(exc), status=400) from exc
+    raise ServiceError("unknown explain action; use get, search, or list", status=400)
+
+
 # ---------------------------------------------------------------- dispatch
 
 _ENDPOINTS: dict[tuple[str, str], Callable[[dict[str, Any]], dict[str, object]]] = {
@@ -1819,6 +1843,7 @@ _ENDPOINTS: dict[tuple[str, str], Callable[[dict[str, Any]], dict[str, object]]]
     ("POST", "catalog"): _catalog,
     ("POST", "recovery"): _recovery,
     ("POST", "advisor"): _advisor,
+    ("POST", "explain"): _explain,
 }
 
 

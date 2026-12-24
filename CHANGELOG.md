@@ -8,6 +8,12 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Source-cited check knowledge base (`cairn.knowledge`, ADR-043): plain-language
+  entries for every safety rule (SR-001…SR-023), hardware finding
+  (HF-0001…HF-0005), and verification level (V0…V3) with sources, blocking
+  behavior, override text, and next safe action. New `cairn explain [ID]`
+  command, `POST /api/explain` service action, and a Check explainer card on the
+  Workbench About page; offline and read-only, with no verdict authority.
 - Samsung Download-Mode transfer-budget planner and Heimdall failure classifier
   (ADR-042): `cairn.samsung.transfer` classifies every plan entry against the
   HF-0003 Loke session budget and routes `userdata` to the recovery factory

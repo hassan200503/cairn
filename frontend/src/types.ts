@@ -391,6 +391,24 @@ export interface AdvisorAnswer {
   citations: string[];
 }
 
+export interface ExplainEntryResult {
+  id?: string;
+  kind?: string;
+  title?: string;
+  plain?: string;
+  blocks?: string;
+  next_action?: string;
+  override?: string;
+  sources?: string[];
+}
+
+export interface ExplainResult {
+  entry?: ExplainEntryResult;
+  entries?: ExplainEntryResult[];
+  count?: number;
+  error?: string;
+}
+
 export interface SamsungExecuteResult {
   simulated?: boolean;
   mode?: string;

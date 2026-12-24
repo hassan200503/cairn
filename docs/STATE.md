@@ -11,7 +11,8 @@ cannot be checked from the code, the tests, the fixtures, or a cited source, it
 does not belong here; it belongs in [`KNOWN_UNKNOWNS.md`](KNOWN_UNKNOWNS.md).
 
 **Last updated:** 2026-12-24, after v0.3.2, the advisory AI explainer slice
-(ADR-041), and the Samsung transfer-budget / failure-classifier slice (ADR-042).
+(ADR-041), the Samsung transfer-budget / failure-classifier slice (ADR-042),
+and the source-cited knowledge-base slice (ADR-043).
 The latest release is still v0.3.2 (Workbench 2.0, approvals, default-off
 real policy, tag-triggered release workflow, 66/66 mutants killed). The ADR-042
 slice adds `cairn.samsung.transfer`, `cairn.samsung.failures`, the
@@ -26,7 +27,7 @@ service/job layer ADR-035, React workbench ADR-036, artifacts ADR-038, Samsung
 approval ADR-039, local real-execution policy ADR-040) remains as recorded below.
 The KU-032 external crypto/safety reviews remain open; real-device use before them
 is the operator's explicit risk decision, not a supported configuration. All
-checks green after the ADR-041/ADR-042 slices: 822 passed / 7 skipped,
+checks green after the ADR-041/ADR-042/ADR-043 slices: 827 passed / 7 skipped,
 ruff/mypy/format clean; the mutation harness was not rerun because no
 safety-rule or approval-binding logic changed.
 
@@ -41,7 +42,7 @@ If it gets stale, the next model will trust it and be wrong.
 1. [`STATE.md`](STATE.md) — this file.
 2. [`SPEC_V2.md`](SPEC_V2.md) — the reviewed v2 specification.
 3. [`SAFETY_RULES.md`](SAFETY_RULES.md) — rule IDs, defaults, provenance requirements.
-4. [`DECISIONS.md`](DECISIONS.md) — architecture decision records (ADR-001 … ADR-042).
+4. [`DECISIONS.md`](DECISIONS.md) — architecture decision records (ADR-001 … ADR-043).
 5. [`KNOWN_UNKNOWNS.md`](KNOWN_UNKNOWNS.md) — everything not yet known.
 6. [`EXECUTION_PLAN.md`](EXECUTION_PLAN.md) — workstreams T01…T33.
 7. [`ROADMAP.md`](ROADMAP.md) — milestones M0…M12.
@@ -90,6 +91,7 @@ src/cairn/
   safety/        safety rule engine and override policy
   sim/           transcript schema, recorder/replayer, fault-injecting fastboot simulator
   advisor/       advisory-only AI explainer with no tools and no write-path influence (ADR-041)
+  knowledge/     source-cited plain-language explanations for rules, findings, levels (ADR-043)
   wizard/        resumable read-only preflight stages, strict session persistence, rendering
   executor/      simulator + gated real fastboot transports, hash-chained write-ahead journal
   recovery/      encrypted device-bound vault, SR-008/SR-009 asset checks, M6 drill
@@ -181,6 +183,7 @@ Design notes, in the order the reader should meet them:
 | `cairn vab merge --simulate TRANSCRIPT --acknowledgment TEXT --recovery-asset IMG --recovery-sha256 H --last-resort TEXT [--json]` | merge an in-progress snapshot: same gates as cancel, but the merge state must be `merging`; simulator only (ADR-027) | 0 / 1 refused or failed / 2 usage / 3 simulator error |
 | `cairn samsung budget --plan PLAN [--already-flashed P,P] [--json]` | classify every plan entry against the HF-0003 Loke transfer budget and print the routes plus the next Download-Mode session (ADR-042); no device access | 0 / 1 failed / 2 usage |
 | `cairn samsung diagnose --log FILE [--partition P] [--exit-code N] [--json]` | classify a saved Heimdall output into a stable code, next safe action, and HF citation (ADR-042); no device access | 0 clean / 1 known failure / 3 unknown failure |
+| `cairn explain [ID] [--search TEXT] [--kind rule\|finding\|level] [--json]` | print the source-cited plain-language explanation for a safety rule, hardware finding, or verification level; offline and read-only (ADR-043) | 0 / 3 unknown ID or query |
 
 Exit code constants: `EXIT_OK=0`, `EXIT_FAILED=1`, `EXIT_USAGE=2`, `EXIT_UNKNOWN=3`.
 Every command supports `--json` where structured output makes sense.
@@ -439,11 +442,13 @@ Local baseline at the time of writing:
 uv run ruff format --check .   # clean
 uv run ruff check .            # clean
 uv run mypy src                # clean
-uv run pytest -q               # 822 passed, 7 skipped (829 tests)
+uv run pytest -q               # 827 passed, 7 skipped (834 tests)
 ```
 
-The 822-passed baseline was confirmed locally on 2026-12-24 after the ADR-042
-Samsung transfer-budget slice (12 new tests in `tests/test_samsung_transfer.py`).
+The 827-passed baseline was confirmed locally on 2026-12-24 after the ADR-043
+knowledge-base slice (5 new tests in `tests/test_knowledge.py`). The prior
+822-passed baseline was the ADR-042 Samsung transfer-budget slice (12 new
+tests in `tests/test_samsung_transfer.py`).
 The prior 810-passed baseline was the advisory AI explainer slice (9 new tests
 in `tests/test_advisor.py`). The prior 764-test
 baseline was v0.3.1; the prior 759 baseline included the one-click demo
@@ -787,8 +792,9 @@ safety gates below still block a *supported* real configuration.
 - File upload and artifact workspace for package, hash index, catalog, and
   Samsung files (landed, ADR-038).
 - Live progress, cooperative cancel, and recovery actions (landed, ADR-037).
-- A plain-language explainer for every check (partial: check reasons and About
-  boundary remain; full per-check explainer not yet built).
+- A plain-language explainer for every check (landed, ADR-043): the static
+  source-cited knowledge base covers every SR/HF/V level, `cairn explain` and
+  `POST /api/explain` expose it, and the About page has a Check explainer card.
 - Browser tests for the main UI actions (landed in `frontend/e2e/smoke.mjs`).
 
 ### Release and distribution (partial)
@@ -908,6 +914,22 @@ real-flashing configuration while those remain open.
   session cadence, executor refusal before transport use, failure diagnosis in
   the journal, classifier patterns, both CLI commands, and the service `budget`
   action.
+
+## 11e. Source-cited knowledge base (2026-12-24, ADR-043)
+
+- **Module.** `cairn.knowledge` holds static entries for all 23 safety rules,
+  all five hardware findings, and the four verification levels. Each entry has a
+  plain meaning, blocking behavior, override text, next safe action, and its
+  document sources. No entry uses the word `verified` without a level; a test
+  guards that wording rule.
+- **Surfaces.** `cairn explain [ID]` (plus `--search`, `--kind`, `--json`),
+  `POST /api/explain` (`get`/`list`/`search`), and a Check explainer card on the
+  Workbench About page. Unknown IDs fail closed (`KNOWLEDGE_ERROR`). The
+  module evaluates nothing, changes no verdict, and has no device access.
+- **Tests.** `tests/test_knowledge.py` covers full ID coverage, source
+  presence, the unlevelled-wording guard, case-insensitive lookup, bounded
+  search, CLI output/exit codes, and service actions; the browser E2E exercises
+  the About explainer and `ui-about.png` was refreshed to show it.
 
 ## 12. Working agreements
 

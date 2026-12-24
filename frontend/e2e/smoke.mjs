@@ -196,6 +196,12 @@ try {
     }
   }
 
+  await page.getByRole("button", { name: "About", exact: true }).click();
+  await page.getByRole("heading", { name: "About Cairn", exact: true }).waitFor();
+  await page.getByPlaceholder("SR-004").fill("SR-004");
+  await page.getByRole("button", { name: "Explain check" }).click();
+  await page.getByText("Rollback Oracle").waitFor({ timeout: 5000 });
+
   if (errors.length) throw new Error(errors.join("\n"));
   console.log("UI e2e passed: demo preflight, probe, jobs SSE, uploads, approvals, devices, and all pages rendered.");
 } finally {
