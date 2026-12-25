@@ -64,6 +64,8 @@ export function SamsungPage() {
   const [stopAfter, setStopAfter] = useState("");
   const [execute, setExecute] = useState<SamsungExecuteResult | null>(null);
   const [executeError, setExecuteError] = useState<string | null>(null);
+  const [wipe, setWipe] = useState<SamsungExecuteResult | null>(null);
+  const [wipeError, setWipeError] = useState<string | null>(null);
   const [loading, setLoading] = useState<string | null>(null);
 
   function packageBody(): Record<string, unknown> {
@@ -187,6 +189,37 @@ export function SamsungPage() {
       await refresh();
     } catch (err) {
       setApprovalError(err instanceof Error ? err.message : "Samsung approval failed");
+    }
+  }
+
+  async function runWipe() {
+    setWipeError(null);
+    setWipe(null);
+    if (real && !policy?.enabled) {
+      setWipeError("Real execution is disabled by local policy.");
+      return;
+    }
+    if (real && confirmation.trim() !== (policy?.confirmation_phrase ?? "")) {
+      setWipeError(`Type the exact confirmation phrase: ${policy?.confirmation_phrase ?? ""}`);
+      return;
+    }
+    try {
+      const body: Record<string, unknown> = {
+        action: "wipe",
+        plan_artifact: planId,
+        ...(pitId ? { pit_artifact: pitId } : {}),
+        ...(tokenId ? { token_artifact: tokenId } : {}),
+        ...(keyId ? { key_artifact: keyId } : {}),
+        ...(deviceModel ? { device_model: deviceModel } : {}),
+        device_binary_floor: binaryFloor === "" ? undefined : Number(binaryFloor),
+        consent,
+        real,
+        journal: undefined,
+      };
+      if (real) body.confirmation = confirmation;
+      setWipe((await runStep("wipe", body)) as SamsungExecuteResult);
+    } catch (err) {
+      setWipeError(err instanceof Error ? err.message : "Samsung wipe failed");
     }
   }
 
@@ -535,6 +568,40 @@ export function SamsungPage() {
           </span>
         </div>
       </Card>
+
+      <Card title="6 · Factory reset (remove forgotten lock screen)" subtitle="Odin 0x64/0x07 erase userdata; not an FRP bypass" icon="recovery">
+        <p className="muted">
+          Erases userdata in place, clearing a forgotten screen lock. Requires the same gates as
+          execute plus the exact consent sentence. Does not bypass FRP.
+        </p>
+        <div className="form-actions">
+          <Button
+            icon="play"
+            loading={loading === "wipe"}
+            disabled={!planId || (real && !policy?.enabled)}
+            onClick={() => void runWipe()}
+          >
+            {real ? "Wipe for real" : "Rehearse wipe in simulator"}
+          </Button>
+        </div>
+      </Card>
+
+      <div className="result-area" aria-live="polite">
+        {wipeError && <ErrorBox message={wipeError} />}
+        {wipe && (
+          <Card title="Wipe result" icon="recovery">
+            <KeyValue
+              rows={[
+                ["Mode", wipe.mode ?? "—"],
+                ["Verification", wipe.verification_level ?? "—"],
+                ["OK", String(wipe.ok ?? false)],
+                ["Journal", <span className="mono">{wipe.journal_path ?? "—"}</span>],
+                ["Duration", `${wipe.duration_s ?? 0} s`],
+              ]}
+            />
+          </Card>
+        )}
+      </div>
 
       <div className="result-area" aria-live="polite">
         {executeError && <ErrorBox message={executeError} />}

@@ -99,10 +99,11 @@ from cairn.samsung.execute import (
     SamsungRefused,
     execute_samsung,
     validate_resume_journal,
+    wipe_samsung,
 )
 from cairn.samsung.heimdall import HeimdallTool, SimulatedHeimdall
 from cairn.samsung.package import SamsungPackage, inspect_package
-from cairn.samsung.pit import Pit, parse_pit_file
+from cairn.samsung.pit import Pit, parse_pit_file, parse_pit_text
 from cairn.samsung.plan import (
     SamsungFlashPlan,
     build_flash_entries,
@@ -1767,6 +1768,137 @@ def _samsung_execute(
     }
 
 
+def _samsung_wipe(
+    body: dict[str, Any],
+    artifacts: ArtifactStore | None,
+    policy: RealExecutionPolicy | None,
+) -> dict[str, object]:
+    plan_path = Path(str(_require(body, "plan")))
+    try:
+        plan = load_plan(plan_path)
+    except (VerificationError, OSError, ValueError, KeyError, TypeError) as exc:
+        raise ServiceError(str(exc), status=400) from exc
+    real = bool(body.get("real"))
+    active = policy if policy is not None else RealExecutionPolicy.from_env()
+    if real:
+        if not active.enabled:
+            raise ServiceError(
+                "real-device execution is disabled by local policy; set "
+                "CAIRN_ENABLE_REAL_EXECUTION=1 or start cairn ui with "
+                "--enable-real-execution, and remember the KU-032 reviews remain open",
+                status=403,
+            )
+        if (_opt_str(body, "confirmation") or "").strip() != active.confirmation_phrase:
+            raise ServiceError(
+                "real-device execution requires the exact confirmation phrase: "
+                f"{active.confirmation_phrase}",
+                status=400,
+            )
+    tool = _samsung_tool(body, required=real)
+    if real:
+        assert tool is not None
+        try:
+            tool.require_pinned_version()
+        except (ToolError, ConfigurationError) as exc:
+            raise ServiceError(str(exc), status=409) from exc
+        transport: HeimdallTool | SimulatedHeimdall = tool
+    else:
+        transport = SimulatedHeimdall()
+    token_path = _opt_path(body, "token")
+    key_path = _opt_path(body, "key")
+    if (token_path is None) != (key_path is None):
+        raise ServiceError("Samsung approval token and key must be supplied together")
+    token_text: str | None = None
+    key: bytes | None = None
+    if token_path is not None and key_path is not None:
+        try:
+            token_text = _read_token_text(token_path)
+            key = load_approval_key(key_path)
+        except ApprovalError as exc:
+            raise ServiceError(str(exc), status=400) from exc
+    state_dir = artifacts.state_dir if artifacts is not None else plan_path.parent
+    journal = _opt_path(body, "journal") or (
+        state_dir
+        / "samsung-journals"
+        / f"{plan.plan_sha256[:12]}-wipe-{secrets.token_hex(6)}.jsonl"
+    )
+    try:
+        journal.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise ServiceError(f"cannot create the journal directory: {exc}", status=400) from exc
+    live_pit: Pit | None = None
+    pit_digest_check = False
+    if real:
+        pit_path = _opt_path(body, "pit")
+        if pit_path is None:
+            raise ServiceError(
+                "a real Samsung factory reset requires a digest-verified PIT dump; "
+                "read the PIT in its own Download-Mode entry first (HF-0002)",
+                status=400,
+            )
+        try:
+            assert tool is not None
+            tool.require_pinned_version()
+            pinned = parse_pit_text(pit_path.read_text(encoding="utf-8"))
+        except (ToolError, ConfigurationError, OSError, ValueError) as exc:
+            raise ServiceError(f"the PIT dump could not be read: {exc}", status=400) from exc
+        if pinned.digest() != plan.pit_sha256:
+            raise ServiceError(
+                "the PIT dump digest does not match the plan's pit_sha256; refusing "
+                "to wipe against a foreign PIT",
+                status=409,
+            )
+        live_pit = pinned
+        pit_digest_check = True
+    else:
+        pinned = None
+        pit_artifact_path = _opt_path(body, "pit")
+        if pit_artifact_path is not None:
+            try:
+                pinned = parse_pit_text(pit_artifact_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                raise ServiceError(f"the PIT dump could not be read: {exc}", status=400) from exc
+            if pinned.digest() != plan.pit_sha256:
+                raise ServiceError(
+                    "the PIT dump digest does not match the plan's pit_sha256",
+                    status=409,
+                )
+            live_pit = pinned
+            pit_digest_check = True
+    try:
+        result = wipe_samsung(
+            plan,
+            transport=transport,
+            real=real,
+            journal_path=journal,
+            consent=_opt_str(body, "consent"),
+            device_model=_opt_str(body, "device_model"),
+            device_binary_floor=(
+                None
+                if body.get("device_binary_floor") is None
+                else int(body["device_binary_floor"])
+            ),
+            live_pit=live_pit,
+            pit_digest_check=pit_digest_check,
+            approval_token=token_text,
+            approval_key=key,
+        )
+    except SamsungRefused as exc:
+        raise ServiceError(str(exc), status=409) from exc
+    except (ToolError, VerificationError, ProtocolError, ValueError) as exc:
+        raise ServiceError(str(exc), status=400) from exc
+    return {
+        "simulated": result.simulated,
+        "mode": "simulated" if result.simulated else "real",
+        "operation": "erase-userdata",
+        "verification_level": "SIMULATED" if result.simulated else "V0",
+        "ok": result.ok,
+        "journal_path": str(result.journal_path),
+        "duration_s": result.duration_s,
+        "plan_sha256": plan.plan_sha256,
+    }
+
+
 def _samsung(
     body: dict[str, Any],
     artifacts: ArtifactStore | None,
@@ -1805,6 +1937,8 @@ def _samsung(
         return _samsung_approval(body, artifacts)
     if action == "execute":
         return _samsung_execute(body, artifacts, policy)
+    if action == "wipe":
+        return _samsung_wipe(body, artifacts, policy)
     if action == "budget":
         return _samsung_budget(body)
     raise ServiceError(f"unknown Samsung action {action!r}")
