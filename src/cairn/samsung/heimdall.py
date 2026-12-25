@@ -9,6 +9,7 @@ names: every flash target must exist in the device's own PIT dump.
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -60,9 +61,17 @@ class HeimdallTool:
         self._runner = (
             runner if runner is not None else ToolRunner(max_output_bytes=16 * 1024 * 1024)
         )
+        # The pinned binary may depend on libraries next to it or on the host's
+        # full PATH (Windows DLLs, libusb). Cairn's runner scrubs the env, so
+        # re-add the binary's own dir plus the inherited system PATH here.
+        self._env: dict[str, str] = {
+            "PATH": str(self._binary.resolve().parent)
+            + os.pathsep
+            + os.environ.get("PATH", ""),
+        }
 
     def version(self) -> str:
-        result = self._runner.run((str(self._binary), "version"), timeout_s=30)
+        result = self._runner.run((str(self._binary), "version"), timeout_s=30, extra_env=self._env)
         if not result.ok:
             raise ToolError(
                 f"heimdall version failed: {result.combined_output.strip()[:400]}",
@@ -82,7 +91,7 @@ class HeimdallTool:
 
     def detect(self) -> bool:
         """Whether a Samsung device in Download Mode is reachable (read-only)."""
-        result = self._runner.run((str(self._binary), "detect"), timeout_s=60)
+        result = self._runner.run((str(self._binary), "detect"), timeout_s=60, extra_env=self._env)
         return result.ok
 
     def print_pit(self, *, resume: bool = False) -> Pit:
@@ -90,7 +99,7 @@ class HeimdallTool:
         argv: tuple[str, ...] = (str(self._binary), "print-pit", "--no-reboot")
         if resume:
             argv += ("--resume",)
-        result = self._runner.run(argv, timeout_s=300)
+        result = self._runner.run(argv, timeout_s=300, extra_env=self._env)
         if not result.ok:
             raise ProtocolError(
                 f"heimdall print-pit failed: {_brief(result)}",
@@ -153,7 +162,7 @@ class HeimdallTool:
             argv += ("--pit", str(pit_file))
         for partition, image in validated:
             argv += (f"--{partition.lower()}", str(image))
-        result = self._runner.run(argv, timeout_s=timeout_s, tee_path=tee_path)
+        result = self._runner.run(argv, timeout_s=timeout_s, tee_path=tee_path, extra_env=self._env)
         return HeimdallFlashResult(
             ok=result.ok,
             output=result.combined_output,
@@ -180,7 +189,7 @@ class HeimdallTool:
         if resume:
             argv += ("--resume",)
         argv += ("--no-reboot",)
-        result = self._runner.run(argv, timeout_s=timeout_s, tee_path=tee_path)
+        result = self._runner.run(argv, timeout_s=timeout_s, tee_path=tee_path, extra_env=self._env)
         ok = result.ok and WIPE_CONFIRM_LINE in result.stdout
         return HeimdallWipeResult(
             ok=ok,

@@ -1,6 +1,6 @@
 # Hardware Findings
 
-**Status:** five observed findings (HF-0001–HF-0005). HF-0001–HF-0003 and
+**Status:** six observed findings (HF-0001–HF-0006). HF-0001–HF-0003 and
 HF-0005 are from Samsung Galaxy A06 lab devices; HF-0004 is a read-only ADB
 observation of a second Samsung model (Galaxy A05). Every other device-dependent
 claim remains a hypothesis.
@@ -86,6 +86,7 @@ finding only as a warning, never as a pass.
 | HF-0003 | 2026-11-30 | Samsung Galaxy A06 (lab ID a06-lab1), real flash session | capability | This Loke grants at most one cleanly confirmed file transfer per Download-Mode entry and ~3 file-transfer sequences (~90 MiB) per flash session; sequence 4's begin is confirmed but its data is USB-NAKed indefinitely. 22 of 23 partitions were flashed partition-per-entry (journals real8–real59) and the device booted normally afterward; super/userdata cannot pass through Heimdall on this device (needs hundreds of sequences) and userdata was completed by a recovery factory reset. | observed |
 | HF-0004 | 2026-12-22 | Samsung Galaxy A05 (SM-A055F, lab ID a05-lab1) | capability | In ADB mode the A05 enumerates (product `a05m`, device `a05mxx`) and answers read-only `adb shell getprop`; `fastboot devices` is empty and Samsung exposes no fastboot interface. Bootloader is locked, verified boot is green, dynamic partitions are enabled, and there is no A/B slot (MediaTek mt6768, Android 15). Read-only observation only; no writes. | observed |
 | HF-0005 | 2026-12-22 | Samsung Galaxy A06 (lab ID a06-lab2) | capability | In Download Mode the A06 first binds to Samsung's `dg_ssudbus` driver. Heimdall v1.4.2 `detect` succeeds, but `print-pit` fails with libusb error -12. After the documented Zadig WinUSB swap (select `SAMSUNG USB`, USB ID 04E8:685D, target `WinUSB`), `detect` and `print-pit` succeed; the 57-entry PIT digest matches the committed fixture. No writes. | observed |
+| HF-0006 | 2026-12-25 | Samsung Galaxy A06 (lab ID a06-lab2, SM-A065F) | capability | The Odin session command `0x64/0x07` (NAND_ERASE / erase userdata) is rejected on this firmware. Heimdall v2.1.0 sends the command; the device replies with an 8-byte NACK `FF FF FF FF 00 00 00 00` (cmd_id=0xFFFFFFFF, status=0) instead of the expected `0x64` echo. All five probed variants (0, 3, 4, 5, 6) return the same NACK. Treating the NACK as success and running the erase did not wipe userdata: the device rebooted but the screen lock remained. The device does not support factory reset via Download Mode on this firmware. | observed |
 
 ### HF-0001 detail
 
