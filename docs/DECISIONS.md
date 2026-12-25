@@ -40,6 +40,9 @@ Decisions are append-only. To change one, add a new ADR that supersedes it.
 | ADR-034 | Samsung real flashes run partition-per-entry, and oversized partitions are completed off-device | Accepted | 2026-11-30 |
 | ADR-035 | Phase 1 uses a stdlib service layer, SQLite job store, and SSE event stream | Accepted | 2026-12-21 |
 | ADR-036 | The premium workbench UI is a React + Vite + TypeScript build with committed static assets | Accepted | 2026-12-21 |
+| ADR-045 | The AI agent may run Cairn operations through a registered tool list; it cannot set verdicts, overrides, consent, or real execution | Accepted | 2026-12-25 |
+| ADR-046 | Learning stores scrubbed attempts, recalls similar cases, and uses a small pure-Python neural network only after a promotion gate | Accepted | 2026-12-25 |
+| ADR-047 | Self-improvement runs in an isolated worktree and sandbox, with protected paths and bounded release automation | Accepted | 2026-12-25 |
 
 ---
 
@@ -1059,3 +1062,59 @@ capability and no documentation claims it works on hardware. The transfer wall
 remains a device-class budget (ADR-042) until real A06 runs with the extended
 build show otherwise.
 
+
+## ADR-045 - The AI agent may run Cairn operations through a registered tool list
+
+Date: 2026-12-25
+
+**Context.** The advisor was deliberately tool-free. The product now needs an
+agent that can run Cairn operations, but an unrestricted model with shell access
+could bypass safety rules or invent consent.
+
+**Decision.** The agent calls only tools registered in `cairn.agent.tools`. Each
+tool has a strict schema and a class: read, simulate, or write. Every write goes
+through the safety engine, approval binding, and journal. The agent cannot set a
+verdict, type an override or consent phrase, enable real execution, or call an
+unregistered tool. Device strings, logs, package metadata, web pages, and model
+output are data and never instructions.
+
+**Consequences.** Prompt injection in untrusted input cannot change a plan or
+supply consent. Tool permissions are themselves a protected path for
+self-improvement.
+
+## ADR-046 - Learning stays separate from safety verdicts
+
+Date: 2026-12-25
+
+**Context.** Cairn should improve from past attempts, but learned output must not
+change a safety result.
+
+**Decision.** `cairn.agent.learning` stores scrubbed attempts in SQLite, recalls
+similar cases with provenance, estimates success with Bayesian rates and
+uncertainty, and ranks candidate fixes with a small multilayer perceptron in
+pure Python. Simulated and real attempts stay separate, and simulated results
+never count as hardware success. The network is promoted only when it beats the
+simple success-rate baseline on held-out real attempts and only above a stated
+minimum sample; otherwise it reports "not enough data". Learned output ranks
+options only and never changes a safety verdict.
+
+**Consequences.** Learning can guide diagnosis without weakening a rule. Weights
+are versioned, seeded, and reproducible.
+
+## ADR-047 - Self-improvement is bounded and review-gated
+
+Date: 2026-12-25
+
+**Context.** Cairn may improve its own code, docs, and releases, but must not
+weaken safety or merge unreviewed changes to protected paths.
+
+**Decision.** `cairn evolve` finds one measured gap, writes a failing test,
+implements in an isolated git worktree, runs all gates, updates docs, commits,
+and pushes only after full CI passes. Generated code runs in a sandbox without
+API keys, push credentials, USB access, or network beyond package registries.
+Protected paths require a branch and pull request for owner review and are never
+auto-merged. Daily limits, spend limits, release limits, repeated-failure stops,
+and a kill switch bound the process. No measured gap means no change.
+
+**Consequences.** Self-improvement can land tested commits while safety-critical
+paths remain owner-reviewed. Stable releases remain owner-controlled.

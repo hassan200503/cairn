@@ -462,7 +462,7 @@ The main design rule is separation of authority:
   them implicitly (ADR-035).
 
 Release and design decisions are recorded in [DECISIONS.md](docs/DECISIONS.md)
-(ADR-001 through ADR-041).
+(ADR-001 through ADR-047).
 
 ## Development
 
@@ -520,7 +520,7 @@ and is exactly what the recovery vault and drill exist for.
 | [docs/STATE.md](docs/STATE.md) | canonical current state, blockers, and next steps — start here |
 | [docs/SPEC_V2.md](docs/SPEC_V2.md) | the reviewed v2 specification |
 | [docs/SAFETY_RULES.md](docs/SAFETY_RULES.md) | every rule, its tri-state defaults, and sources |
-| [docs/DECISIONS.md](docs/DECISIONS.md) | architecture decision records (ADR-001–ADR-041) |
+| [docs/DECISIONS.md](docs/DECISIONS.md) | architecture decision records (ADR-001–ADR-047) |
 | [docs/KNOWN_UNKNOWNS.md](docs/KNOWN_UNKNOWNS.md) | unresolved facts and what would resolve them |
 | [docs/FLASH_RUNBOOK.md](docs/FLASH_RUNBOOK.md) | operating procedure for a gated real flash |
 | [docs/EXECUTION_PLAN.md](docs/EXECUTION_PLAN.md) | workstreams, gates, definition of done |

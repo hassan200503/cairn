@@ -347,13 +347,18 @@ override.
 **Test:** prompt injection in a device string; injected log line; fabricated finding
 in release notes.
 
-**Implementation (ADR-041, 2026-12-24):** the advisory explainer
-(`cairn.advisor`) is separate from the write path. It sends only bounded, scrubbed
-facts to an optional OpenAI-compatible endpoint, has no tool access, validates the
-model reply against the exact schema, accepts citations only from the supplied
-facts, rejects unlevelled "verified" wording, and falls back to deterministic
-guidance on any failure. Tests and mutation review cover prompt injection,
-fabricated citations, credential/path scrubbing, and schema violations.
+**Implementation (ADR-041, 2026-12-24, updated by ADR-045):** the agent runs
+Cairn operations only through a registered tool list. Device strings, logs,
+package metadata, web pages, and model output are data; they cannot call an
+unregistered tool, change a plan, or supply a consent phrase. The advisory
+explainer (`cairn.advisor`) sends only bounded, scrubbed facts to an optional
+OpenAI-compatible endpoint, validates model replies against the exact schema,
+accepts citations only from the supplied facts, rejects unlevelled "verified"
+wording, and falls back to deterministic safety guidance on any failure. Tests
+prove prompt injection in device strings and web pages cannot change a plan or
+supply consent. Every write still passes through the safety engine, approval
+binding, and journal; the agent cannot set a verdict, type an override, enable
+real execution, or bypass a rule.
 
 ### SR-021 - Samsung recovery path
 

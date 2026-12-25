@@ -1962,6 +1962,41 @@ def _explain(body: dict[str, Any]) -> dict[str, object]:
     raise ServiceError("unknown explain action; use get, search, or list", status=400)
 
 
+def _flash_now(body: dict[str, Any]) -> dict[str, object]:
+    from cairn.agent.loop import AgentLimits, AgentLoop
+    from cairn.agent.providers import ProviderConfig, create_provider
+    from cairn.agent.tools import build_tools
+
+    config = ProviderConfig.from_env()
+    if not config.enabled:
+        raise ServiceError("agent model is not configured (CAIRN_AGENT_MODEL)", status=400)
+    try:
+        provider = create_provider(config)
+    except Exception as exc:
+        raise ServiceError(str(exc), status=400) from exc
+    tools = build_tools({"simulate": body.get("simulate")})
+    max_steps = int(body.get("max_steps", 20) or 20)
+    if max_steps < 1:
+        max_steps = 1
+    loop = AgentLoop(provider, tools, limits=AgentLimits(max_steps=max_steps))
+    prompt = (
+        "Flash connected device now. Detect exactly one device, gather evidence, "
+        "plan and simulate, then stop for operator confirmation before any real "
+        "write."
+    )
+    result = loop.run(prompt, context=dict(body))
+    return {
+        "final": result.final_text,
+        "steps": result.steps,
+        "stopped_reason": result.stopped_reason,
+        "cancelled": result.cancelled,
+        "usage": {
+            "input_tokens": result.usage_input_tokens,
+            "output_tokens": result.usage_output_tokens,
+        },
+    }
+
+
 # ---------------------------------------------------------------- dispatch
 
 _ENDPOINTS: dict[tuple[str, str], Callable[[dict[str, Any]], dict[str, object]]] = {
@@ -1978,6 +2013,7 @@ _ENDPOINTS: dict[tuple[str, str], Callable[[dict[str, Any]], dict[str, object]]]
     ("POST", "recovery"): _recovery,
     ("POST", "advisor"): _advisor,
     ("POST", "explain"): _explain,
+    ("POST", "flash_now"): _flash_now,
 }
 
 
@@ -2033,7 +2069,9 @@ def dispatch(
 
 # ---------------------------------------------------------------- jobs
 
-JOB_KINDS: frozenset[str] = frozenset({"doctor", "probe", "plan", "wizard", "execute", "samsung"})
+JOB_KINDS: frozenset[str] = frozenset(
+    {"doctor", "probe", "plan", "wizard", "execute", "samsung", "flash_now"}
+)
 
 
 def job_device_key(request: Mapping[str, object]) -> str | None:

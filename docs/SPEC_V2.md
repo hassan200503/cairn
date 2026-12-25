@@ -624,24 +624,29 @@ The confirmation text is stored in the journal and printed in the report.
 
 ### 5.4 LLM hygiene
 
-Device strings, logs, release notes, and package metadata are untrusted input. The
-explainer and catalog assistant:
+Device strings, logs, release notes, package metadata, web pages, and model output
+are untrusted input. An AI agent may run Cairn operations only through a
+registered tool list (ADR-045). The agent:
 
-- treat all such input as data;
-- have no tool access;
-- never influence the write path;
-- have output validated against structured findings;
-- are advisory only.
+- treats all such input as data;
+- cannot call an unregistered tool;
+- cannot change a plan, set a verdict, type an override or consent phrase, or
+  enable real execution;
+- never influences the write path outside the safety engine, approval binding,
+  and journal;
+- has output validated against structured findings;
+- is advisory or operational only within those bounds.
 
-**Implementation (ADR-041):** `cairn.advisor` provides the advisory explainer used
-by `POST /api/advisor` and the Workbench Advisor page. It builds bounded, scrubbed
-facts, calls an operator-configured OpenAI-compatible chat endpoint when
-`CAIRN_LLM_BASE_URL` and `CAIRN_LLM_MODEL` are set, and validates the reply
-against the exact draft schema, allowed citations from the supplied facts, and
-the verification-level wording rule. Invalid, oversized, or ungrounded model
-replies are discarded for deterministic safety guidance. The advisor never
+**Implementation (ADR-041, ADR-045):** `cairn.advisor` provides the advisory
+explainer used by `POST /api/advisor` and the Workbench Advisor page. It builds
+bounded, scrubbed facts, calls an operator-configured OpenAI-compatible chat
+endpoint when `CAIRN_LLM_BASE_URL` and `CAIRN_LLM_MODEL` are set, and validates
+the reply against the exact draft schema, allowed citations from the supplied
+facts, and the verification-level wording rule. Invalid, oversized, or ungrounded
+model replies are discarded for deterministic safety guidance. The advisor never
 receives tools, never approves or executes a write, and never changes a safety
-verdict or plan.
+verdict or plan. A tool-using agent uses the same untrusted-input rules and the
+same registered tool list.
 
 ---
 

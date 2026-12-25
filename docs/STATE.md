@@ -43,7 +43,7 @@ If it gets stale, the next model will trust it and be wrong.
 1. [`STATE.md`](STATE.md) — this file.
 2. [`SPEC_V2.md`](SPEC_V2.md) — the reviewed v2 specification.
 3. [`SAFETY_RULES.md`](SAFETY_RULES.md) — rule IDs, defaults, provenance requirements.
-4. [`DECISIONS.md`](DECISIONS.md) — architecture decision records (ADR-001 … ADR-043).
+4. [`DECISIONS.md`](DECISIONS.md) — architecture decision records (ADR-001 … ADR-047).
 5. [`KNOWN_UNKNOWNS.md`](KNOWN_UNKNOWNS.md) — everything not yet known.
 6. [`EXECUTION_PLAN.md`](EXECUTION_PLAN.md) — workstreams T01…T33.
 7. [`ROADMAP.md`](ROADMAP.md) — milestones M0…M12.
@@ -97,6 +97,8 @@ src/cairn/
   executor/      simulator + gated real fastboot transports, hash-chained write-ahead journal
   recovery/      encrypted device-bound vault, SR-008/SR-009 asset checks, M6 drill
   vab/           Virtual A/B merge-state (SR-010), dynamic-partition mode (SR-011), snapshot flows, super metadata parser
+  agent/         AI agent: providers (Claude/OpenAI/DeepSeek), registered tools, loop, learning, web research
+  evolve/        bounded self-improvement policy and runner
   service/       application service layer (ADR-035): typed operation dispatch over the audited core, job submission
   jobs/          durable SQLite job store, in-process worker pool, per-device locks, event log (ADR-035)
   ui/            loopback-only local dashboard (ADR-031): thin HTTP adapter, token-protected API, SSE job stream, static React build
@@ -444,7 +446,7 @@ Local baseline at the time of writing:
 uv run ruff format --check .   # clean
 uv run ruff check .            # clean
 uv run mypy src                # clean
-uv run pytest -q               # 835 passed, 7 skipped (842 tests)
+uv run pytest -q               # 836 passed, 7 skipped
 ```
 
 The 827-passed baseline was confirmed locally on 2026-12-24 after the ADR-043

@@ -305,6 +305,36 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
 
+    evolve = subparsers.add_parser(
+        "evolve",
+        help="run a bounded self-improvement cycle (disabled by default)",
+    )
+    evolve.add_argument(
+        "--dry-run",
+        action="store_true",
+        default=True,
+        help="do not change code (default)",
+    )
+    evolve.add_argument("--json", action="store_true", help="emit machine-readable output")
+
+    flash_now = subparsers.add_parser(
+        "flash-now",
+        help="run an AI-operated flash job against the connected device (simulator by default)",
+    )
+    flash_now.add_argument(
+        "--simulate",
+        type=Path,
+        metavar="TRANSCRIPT",
+        help="replay a transcript instead of touching hardware",
+    )
+    flash_now.add_argument(
+        "--max-steps",
+        type=int,
+        default=20,
+        help="maximum agent steps (default 20)",
+    )
+    flash_now.add_argument("--json", action="store_true", help="emit machine-readable output")
+
     doctor = subparsers.add_parser(
         "doctor",
         help="inspect the host, cable, drivers, and link quality",
@@ -1806,6 +1836,12 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "catalog":
         return _run_catalog(args)
+
+    if args.command == "flash-now":
+        return _run_flash_now(args)
+
+    if args.command == "evolve":
+        return _run_evolve(args)
 
     parser.error(f"unknown command: {args.command}")
 
@@ -5043,3 +5079,68 @@ def _samsung_wipe(args: argparse.Namespace, command: str) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+
+def _run_flash_now(args: argparse.Namespace) -> int:
+    from cairn.agent.loop import AgentLimits, AgentLoop
+    from cairn.agent.providers import ProviderConfig, create_provider
+    from cairn.agent.tools import build_tools
+
+    config = ProviderConfig.from_env()
+    if not config.enabled:
+        print(
+            "cairn flash-now: agent model is not configured; set CAIRN_AGENT_MODEL",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
+    try:
+        provider = create_provider(config)
+    except Exception as exc:
+        print(f"cairn flash-now: {exc}", file=sys.stderr)
+        return EXIT_FAILED
+    context: dict[str, object] = {}
+    if args.simulate is not None:
+        context["simulate"] = str(args.simulate)
+    tools = build_tools(context)
+    prompt = (
+        "Flash connected device now. Detect exactly one device and its mode. "
+        "Gather evidence, check recovery readiness, plan and simulate, then stop "
+        "for operator confirmation before any real write. Report the verification "
+        "level. Never fetch firmware from the web."
+    )
+    if args.simulate is not None:
+        prompt += f" Use the simulate transcript at {args.simulate} for device operations."
+    loop = AgentLoop(provider, tools, limits=AgentLimits(max_steps=args.max_steps))
+    result = loop.run(prompt, context=context)
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "final": result.final_text,
+                    "steps": result.steps,
+                    "stopped_reason": result.stopped_reason,
+                    "cancelled": result.cancelled,
+                    "usage": {
+                        "input_tokens": result.usage_input_tokens,
+                        "output_tokens": result.usage_output_tokens,
+                    },
+                },
+                indent=2,
+            )
+        )
+    else:
+        print(result.final_text)
+        print(f"steps={result.steps} stopped={result.stopped_reason}")
+    return EXIT_OK if result.stopped_reason == "completed" else EXIT_FAILED
+
+
+def _run_evolve(args: argparse.Namespace) -> int:
+    from cairn.evolve.runner import run_evolution
+
+    repo = Path.cwd()
+    result = run_evolution(repo=repo, dry_run=bool(args.dry_run))
+    if args.json:
+        print(json.dumps(result, indent=2))
+    else:
+        print(f"cairn evolve: {result['status']} - {result.get('reason', '')}")
+    return EXIT_OK

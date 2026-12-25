@@ -1,0 +1,359 @@
+"""Registered tools for the Cairn agent.
+
+Every tool wraps the application service layer. There is no shell tool and no
+second copy of safety logic: a tool call is a service call, and the service
+enforces the gates.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+from cairn.service.app import dispatch
+from cairn.service.policy import RealExecutionPolicy
+
+ToolKind = Literal["read", "simulate", "write"]
+
+
+@dataclass(frozen=True, slots=True)
+class ToolResult:
+    tool: str
+    status: int
+    payload: dict[str, Any]
+
+
+@dataclass(slots=True)
+class Tool:
+    name: str
+    description: str
+    parameters: dict[str, Any]
+    kind: ToolKind
+    handler: Callable[[dict[str, Any], dict[str, Any]], dict[str, Any]]
+
+    def run(self, arguments: Mapping[str, Any], context: Mapping[str, Any]) -> dict[str, Any]:
+        try:
+            result: Any = self.handler(dict(arguments), dict(context))
+        except Exception as exc:  # fail closed; the model sees the error as data
+            return {"_status": 500, "error": f"{type(exc).__name__}: {exc}", "tool": self.name}
+        if not isinstance(result, dict):
+            return {"_status": 500, "error": "tool returned a non-object result", "tool": self.name}
+        result.setdefault("_tool", self.name)
+        result.setdefault("_kind", self.kind)
+        return result
+
+    def to_definition(self) -> Any:
+        from cairn.agent.providers.base import ToolDefinition
+
+        return ToolDefinition(
+            name=self.name,
+            description=self.description,
+            parameters=self.parameters,
+        )
+
+
+@dataclass(slots=True)
+class ToolRegistry:
+    tools: list[Tool] = field(default_factory=list)
+    _by_name: dict[str, Tool] = field(default_factory=dict, init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        self._by_name = {tool.name: tool for tool in self.tools}
+
+    def names(self) -> list[str]:
+        return [tool.name for tool in self.tools]
+
+    def get(self, name: str) -> Tool | None:
+        return self._by_name.get(name)
+
+    def definitions(self) -> list[Any]:
+        return [tool.to_definition() for tool in self.tools]
+
+    def call(
+        self,
+        name: str,
+        arguments: Mapping[str, Any],
+        context: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        tool = self._by_name.get(name)
+        if tool is None:
+            return {"_status": 404, "error": f"unknown tool: {name}", "_tool": name}
+        return tool.run(arguments, context)
+
+
+def _service(
+    context: Mapping[str, Any],
+    method: str,
+    endpoint: str,
+    body: Mapping[str, Any],
+) -> dict[str, Any]:
+    artifacts = context.get("artifacts")
+    policy = context.get("policy")
+    if policy is None:
+        policy = RealExecutionPolicy.from_env()
+    status, payload = dispatch(method, endpoint, dict(body), artifacts=artifacts, policy=policy)
+    merged = dict(payload)
+    merged["_status"] = status
+    return merged
+
+
+def _read_body(arguments: Mapping[str, Any]) -> dict[str, Any]:
+    body = {key: value for key, value in arguments.items() if value is not None}
+    return body
+
+
+_PERMISSIVE_OBJECT: dict[str, Any] = {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": True,
+}
+
+
+def build_tools(context: Mapping[str, Any] | None = None) -> ToolRegistry:
+    """Build the default registered tool set."""
+
+    tools: list[Tool] = []
+
+    def add(
+        name: str,
+        description: str,
+        kind: ToolKind,
+        handler: Callable[[dict[str, Any], dict[str, Any]], dict[str, Any]],
+        parameters: dict[str, Any] | None = None,
+    ) -> None:
+        tools.append(
+            Tool(
+                name=name,
+                description=description,
+                parameters=parameters or _PERMISSIVE_OBJECT,
+                kind=kind,
+                handler=handler,
+            )
+        )
+
+    # Read-only / evidence tools.
+    add(
+        "state",
+        "Return Cairn version and boundary information.",
+        "read",
+        lambda args, ctx: _service(ctx, "POST", "state", _read_body(args)),
+    )
+    add(
+        "doctor",
+        "Run the host doctor checks.",
+        "read",
+        lambda args, ctx: _service(ctx, "POST", "doctor", _read_body(args)),
+    )
+    add(
+        "devices",
+        "List connected fastboot devices.",
+        "read",
+        lambda args, ctx: _service(ctx, "POST", "devices", _read_body(args)),
+    )
+    add(
+        "probe",
+        "Probe a device for facts.",
+        "read",
+        lambda args, ctx: _service(ctx, "POST", "probe", _read_body(args)),
+    )
+
+    def samsung_detect(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+        body = _read_body(args)
+        body.setdefault("action", "detect")
+        return _service(ctx, "POST", "samsung", body)
+
+    add("samsung_detect", "Detect a Samsung device in Download Mode.", "read", samsung_detect)
+
+    def samsung_pit(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+        body = _read_body(args)
+        body.setdefault("action", "pit")
+        return _service(ctx, "POST", "samsung", body)
+
+    add("samsung_pit", "Read a Samsung PIT.", "read", samsung_pit)
+
+    def samsung_inspect(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+        body = _read_body(args)
+        body.setdefault("action", "inspect")
+        return _service(ctx, "POST", "samsung", body)
+
+    add("samsung_inspect", "Inspect a Samsung package.", "read", samsung_inspect)
+
+    def avb_info(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+        body = _read_body(args)
+        body.setdefault("action", "info")
+        return _service(ctx, "POST", "avb", body)
+
+    add("avb_info", "Read AVB image information.", "read", avb_info)
+
+    def avb_verify(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+        body = _read_body(args)
+        body.setdefault("action", "verify")
+        return _service(ctx, "POST", "avb", body)
+
+    add("avb_verify", "Verify an AVB signature or chain.", "read", avb_verify)
+
+    def rollback_read(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+        body = _read_body(args)
+        body.setdefault("action", "read")
+        return _service(ctx, "POST", "rollback", body)
+
+    add("rollback_read", "Read stored rollback indexes from a device.", "read", rollback_read)
+
+    def rollback_check(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+        body = _read_body(args)
+        body.setdefault("action", "check")
+        return _service(ctx, "POST", "rollback", body)
+
+    add("rollback_check", "Check rollback safety for an image.", "read", rollback_check)
+
+    def vab_status(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+        body = _read_body(args)
+        body.setdefault("action", "status")
+        return _service(ctx, "POST", "vab", body)
+
+    add("vab_status", "Read Virtual A/B merge state.", "read", vab_status)
+
+    def vab_dynpart(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+        body = _read_body(args)
+        body.setdefault("action", "dynpart")
+        return _service(ctx, "POST", "vab", body)
+
+    add("vab_dynpart", "Read dynamic partition mode.", "read", vab_dynpart)
+
+    def knowledge_search(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+        body = {"action": "search", "query": args.get("query", ""), "kind": args.get("kind")}
+        return _service(ctx, "POST", "explain", body)
+
+    add("knowledge_search", "Search the Cairn knowledge base.", "read", knowledge_search)
+
+    def knowledge_explain(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+        body = {"action": "get", "entry": args.get("entry")}
+        return _service(ctx, "POST", "explain", body)
+
+    add("knowledge_explain", "Explain a knowledge-base entry.", "read", knowledge_explain)
+
+    def knowledge_list(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+        body = {"action": "list", "kind": args.get("kind")}
+        return _service(ctx, "POST", "explain", body)
+
+    add("knowledge_list", "List knowledge-base entries.", "read", knowledge_list)
+
+    def advisor_explain(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+        body = {
+            "action": "explain",
+            "question": args.get("question", ""),
+            "facts": args.get("facts"),
+        }
+        return _service(ctx, "POST", "advisor", body)
+
+    add(
+        "diagnose",
+        "Ask the advisory explainer for guidance (no tools, no write path).",
+        "read",
+        advisor_explain,
+    )
+    add("explain", "Alias for diagnose.", "read", advisor_explain)
+
+    # Planning / wizard (simulate class).
+    def plan_tool(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+        return _service(ctx, "POST", "plan", _read_body(args))
+
+    add("plan", "Build and assess a flash plan.", "simulate", plan_tool)
+
+    def wizard_tool(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+        return _service(ctx, "POST", "wizard", _read_body(args))
+
+    add("wizard", "Run the preflight wizard and create a session.", "simulate", wizard_tool)
+
+    def sessions_tool(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+        body = _read_body(args)
+        body.setdefault("action", "inspect")
+        return _service(ctx, "POST", "sessions", body)
+
+    add("sessions", "Inspect a wizard session.", "read", sessions_tool)
+
+    def samsung_plan(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+        body = _read_body(args)
+        body.setdefault("action", "plan")
+        return _service(ctx, "POST", "samsung", body)
+
+    add("samsung_plan", "Build a Samsung flash plan.", "simulate", samsung_plan)
+
+    def samsung_budget(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+        body = _read_body(args)
+        body.setdefault("action", "budget")
+        return _service(ctx, "POST", "samsung", body)
+
+    add("budget", "Check a Samsung session budget.", "read", samsung_budget)
+
+    # Write / gated execution.
+    def execute_tool(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+        body = _read_body(args)
+        return _service(ctx, "POST", "execute", body)
+
+    add(
+        "execute",
+        "Execute a plan through the simulator or gated real transport.",
+        "write",
+        execute_tool,
+    )
+
+    def samsung_execute(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+        body = _read_body(args)
+        body.setdefault("action", "execute")
+        return _service(ctx, "POST", "samsung", body)
+
+    add("samsung_execute", "Execute a Samsung plan.", "write", samsung_execute)
+
+    def samsung_wipe(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+        body = _read_body(args)
+        body.setdefault("action", "wipe")
+        return _service(ctx, "POST", "samsung", body)
+
+    add("samsung_wipe", "Wipe a Samsung device (gated).", "write", samsung_wipe)
+
+    # Recovery.
+    def recovery_backup(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+        body = _read_body(args)
+        body.setdefault("action", "backup")
+        return _service(ctx, "POST", "recovery", body)
+
+    add("recovery_backup", "Create a device-bound recovery vault backup.", "write", recovery_backup)
+
+    def recovery_drill(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+        body = _read_body(args)
+        body.setdefault("action", "drill")
+        return _service(ctx, "POST", "recovery", body)
+
+    add("recovery_drill", "Run a recovery drill through the simulator.", "simulate", recovery_drill)
+
+    # Placeholders for later phases; safe read-only stubs, not presented as features.
+    def recall_experience(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+        store = ctx.get("experience_store")
+        if store is None:
+            return {"_status": 200, "cases": [], "note": "experience store not configured"}
+        return {"_status": 200, "cases": store.recall(args)}
+
+    add(
+        "recall_experience",
+        "Recall similar past attempts from the experience store.",
+        "read",
+        recall_experience,
+    )
+
+    def web_research(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "_status": 501,
+            "error": "web research is not implemented in this build",
+            "tool": "web_research",
+        }
+
+    add(
+        "web_research",
+        "Search and fetch web sources (Phase 6).",
+        "read",
+        web_research,
+    )
+
+    return ToolRegistry(tools)

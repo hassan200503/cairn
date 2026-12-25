@@ -262,10 +262,13 @@ RULES: Final[tuple[ExplainEntry, ...]] = (
     _rule(
         "SR-020",
         "Untrusted input handled as data",
-        "Device strings, logs, release notes, and package metadata are treated as "
-        "data, and model output has no tool access and is validated.",
+        "Device strings, logs, release notes, package metadata, web pages, and "
+        "model output are treated as data. An agent may run Cairn operations only "
+        "through the registered tool list and cannot change a plan, set a verdict, "
+        "type an override or consent phrase, or enable real execution.",
         "FALSE blocks with no override. UNKNOWN blocks.",
-        "Keep untrusted text in data fields and use the advisory explainer only.",
+        "Keep untrusted text in data fields and route any model action through the "
+        "registered tools and the safety engine.",
         "Never.",
     ),
     _rule(
