@@ -14,7 +14,7 @@ does not belong here; it belongs in [`KNOWN_UNKNOWNS.md`](KNOWN_UNKNOWNS.md).
 (ADR-041), the Samsung transfer-budget / failure-classifier slice (ADR-042),
 the source-cited knowledge-base slice (ADR-043), and the Samsung factory-reset
 (erase-userdata) slice (ADR-044, KU-037).
-The latest release is still v0.3.2 (Workbench 2.0, approvals, default-off
+The latest release is now v0.3.3 (Workbench 2.0, approvals, default-off
 real policy, tag-triggered release workflow, 66/66 mutants killed). The ADR-042
 slice adds `cairn.samsung.transfer`, `cairn.samsung.failures`, the
 `cairn samsung budget` and `cairn samsung diagnose` commands, and an executor
