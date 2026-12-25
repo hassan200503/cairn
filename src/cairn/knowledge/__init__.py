@@ -44,7 +44,7 @@ def explain_entry(entry_id: str) -> ExplainEntry:
     if entry is None:
         raise KnowledgeError(
             f"unknown entry {entry_id!r}; use a rule (SR-001..SR-023), a finding "
-            "(HF-0001..HF-0005), or a verification level (V0..V3)"
+            "(HF-0001..HF-0006), or a verification level (V0..V3)"
         )
     return entry
 

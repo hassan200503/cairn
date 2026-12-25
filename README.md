@@ -25,9 +25,9 @@ loopback-only React workbench, and a per-user Windows installer.
 <p align="center">
   <img src="docs/screenshots/ui-overview.png" alt="Cairn Workbench overview with one-click demo preflight" width="900">
 </p>
-<p align="center"><em>The Cairn Workbench v0.3.2 with the one-click synthetic demo preflight (simulator-only by default).</em></p>
+<p align="center"><em>The Cairn Workbench v0.3.3 with the one-click synthetic demo preflight (simulator-only by default).</em></p>
 
-**Current release: v0.3.2 (alpha), plus the advisory AI explainer, Samsung transfer-budget, source-cited knowledge base, and Samsung factory-reset slices.** The
+**Current release: v0.3.3 (alpha), plus the advisory AI explainer, Samsung transfer-budget, source-cited knowledge base, Samsung factory-reset slices, and the HF-0006 erase-userdata refusal classifier.** The
 preflight → plan → safety gate → approve → journaled execute pipeline is
 implemented and tested, as are the recovery kit, the resumable wizard, the
 service/job layer, the React workbench with uploads, approvals, devices, live
@@ -84,14 +84,14 @@ Cairn has a complete, tested simulator workflow and explicit, gated paths for re
 hardware. Full deployment as a supported real-device flashing product is
 intentionally gated on the items below.
 
-| Area | State in v0.3.2 | What remains before full deployment |
+| Area | State in v0.3.3 | What remains before full deployment |
 | --- | --- | --- |
 | Local workbench and demo | Ready for evaluation; simulator-only by default, with uploads, approvals, devices, Samsung flow, job progress/cancel, an advisory AI explainer (ADR-041), and an opt-in real path gated by local policy (ADR-037..040) | Link model and per-check knowledge base; desktop shell; supported real flashing still waits on the safety gates |
 | CLI diagnostics, planning, AVB, rollback, VAB, recovery | Implemented and tested; read-only on real devices | Real vendor package corpus and golden plans; nested factory-zip support (KU-026); slot/retrofit modeling (KU-028) |
 | Safety catalog | Strict schema, bounds, HMAC signing, and rotation tests implemented | Populate with real packages and scrubbed device probes; bind remaining safety inputs (KU-031) |
 | Real fastboot writes | Implemented behind the full gate stack (`cairn execute --real`, ADR-032) | KU-032 external crypto and safety reviews; real M6 recovery drill; hardware-bound key anchor (KU-029); generic/OEM rollback policy (KU-030) |
 | Samsung Download Mode | Detect, PIT, package inspection, plan, simulator, and gated real execute (`cairn samsung`, ADR-033/034) | Two real models plus simulator acceptance; resolve Knox and Maintenance Mode unknowns (KU-006–KU-008); G0 fastboot-class hardware evidence |
-| Hardware proof | One Samsung Galaxy A06 Download Mode observation (HF-0001–HF-0003) and one Galaxy A05 ADB-mode observation (HF-0004) | G0 real fastboot transcript; M7 three Verified devices and pilot reliability numbers |
+| Hardware proof | One Samsung Galaxy A06 Download Mode observation (HF-0001–HF-0003, HF-0005, HF-0006) and one Galaxy A05 ADB-mode observation (HF-0004) | G0 real fastboot transcript; M7 three Verified devices and pilot reliability numbers |
 | Windows installer | Built, per-user, Start Menu + PATH integration | Authenticode code signing, Windows version resource, reproducible builds (KU-034) |
 | Catalog distribution | Detached HMAC signatures and key-rotation behavior tested (ADR-030) | Signed catalog update/rotation distribution and asymmetric-signing decision (KU-018) |
 
@@ -408,7 +408,7 @@ Safety properties that are tested, not just claimed:
 | Application service layer and durable job queue | Implemented; SQLite store, worker pool, per-device locks, SSE events (ADR-035) |
 | React workbench (`cairn ui`) | Implemented; loopback-only, simulator-only by default, uploads/artifacts workspace, approvals, devices, Samsung flow, job progress/cancel, advisory AI explainer page, opt-in real policy, one-click demo preflight, committed browser E2E (ADR-036..041) |
 | Advisory AI explainer | Implemented; optional OpenAI-compatible endpoint, scrubbed bounded facts, strict schema/citation validation, deterministic fallback, no tool access, no write-path influence (ADR-041, SR-020) |
-| Samsung Download Mode path | Detect, PIT, package inspection, plan, bound approval token (KU-036 closed), simulator, and gated real execute (ADR-033/034/039); HF-0001–HF-0003 and HF-0005, plus HF-0004 (A05, ADB mode only) |
+| Samsung Download Mode path | Detect, PIT, package inspection, plan, bound approval token (KU-036 closed), simulator, and gated real execute (ADR-033/034/039); HF-0001–HF-0003, HF-0005, HF-0006, plus HF-0004 (A05, ADB mode only) |
 | Windows installer | Implemented; per-user, unsigned (KU-034) |
 | Supported real-device flashing | **Gated** on KU-032, M6 hardware evidence, catalog corpus, and M7 pilot |
 
@@ -443,7 +443,7 @@ src/cairn/
 frontend/        React 19 + Vite 8 + TypeScript 7 workbench source (ADR-036)
 docs/            specification, safety rules, ADRs, unknowns, hardware findings, runbooks
 tools/           mutation harness, installer build, AOSP oracle builders
-tests/           817 tests (810 passed, 7 environment skips locally) with scrubbed fixtures, golden oracles, and crash coverage
+tests/           836 tests (836 passed, 7 environment skips locally) with scrubbed fixtures, golden oracles, and crash coverage
 ```
 
 The main design rule is separation of authority:
@@ -474,7 +474,7 @@ uv sync
 uv run ruff check .
 uv run ruff format --check .
 uv run mypy src
-uv run pytest -q                 # 801 passed, 7 skipped locally
+uv run pytest -q                 # 836 passed, 7 skipped locally
 python tools/mutation_check.py   # safety-rule and approval-binding mutation harness
 ```
 
