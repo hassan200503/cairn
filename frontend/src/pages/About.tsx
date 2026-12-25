@@ -116,7 +116,7 @@ export function AboutPage() {
         icon="search"
       >
         <div className="form-grid form-grid-2">
-          <Field label="check ID" hint="SR-001…SR-023, HF-0001…HF-0005, V0…V3">
+          <Field label="check ID" hint="SR-001…SR-023, HF-0001…HF-0006, V0…V3">
             <input
               className="input mono"
               value={entryId}

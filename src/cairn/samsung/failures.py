@@ -35,6 +35,11 @@ _END_RE: Final = re.compile(
     re.I,
 )
 _BULK_TIMEOUT_RE: Final = re.compile(r"bulk send failed, libusb error -7|part send timeout", re.I)
+_ERASE_NACK_RE: Final = re.compile(
+    r"Failed to receive erase userdata response|"
+    r"erase variant \d+ raw response: .* type=0x[fF]{8}",
+    re.I,
+)
 
 ROUTE_HEIMDALL: Final = "heimdall"
 ROUTE_RECOVERY_WIPE: Final = "recovery-wipe"
@@ -137,6 +142,20 @@ def classify_heimdall_output(
             route=ROUTE_HEIMDALL,
         )
 
+    if re.search(r"Protocol initialisation failed", output, re.I):
+        return HeimdallDiagnosis(
+            code="PROTOCOL_INIT_FAILED",
+            summary="Heimdall could not initialise the Odin protocol with the device",
+            remediation=(
+                "power-cycle into a fresh Download-Mode entry, confirm the WinUSB driver "
+                "binding (HF-0005), and retry (HF-0002)"
+            ),
+            citations=("HF-0005", "HF-0002"),
+            retryable=True,
+            uploaded_partitions=uploaded,
+            route=ROUTE_HEIMDALL,
+        )
+
     if _DRIVER_RE.search(output):
         return HeimdallDiagnosis(
             code="HEIMDALL_DRIVER_UNBOUND",
@@ -213,6 +232,24 @@ def classify_heimdall_output(
             citations=("HF-0003",),
             retryable=True,
             uploaded_partitions=uploaded,
+        )
+
+    if _ERASE_NACK_RE.search(output):
+        return HeimdallDiagnosis(
+            code="ERASE_USERDATA_UNSUPPORTED",
+            summary=(
+                "the device rejected the Odin erase-userdata command (0x64/0x07) with a "
+                "NACK; this firmware does not support a factory reset through Download Mode"
+            ),
+            remediation=(
+                "do not retry the erase; remove the screen lock through the device's own "
+                "recovery factory reset (Vol Up + Power) or a vendor tool, and record a "
+                "hardware finding (HF-0006)"
+            ),
+            citations=("HF-0006",),
+            retryable=False,
+            uploaded_partitions=uploaded,
+            route=ROUTE_RECOVERY_WIPE,
         )
 
     return HeimdallDiagnosis(

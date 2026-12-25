@@ -27,7 +27,7 @@ loopback-only React workbench, and a per-user Windows installer.
 </p>
 <p align="center"><em>The Cairn Workbench v0.3.2 with the one-click synthetic demo preflight (simulator-only by default).</em></p>
 
-**Current release: v0.3.2 (alpha), plus the advisory AI explainer slice.** The
+**Current release: v0.3.2 (alpha), plus the advisory AI explainer, Samsung transfer-budget, source-cited knowledge base, and Samsung factory-reset slices.** The
 preflight → plan → safety gate → approve → journaled execute pipeline is
 implemented and tested, as are the recovery kit, the resumable wizard, the
 service/job layer, the React workbench with uploads, approvals, devices, live

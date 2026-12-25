@@ -147,9 +147,14 @@ class _FakeRunner:
         self.calls: list[tuple[str, ...]] = []
 
     def run(
-        self, argv: tuple[str, ...], *, timeout_s: float, tee_path: Path | None = None
+        self,
+        argv: tuple[str, ...],
+        *,
+        timeout_s: float,
+        tee_path: Path | None = None,
+        extra_env: dict[str, str] | None = None,
     ) -> ToolResult:
-        del timeout_s, tee_path
+        del timeout_s, tee_path, extra_env
         self.calls.append(argv)
         return ToolResult(
             argv=argv,

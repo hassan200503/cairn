@@ -65,9 +65,7 @@ class HeimdallTool:
         # full PATH (Windows DLLs, libusb). Cairn's runner scrubs the env, so
         # re-add the binary's own dir plus the inherited system PATH here.
         self._env: dict[str, str] = {
-            "PATH": str(self._binary.resolve().parent)
-            + os.pathsep
-            + os.environ.get("PATH", ""),
+            "PATH": str(self._binary.resolve().parent) + os.pathsep + os.environ.get("PATH", ""),
         }
 
     def version(self) -> str:
