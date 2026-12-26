@@ -27,13 +27,17 @@ loopback-only React workbench, and a per-user Windows installer.
 </p>
 <p align="center"><em>The Cairn Workbench v0.3.3 with the one-click synthetic demo preflight (simulator-only by default).</em></p>
 
-**Current release: v0.3.3 (alpha), plus the advisory AI explainer, Samsung transfer-budget, source-cited knowledge base, Samsung factory-reset slices, and the HF-0006 erase-userdata refusal classifier.** The
-preflight → plan → safety gate → approve → journaled execute pipeline is
-implemented and tested, as are the recovery kit, the resumable wizard, the
-service/job layer, the React workbench with uploads, approvals, devices, live
-jobs, the optional advisory AI explainer (ADR-041), browser E2E, a gated real
-fastboot transport, and a gated Samsung Download Mode path with its own bound
-approval token (ADR-039).
+**Current release: v0.3.3 (alpha), plus the AI Flash simulation-first flow,
+live agent timeline, persistent neural learning, provider reasoning, browser
+e2e, and the Samsung/KU-037 slices.** The preflight → plan → safety gate →
+approve → journaled execute pipeline is implemented and tested, as are the
+recovery kit, the resumable wizard, the service/job layer, the desktop React
+workbench with uploads, approvals, devices, live jobs, the optional advisory AI
+explainer (ADR-041), a gated real fastboot transport, and a gated Samsung
+Download Mode path with its own bound approval token (ADR-039). The AI Flash
+flow always runs the simulation end to end first, learns from every attempt,
+and switches to the real phase only after success and all deterministic gates
+(ADR-050, ADR-051).
 **Cairn is not yet supported for general real-device flashing.** See
 [Deployment readiness](#deployment-readiness) for the exact remaining gates.
 
@@ -86,7 +90,8 @@ intentionally gated on the items below.
 
 | Area | State in v0.3.3 | What remains before full deployment |
 | --- | --- | --- |
-| Local workbench and demo | Ready for evaluation; simulator-only by default, with uploads, approvals, devices, Samsung flow, job progress/cancel, an advisory AI explainer (ADR-041), and an opt-in real path gated by local policy (ADR-037..040) | Link model and per-check knowledge base; desktop shell; supported real flashing still waits on the safety gates |
+| Local desktop workbench and demo | Ready for evaluation on PC/laptop; simulator-only by default, with uploads, approvals, devices, Samsung flow, job progress/cancel, AI Flash simulation-first flow with live model timeline and persistent neural learning, advisory AI explainer, and an opt-in real path gated by local policy (ADR-037..051) | Supported real flashing still waits on the safety gates; no mobile app is planned |
+| AI Flash and learning | Simulation-first, self-healing flow with a mode banner, retry evidence, warm-started real weights, checksums, and held-out promotion gate (ADR-048..051) | Live provider smoke test, real hardware run, and self-improvement PR/release automation remain open |
 | CLI diagnostics, planning, AVB, rollback, VAB, recovery | Implemented and tested; read-only on real devices | Real vendor package corpus and golden plans; nested factory-zip support (KU-026); slot/retrofit modeling (KU-028) |
 | Safety catalog | Strict schema, bounds, HMAC signing, and rotation tests implemented | Populate with real packages and scrubbed device probes; bind remaining safety inputs (KU-031) |
 | Real fastboot writes | Implemented behind the full gate stack (`cairn execute --real`, ADR-032) | KU-032 external crypto and safety reviews; real M6 recovery drill; hardware-bound key anchor (KU-029); generic/OEM rollback policy (KU-030) |
@@ -116,10 +121,12 @@ The boundary between simulation and hardware is explicit in every interface:
 
 ## Screenshots
 
-All workbench screenshots below are real headless-browser captures of the v0.3.2
-build serving the loopback dashboard. The demo preflight, probe replay, recovery
-drill, and execution shown here use the transcript simulator (ADR-027); the UI
-never touches a real device.
+All workbench screenshots below are real headless-browser captures of the current
+desktop build serving the loopback dashboard at a 1440×1000 viewport. Cairn is
+operated from a PC/laptop; there is no mobile layout or mobile app. The demo
+preflight, probe replay, recovery drill, AI Flash flow, and execution shown here
+use the transcript simulator or a synthetic event stream (ADR-027, ADR-050); the
+UI never touches a real device.
 
 | Jobs — durable SQLite queue and live SSE timeline | Preflight Wizard — resumable read-only stages |
 | --- | --- |
@@ -131,25 +138,30 @@ never touches a real device.
 | <img src="docs/screenshots/ui-probe.png" alt="Cairn Workbench device probe facts with tri-state evidence pills" width="420"> | <img src="docs/screenshots/ui-recovery.png" alt="Cairn Workbench M6 recovery drill result" width="420"> |
 | Probe facts are rendered as tri-state evidence from a live device or a scrubbed transcript. | The drill proves same-device restore and unconditional cross-device refusal in the simulator. |
 
-| Execute (Sim) — approved plan with journal | Mobile overview — responsive workbench |
+| Execute (Sim) — gated approved-plan inputs | Artifacts — bounded uploads with SHA-256 IDs |
 | --- | --- |
-| <img src="docs/screenshots/ui-execute.png" alt="Cairn Workbench simulator execute with hash-chained journal" width="420"> | <img src="docs/screenshots/ui-mobile.png" alt="Cairn Workbench mobile layout" width="180"> |
-| An approved plan runs in the transcript simulator with per-step verification levels and a hash-chained journal. | The same workbench shell adapts to narrow displays. |
+| <img src="docs/screenshots/ui-execute.png" alt="Cairn Workbench simulator execute inputs with policy boundary" width="420"> | <img src="docs/screenshots/ui-artifacts.png" alt="Cairn Workbench artifacts workspace with upload form and stored artifacts" width="420"> |
+| The Execute page binds a wizard session, approval token, key, and simulator transcript; the real gate stays behind local policy and the exact confirmation phrase. | Upload packages, indexes, transcripts, keys, and Samsung files into the content-addressed workspace. |
 
-| Artifacts — bounded uploads with SHA-256 IDs | Samsung Flash — PIT, package, plan, approval, execute |
+| Samsung Flash — PIT, package, plan, approval, execute | Devices — opaque IDs, no raw serials |
 | --- | --- |
-| <img src="docs/screenshots/ui-artifacts.png" alt="Cairn Workbench artifacts workspace with upload form and stored artifacts" width="420"> | <img src="docs/screenshots/ui-samsung.png" alt="Cairn Workbench Samsung Flash workflow with policy badge" width="420"> |
-| Upload packages, indexes, transcripts, keys, and Samsung files into the content-addressed workspace. | The Samsung flow binds a plan, issues a KU-036 approval token, and runs in the simulator unless local policy is enabled. |
+| <img src="docs/screenshots/ui-samsung.png" alt="Cairn Workbench Samsung Flash workflow with policy badge" width="420"> | <img src="docs/screenshots/ui-devices.png" alt="Cairn Workbench devices page with simulated Samsung detection" width="420"> |
+| The Samsung flow binds a plan, issues a KU-036 approval token, and runs in the simulator unless local policy is enabled. | Fastboot listing and Samsung detection are read-only; only opaque IDs and serial hashes leave the service. |
 
-| Devices — opaque IDs, no raw serials | About — build, policy, verification levels |
+| About — build, policy, AI flow, verification levels | Advisor — optional AI explanation with no tools |
 | --- | --- |
-| <img src="docs/screenshots/ui-devices.png" alt="Cairn Workbench devices page with simulated Samsung detection" width="420"> | <img src="docs/screenshots/ui-about.png" alt="Cairn Workbench About page with policy and verification levels" width="420"> |
-| Fastboot listing and Samsung detection are read-only; only opaque IDs and serial hashes leave the service. | The About page states the build, local policy, and the V0–V3 verification levels. |
+| <img src="docs/screenshots/ui-about.png" alt="Cairn Workbench About page with AI flash flow, policy, and verification levels" width="420"> | <img src="docs/screenshots/ui-advisor.png" alt="Cairn Workbench Advisor page with job selector, question box, and boundary card" width="420"> |
+| The About page states the AI flash flow, verification levels, check explainer, and safety boundary; the Build card above states the desktop-only boundary. | The advisor has no tool access and never influences the write path. Without a configured model it returns deterministic safety guidance; `CAIRN_LLM_BASE_URL` and `CAIRN_LLM_MODEL` enable the optional model. |
 
-| AI Flash — glowing detection and live model timeline | Advisor — optional AI explanation with no tools |
+| AI Flash — detected device with glowing action | AI Flash — running simulation flash |
 | --- | --- |
-| <img src="docs/screenshots/ui-flash.png" alt="Cairn Workbench AI Flash page with a glowing green detected-device action" width="420"> | <img src="docs/screenshots/ui-advisor.png" alt="Cairn Workbench Advisor page with job selector, question box, and boundary card" width="420"> |
-| The AI Flash page polls the read-only device list, glows green only when exactly one device is detected, and streams the model's thoughts, plan, tool calls, and conclusion. | The advisor has no tool access and never influences the write path. Without a configured model it returns deterministic safety guidance; `CAIRN_LLM_BASE_URL` and `CAIRN_LLM_MODEL` enable the optional model. |
+| <img src="docs/screenshots/ui-flash.png" alt="Cairn Workbench AI Flash page with a glowing green detected-device action" width="420"> | <img src="docs/screenshots/ui-flash-simulation.png" alt="Cairn Workbench AI Flash page showing the Running simulation flash banner" width="420"> |
+| The AI Flash page polls the read-only device list and glows green only when exactly one device is detected. | The simulation phase always runs first; the banner shows **Running simulation flash** with attempt count and retry/learning telemetry. |
+
+| AI Flash — running real flash after success |
+| --- |
+| <img src="docs/screenshots/ui-flash-real.png" alt="Cairn Workbench AI Flash page showing the Running real flash banner" width="420"> |
+| After simulation succeeds and the gates are requested and met, the banner switches to **Running real flash**. The neural network card shows weights checksum, parameters, loss, and held-out score. |
 
 The CLI renders the same safety model and evidence. `cairn wizard` runs the
 read-only preflight stages; `cairn plan` prints a vendor-order dry run plus a separate
@@ -436,6 +448,9 @@ Safety properties that are tested, not just claimed:
 | Application service layer and durable job queue | Implemented; SQLite store, worker pool, per-device locks, SSE events (ADR-035) |
 | React workbench (`cairn ui`) | Implemented; loopback-only, simulator-only by default, uploads/artifacts workspace, approvals, devices, Samsung flow, job progress/cancel, advisory AI explainer page, opt-in real policy, one-click demo preflight, committed browser E2E (ADR-036..041) |
 | Advisory AI explainer | Implemented; optional OpenAI-compatible endpoint, scrubbed bounded facts, strict schema/citation validation, deterministic fallback, no tool access, no write-path influence (ADR-041, SR-020) |
+| AI Flash flow and live timeline | Implemented; simulation-first bounded flow, self-healing retries with failure evidence, simulation-only tool context, streamed reasoning/tool events, premium mode banners, learning telemetry (ADR-048, ADR-050) |
+| Neural learning | Implemented; warm-started MLP with real weights, SHA-256 weights checksum, atomic saves, 128-dimension hashed features, Adam, early stopping, held-out real promotion gate, advisory `learning_predict` tool (ADR-049, ADR-051) |
+| AI providers and research | Implemented; Claude, OpenAI, and DeepSeek adapters with injected transports and reasoning parsing; bounded public-HTTPS `web_research` tool (ADR-045..047) |
 | Samsung Download Mode path | Detect, PIT, package inspection, plan, bound approval token (KU-036 closed), simulator, and gated real execute (ADR-033/034/039); HF-0001–HF-0003, HF-0005, HF-0006, plus HF-0004 (A05, ADB mode only) |
 | Windows installer | Implemented; per-user, unsigned (KU-034) |
 | Supported real-device flashing | **Gated** on KU-032, M6 hardware evidence, catalog corpus, and M7 pilot |
@@ -468,10 +483,12 @@ src/cairn/
   ui/            loopback-only HTTP adapter, token-protected API, SSE, static React build
   sim/           transcript schema, recorder/replayer, fault-injecting fastboot simulator
   advisor/       advisory-only AI explainer with no tools and no write-path influence (ADR-041)
-frontend/        React 19 + Vite 8 + TypeScript 7 workbench source (ADR-036)
+  agent/         AI providers, registered tools, agent loop, self-healing flash flow, research, learning engine (ADR-045..051)
+  evolve/        bounded self-improvement policy and dry-run runner (ADR-047)
+frontend/        React 19 + Vite 8 + TypeScript 7 desktop workbench source (ADR-036)
 docs/            specification, safety rules, ADRs, unknowns, hardware findings, runbooks
 tools/           mutation harness, installer build, AOSP oracle builders
-tests/           836 tests (836 passed, 7 environment skips locally) with scrubbed fixtures, golden oracles, and crash coverage
+tests/           877 tests (877 passed, 7 environment skips locally) with scrubbed fixtures, golden oracles, and crash coverage
 ```
 
 The main design rule is separation of authority:
@@ -490,7 +507,7 @@ The main design rule is separation of authority:
   them implicitly (ADR-035).
 
 Release and design decisions are recorded in [DECISIONS.md](docs/DECISIONS.md)
-(ADR-001 through ADR-047).
+(ADR-001 through ADR-051).
 
 ## Development
 
@@ -502,7 +519,7 @@ uv sync
 uv run ruff check .
 uv run ruff format --check .
 uv run mypy src
-uv run pytest -q                 # 836 passed, 7 skipped locally
+uv run pytest -q                 # 877 passed, 7 skipped locally
 python tools/mutation_check.py   # safety-rule and approval-binding mutation harness
 ```
 
@@ -548,7 +565,7 @@ and is exactly what the recovery vault and drill exist for.
 | [docs/STATE.md](docs/STATE.md) | canonical current state, blockers, and next steps — start here |
 | [docs/SPEC_V2.md](docs/SPEC_V2.md) | the reviewed v2 specification |
 | [docs/SAFETY_RULES.md](docs/SAFETY_RULES.md) | every rule, its tri-state defaults, and sources |
-| [docs/DECISIONS.md](docs/DECISIONS.md) | architecture decision records (ADR-001–ADR-047) |
+| [docs/DECISIONS.md](docs/DECISIONS.md) | architecture decision records (ADR-001–ADR-051) |
 | [docs/KNOWN_UNKNOWNS.md](docs/KNOWN_UNKNOWNS.md) | unresolved facts and what would resolve them |
 | [docs/FLASH_RUNBOOK.md](docs/FLASH_RUNBOOK.md) | operating procedure for a gated real flash |
 | [docs/EXECUTION_PLAN.md](docs/EXECUTION_PLAN.md) | workstreams, gates, definition of done |

@@ -68,8 +68,8 @@ export function AboutPage() {
               ["Platform", state?.platform ?? "—"],
               ["Python", state?.python ?? "—"],
               [
-                "Loopback only",
-                "Yes. No telemetry. Works without cloud. The optional AI advisor sends scrubbed facts to the endpoint you configure and is advisory only.",
+                "Desktop workbench",
+                "PC/laptop only. Loopback only, no telemetry, and works without cloud. The optional AI advisor and AI Flash agent send only configured data to the endpoint you choose.",
               ],
             ]}
           />
@@ -108,6 +108,19 @@ export function AboutPage() {
             label as string,
           ])}
         />
+      </Card>
+
+      <Card
+        title="AI flash flow"
+        subtitle="Simulation first, learning on every attempt, then the gated real phase"
+        icon="flash"
+      >
+        <ul className="check-list">
+          <li>The model runs a simulated flash end to end first; a failed attempt returns as evidence for a reasoned retry.</li>
+          <li>Each attempt updates real neural network weights. Promotion still needs held-out real samples above the baseline.</li>
+          <li>After simulation succeeds, the real phase still needs local policy, the exact confirmation phrase, a READY/CLEARED session, a TRUE verdict, and an approval token.</li>
+          <li>The model is advisory and never sets a verdict. Screen-lock removal is never a bypass: FRP, account checks, and lock screens are never circumvented; the Samsung factory reset is a separate explicit operator action.</li>
+        </ul>
       </Card>
 
       <Card
