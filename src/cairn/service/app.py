@@ -27,6 +27,7 @@ from cairn import __version__
 from cairn.adapters.fastboot import FastbootClient, ProbeResult
 from cairn.adapters.prepare import PrepareError, prepare_fastboot
 from cairn.advisor import AdvisorError, AdvisorService
+from cairn.ai import runtime as ai_runtime
 from cairn.approval.binding import ApprovalError, ApprovalInputs, ToolBinding
 from cairn.approval.device import (
     build_device_binding,
@@ -606,10 +607,10 @@ def _policy(policy: RealExecutionPolicy | None) -> dict[str, object]:
     return {"real_execution": active.to_dict()}
 
 
-def _advisor(body: dict[str, Any]) -> dict[str, object]:
+def _advisor(body: dict[str, Any], artifacts: ArtifactStore | None = None) -> dict[str, object]:
     action = str(_require(body, "action"))
     try:
-        service = AdvisorService()
+        service = AdvisorService(ai_runtime.resolve_advisor_config(_state_dir_for(artifacts)))
         if action == "status":
             return service.status()
         if action == "explain":
@@ -1977,14 +1978,18 @@ def _explain(body: dict[str, Any]) -> dict[str, object]:
     raise ServiceError("unknown explain action; use get, search, or list", status=400)
 
 
-def _flash_now(body: dict[str, Any]) -> dict[str, object]:
+def _flash_now(body: dict[str, Any], artifacts: ArtifactStore | None = None) -> dict[str, object]:
     from cairn.agent.loop import AgentLimits, AgentLoop
-    from cairn.agent.providers import ProviderConfig, create_provider
+    from cairn.agent.providers import create_provider
     from cairn.agent.tools import build_tools
 
-    config = ProviderConfig.from_env()
+    config = ai_runtime.resolve_agent_config(_state_dir_for(artifacts))
     if not config.enabled:
-        raise ServiceError("agent model is not configured (CAIRN_AGENT_MODEL)", status=400)
+        raise ServiceError(
+            "agent model is not configured; configure an AI provider in the workbench "
+            "admin page or set CAIRN_AGENT_MODEL",
+            status=400,
+        )
     try:
         provider = create_provider(config)
     except Exception as exc:
@@ -2060,12 +2065,14 @@ def _flash_now(body: dict[str, Any]) -> dict[str, object]:
     }
 
 
-def _learning_paths(artifacts: ArtifactStore | None) -> tuple[Path, Path]:
+def _state_dir_for(artifacts: ArtifactStore | None) -> Path:
     if artifacts is not None:
-        base = artifacts.state_dir
-    else:
-        configured = os.environ.get("CAIRN_STATE_DIR")
-        base = Path(configured) if configured else Path.home() / ".cairn"
+        return artifacts.state_dir
+    return ai_runtime.default_state_dir()
+
+
+def _learning_paths(artifacts: ArtifactStore | None) -> tuple[Path, Path]:
+    base = _state_dir_for(artifacts)
     root = base / "agent" / "learning"
     root.mkdir(parents=True, exist_ok=True)
     return root / "experiences.sqlite3", root / "model.json"
@@ -2081,12 +2088,16 @@ def _flash_flow(
     from cairn.agent.learning.engine import LearningEngine
     from cairn.agent.learning.experience import ExperienceStore
     from cairn.agent.loop import AgentLimits, AgentLoop
-    from cairn.agent.providers import ProviderConfig, create_provider
+    from cairn.agent.providers import create_provider
     from cairn.agent.tools import build_tools
 
-    config = ProviderConfig.from_env()
+    config = ai_runtime.resolve_agent_config(_state_dir_for(artifacts))
     if not config.enabled:
-        raise ServiceError("agent model is not configured (CAIRN_AGENT_MODEL)", status=400)
+        raise ServiceError(
+            "agent model is not configured; configure an AI provider in the workbench "
+            "admin page or set CAIRN_AGENT_MODEL",
+            status=400,
+        )
     try:
         provider = create_provider(config)
     except Exception as exc:
@@ -2302,9 +2313,7 @@ _ENDPOINTS: dict[tuple[str, str], Callable[[dict[str, Any]], dict[str, object]]]
     ("POST", "vab"): _vab,
     ("POST", "catalog"): _catalog,
     ("POST", "recovery"): _recovery,
-    ("POST", "advisor"): _advisor,
     ("POST", "explain"): _explain,
-    ("POST", "flash_now"): _flash_now,
 }
 
 
@@ -2347,6 +2356,16 @@ def dispatch(
 
         def handler(_body: dict[str, Any]) -> dict[str, object]:
             return _policy(policy)
+
+    elif (method, name) == ("POST", "advisor"):
+
+        def handler(_body: dict[str, Any]) -> dict[str, object]:
+            return _advisor(_body, artifacts)
+
+    elif (method, name) == ("POST", "flash_now"):
+
+        def handler(_body: dict[str, Any]) -> dict[str, object]:
+            return _flash_now(_body, artifacts)
 
     else:
         handler = _ENDPOINTS.get((method, name))

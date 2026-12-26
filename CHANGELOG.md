@@ -6,6 +6,46 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.5] - 2026-12-27
+
+### Added
+
+- NVIDIA NIM as an AI provider (ADR-052): `nvidia` provider name using the
+  OpenAI-compatible endpoint `https://integrate.api.nvidia.com/v1`; reads
+  `NVIDIA_API_KEY` as the agent key fallback. The provider catalog defines
+  NVIDIA NIM, OpenAI, Anthropic Claude, DeepSeek, and a custom
+  OpenAI-compatible endpoint with source-cited free-tier policy.
+- Locked AI provider admin endpoint (ADR-052): `GET /api/admin/status` and
+  `POST /api/admin/*` behind the workbench token plus an admin session created
+  by a one-time passcode (stored as a PBKDF2-HMAC-SHA256 hash, 600,000
+  iterations, with lockout backoff) or a PC passkey (WebAuthn, ES256 and RS256,
+  no/packed self-attestation, challenge single-use, origin and RP ID checks,
+  signature-counter rollback detection). Registration and assertion use the
+  browser platform authenticator; only public keys are stored. Passkeys require
+  the `http://localhost:<port>/` origin.
+- AI Providers page in the Workbench: provider cards for API keys and base URLs,
+  full model lists fetched from each provider, search, All/Free/Chat/Free-chat
+  filters, per-model free and capability badges, active-model selection, and
+  passkey management. Stored API keys are never returned; only a masked hint.
+  The active model feeds AI Flash, the agent loop, and the OpenAI-compatible
+  advisor; `CAIRN_AGENT_*` and `CAIRN_LLM_*` environment variables still win.
+- `cairn admin passcode [--reset]` creates or rotates the one-time passcode and
+  `cairn admin status` prints access and active-AI summary without secrets.
+
+### Changed
+
+- README, `docs/STATE.md`, `docs/ROADMAP.md`, and `docs/KNOWN_UNKNOWNS.md`
+  updated for v0.3.5 (892 passed, 7 skipped); KU-038 records unencrypted
+  at-rest provider keys and the missing external admin auth review.
+
+### Security
+
+- Admin sessions live in memory (30 minutes idle, 8 hours total), all admin
+  routes require the loopback Host/Origin check, the per-process workbench token,
+  and an admin session except status and sign-in, and failed passcode attempts
+  lock with exponential backoff. API keys remain local with owner-only file
+  permissions; at-rest encryption of those keys is tracked as KU-038.
+
 ## [0.3.4] - 2026-12-26
 
 ### Added

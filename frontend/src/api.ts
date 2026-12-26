@@ -1,4 +1,12 @@
-import type { Artifact, ArtifactListResult, Job, JobStreamEvent, PolicyInfo, PolicyResult } from "./types";
+import type {
+  AdminStatus,
+  Artifact,
+  ArtifactListResult,
+  Job,
+  JobStreamEvent,
+  PolicyInfo,
+  PolicyResult,
+} from "./types";
 
 function token(): string {
   return document.querySelector<HTMLMetaElement>('meta[name="cairn-token"]')?.content ?? "";
@@ -168,4 +176,48 @@ export async function fetchPolicy(): Promise<PolicyInfo> {
       support_note: "",
     }
   );
+}
+
+// ---------------------------------------------------------------- admin API
+
+const ADMIN_SESSION_KEY = "cairn.admin.session";
+
+export function getAdminSession(): string {
+  try {
+    return window.sessionStorage.getItem(ADMIN_SESSION_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+export function setAdminSession(value: string | null): void {
+  try {
+    if (value) window.sessionStorage.setItem(ADMIN_SESSION_KEY, value);
+    else window.sessionStorage.removeItem(ADMIN_SESSION_KEY);
+  } catch {
+    // Storage can be disabled; the in-memory state still drives this page.
+  }
+}
+
+function adminHeaders(includeJson: boolean): Record<string, string> {
+  const headers: Record<string, string> = { "X-Cairn-Token": token() };
+  const session = getAdminSession();
+  if (session) headers["X-Cairn-Admin"] = session;
+  if (includeJson) headers["Content-Type"] = "application/json";
+  return headers;
+}
+
+export function adminGetStatus(): Promise<AdminStatus> {
+  return request<AdminStatus>("/api/admin/status", {
+    method: "GET",
+    headers: adminHeaders(false),
+  });
+}
+
+export function adminPost<T>(action: string, body: Record<string, unknown> = {}): Promise<T> {
+  return request<T>(`/api/admin/${action}`, {
+    method: "POST",
+    headers: adminHeaders(true),
+    body: JSON.stringify(body),
+  });
 }

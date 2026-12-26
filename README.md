@@ -25,19 +25,23 @@ loopback-only React workbench, and a per-user Windows installer.
 <p align="center">
   <img src="docs/screenshots/ui-overview.png" alt="Cairn Workbench overview with one-click demo preflight" width="900">
 </p>
-<p align="center"><em>The Cairn Workbench v0.3.4 with the one-click synthetic demo preflight (simulator-only by default).</em></p>
+<p align="center"><em>The Cairn Workbench v0.3.5 with the one-click synthetic demo preflight (simulator-only by default).</em></p>
 
-**Current release: v0.3.4 (alpha), plus the AI Flash simulation-first flow,
-live agent timeline, persistent neural learning, provider reasoning, browser
-e2e, and the Samsung/KU-037 slices.** The preflight → plan → safety gate →
-approve → journaled execute pipeline is implemented and tested, as are the
-recovery kit, the resumable wizard, the service/job layer, the desktop React
-workbench with uploads, approvals, devices, live jobs, the optional advisory AI
-explainer (ADR-041), a gated real fastboot transport, and a gated Samsung
-Download Mode path with its own bound approval token (ADR-039). The AI Flash
-flow always runs the simulation end to end first, learns from every attempt,
-and switches to the real phase only after success and all deterministic gates
-(ADR-050, ADR-051).
+**Current release: v0.3.5 (alpha), with the NVIDIA NIM provider and locked AI
+Providers admin page, AI Flash simulation-first flow, live agent timeline,
+persistent neural learning, provider reasoning, browser e2e, and the
+Samsung/KU-037 slices.** The preflight → plan → safety gate → approve → journaled
+execute pipeline is implemented and tested, as are the recovery kit, the
+resumable wizard, the service/job layer, the desktop React workbench with
+uploads, approvals, devices, live jobs, the optional advisory AI explainer
+(ADR-041), the locked passcode/passkey admin page for provider keys and active
+models (ADR-052), a gated real fastboot transport, and a gated Samsung Download
+Mode path with its own bound approval token (ADR-039). The AI Flash flow always
+runs the simulation end to end first, learns from every attempt, and switches to
+the real phase only after success and all deterministic gates (ADR-050,
+ADR-051). Stored provider keys use owner-only file permissions, not encryption
+at rest yet, and the admin WebAuthn code awaits external security review
+(KU-038).
 **Cairn is not yet supported for general real-device flashing.** See
 [Deployment readiness](#deployment-readiness) for the exact remaining gates.
 
@@ -88,10 +92,10 @@ Cairn has a complete, tested simulator workflow and explicit, gated paths for re
 hardware. Full deployment as a supported real-device flashing product is
 intentionally gated on the items below.
 
-| Area | State in v0.3.4 | What remains before full deployment |
+| Area | State in v0.3.5 | What remains before full deployment |
 | --- | --- | --- |
-| Local desktop workbench and demo | Ready for evaluation on PC/laptop; simulator-only by default, with uploads, approvals, devices, Samsung flow, job progress/cancel, AI Flash simulation-first flow with live model timeline and persistent neural learning, advisory AI explainer, and an opt-in real path gated by local policy (ADR-037..051) | Supported real flashing still waits on the safety gates; no mobile app is planned |
-| AI Flash and learning | Simulation-first, self-healing flow with a mode banner, retry evidence, warm-started real weights, checksums, and held-out promotion gate (ADR-048..051) | Live provider smoke test, real hardware run, and self-improvement PR/release automation remain open |
+| Local desktop workbench and demo | Ready for evaluation on PC/laptop; simulator-only by default, with uploads, approvals, devices, Samsung flow, job progress/cancel, AI Flash simulation-first flow with live model timeline and persistent neural learning, advisory AI explainer, locked AI Providers admin page (passcode + PC passkey), and an opt-in real path gated by local policy (ADR-037..052) | Supported real flashing still waits on the safety gates; no mobile app is planned |
+| AI Flash, providers, and learning | Simulation-first, self-healing flow with a mode banner, retry evidence, warm-started real weights, checksums, and held-out promotion gate (ADR-048..051); provider keys and the active model are configured in the locked AI Providers admin page (ADR-052) | API-key encryption at rest and external admin auth review (KU-038), live provider chat smoke test, real hardware run, and self-improvement PR/release automation remain open |
 | CLI diagnostics, planning, AVB, rollback, VAB, recovery | Implemented and tested; read-only on real devices | Real vendor package corpus and golden plans; nested factory-zip support (KU-026); slot/retrofit modeling (KU-028) |
 | Safety catalog | Strict schema, bounds, HMAC signing, and rotation tests implemented | Populate with real packages and scrubbed device probes; bind remaining safety inputs (KU-031) |
 | Real fastboot writes | Implemented behind the full gate stack (`cairn execute --real`, ADR-032) | KU-032 external crypto and safety reviews; real M6 recovery drill; hardware-bound key anchor (KU-029); generic/OEM rollback policy (KU-030) |
@@ -270,10 +274,13 @@ call registered Cairn service operations (ADR-045). The model never sets a
 verdict and never types consent. Configure one provider:
 
 ```console
-export CAIRN_AGENT_PROVIDER=openai          # openai, deepseek, or claude
+export CAIRN_AGENT_PROVIDER=nvidia          # nvidia, openai, deepseek, or claude
 export CAIRN_AGENT_MODEL=your-model-name
 export CAIRN_AGENT_API_KEY=...             # keep out of commits
 export CAIRN_AGENT_BASE_URL=https://api.example.com/v1   # optional; https, or http for loopback
+# NVIDIA NIM free tier: set NVIDIA_API_KEY (or use the locked admin page below)
+cairn admin passcode --reset                # one-time admin passcode (shown once)
+# In cairn ui: System -> AI Providers -> unlock -> paste key, Fetch models, choose active model
 cairn ui
 ```
 
@@ -446,11 +453,11 @@ Safety properties that are tested, not just claimed:
 | Super-metadata parser | Implemented; differentially tested against pinned-source AOSP `lpmake` |
 | Resumable preflight wizard | Implemented; read-only stages with strict sessions |
 | Application service layer and durable job queue | Implemented; SQLite store, worker pool, per-device locks, SSE events (ADR-035) |
-| React workbench (`cairn ui`) | Implemented; loopback-only, simulator-only by default, uploads/artifacts workspace, approvals, devices, Samsung flow, job progress/cancel, advisory AI explainer page, opt-in real policy, one-click demo preflight, committed browser E2E (ADR-036..041) |
+| React workbench (`cairn ui`) | Implemented; loopback-only, simulator-only by default, uploads/artifacts workspace, approvals, devices, Samsung flow, job progress/cancel, advisory AI explainer page, locked AI Providers admin page (passcode + PC passkey), opt-in real policy, one-click demo preflight, committed browser E2E (ADR-036..052) |
 | Advisory AI explainer | Implemented; optional OpenAI-compatible endpoint, scrubbed bounded facts, strict schema/citation validation, deterministic fallback, no tool access, no write-path influence (ADR-041, SR-020) |
 | AI Flash flow and live timeline | Implemented; simulation-first bounded flow, self-healing retries with failure evidence, simulation-only tool context, streamed reasoning/tool events, premium mode banners, learning telemetry (ADR-048, ADR-050) |
 | Neural learning | Implemented; warm-started MLP with real weights, SHA-256 weights checksum, atomic saves, 128-dimension hashed features, Adam, early stopping, held-out real promotion gate, advisory `learning_predict` tool (ADR-049, ADR-051) |
-| AI providers and research | Implemented; Claude, OpenAI, and DeepSeek adapters with injected transports and reasoning parsing; bounded public-HTTPS `web_research` tool (ADR-045..047) |
+| AI providers and research | Implemented; NVIDIA NIM, Claude, OpenAI, DeepSeek, and custom adapters with injected transports and reasoning parsing; locked passcode/passkey admin page for keys, models, free-model lists, and active model (ADR-052, KU-038); bounded public-HTTPS `web_research` tool (ADR-045..047) |
 | Samsung Download Mode path | Detect, PIT, package inspection, plan, bound approval token (KU-036 closed), simulator, and gated real execute (ADR-033/034/039); HF-0001–HF-0003, HF-0005, HF-0006, plus HF-0004 (A05, ADB mode only) |
 | Windows installer | Implemented; per-user, unsigned (KU-034) |
 | Supported real-device flashing | **Gated** on KU-032, M6 hardware evidence, catalog corpus, and M7 pilot |
@@ -483,12 +490,14 @@ src/cairn/
   ui/            loopback-only HTTP adapter, token-protected API, SSE, static React build
   sim/           transcript schema, recorder/replayer, fault-injecting fastboot simulator
   advisor/       advisory-only AI explainer with no tools and no write-path influence (ADR-041)
-  agent/         AI providers, registered tools, agent loop, self-healing flash flow, research, learning engine (ADR-045..051)
+  agent/         AI providers (incl. NVIDIA NIM), registered tools, agent loop, self-healing flash flow, research, learning engine (ADR-045..052)
+  ai/            provider catalog, model-list fetch with free flags, local AI settings store, runtime resolution (ADR-052)
+  admin/         passcode + PC passkey (WebAuthn) auth store and admin API (ADR-052)
   evolve/        bounded self-improvement policy and dry-run runner (ADR-047)
 frontend/        React 19 + Vite 8 + TypeScript 7 desktop workbench source (ADR-036)
 docs/            specification, safety rules, ADRs, unknowns, hardware findings, runbooks
 tools/           mutation harness, installer build, AOSP oracle builders
-tests/           877 tests (877 passed, 7 environment skips locally) with scrubbed fixtures, golden oracles, and crash coverage
+tests/           892 tests (892 passed, 7 environment skips locally) with scrubbed fixtures, golden oracles, and crash coverage
 ```
 
 The main design rule is separation of authority:
@@ -519,7 +528,7 @@ uv sync
 uv run ruff check .
 uv run ruff format --check .
 uv run mypy src
-uv run pytest -q                 # 877 passed, 7 skipped locally
+uv run pytest -q                 # 892 passed, 7 skipped locally
 python tools/mutation_check.py   # safety-rule and approval-binding mutation harness
 ```
 

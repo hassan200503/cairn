@@ -22,6 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import SplitResult, parse_qs, urlsplit
 
+from cairn.admin import AdminService
 from cairn.advisor import AdvisorError, AdvisorService
 from cairn.core.errors import CairnError
 from cairn.jobs import TERMINAL_STATES, JobManager, JobState, JobStore
@@ -71,6 +72,7 @@ class _Server(ThreadingHTTPServer):
     demo_dir: Path | None = None
     artifacts: ArtifactStore | None = None
     real_policy: RealExecutionPolicy | None = None
+    admin: AdminService | None = None
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -303,10 +305,29 @@ class _Handler(BaseHTTPRequestHandler):
         except (OSError, BrokenPipeError, ConnectionResetError):
             return
 
+    def _admin_service(self) -> AdminService | None:
+        admin = getattr(self.server, "admin", None)
+        return admin if isinstance(admin, AdminService) else None
+
+    def _serve_admin_get(self, action: str) -> None:
+        admin = self._admin_service()
+        if admin is None:
+            self._send_json(503, {"error": "the admin service is not configured"})
+            return
+        status, payload = admin.handle_get(
+            action,
+            session_token=self.headers.get("X-Cairn-Admin"),
+            host=self.headers.get("Host"),
+        )
+        self._send_json(status, payload)
+
     def _serve_api_get(self, target: str) -> None:
         parsed = urlsplit(target)
         path = parsed.path
         query = parse_qs(parsed.query)
+        if path.startswith("/api/admin/"):
+            self._serve_admin_get(path.removeprefix("/api/admin/").strip("/"))
+            return
         if path == "/api/artifacts":
             self._list_artifacts(query)
             return
@@ -612,6 +633,19 @@ class _Handler(BaseHTTPRequestHandler):
         if not isinstance(body, dict):
             self._send_json(400, {"error": "request body must be a JSON object"})
             return
+        if name.startswith("admin/"):
+            admin = self._admin_service()
+            if admin is None:
+                self._send_json(503, {"error": "the admin service is not configured"})
+                return
+            status, payload = admin.handle_post(
+                name.removeprefix("admin/").strip("/"),
+                body,
+                session_token=self.headers.get("X-Cairn-Admin"),
+                host=self.headers.get("Host"),
+            )
+            self._send_json(status, payload)
+            return
         if name == "demo":
             self._serve_demo()
             return
@@ -686,14 +720,27 @@ def serve(
             manager.close()
             raise
         server = _Server(("127.0.0.1", port), _Handler)
+        actual_port = int(server.server_address[1])
+        passkey_url = f"http://localhost:{actual_port}/"
+        admin = AdminService(directory, origin=passkey_url)
+        passcode, passcode_created = admin.auth.ensure_passcode()
         server.cairn_token = secrets.token_urlsafe(32)
         server.jobs = manager
         server.artifacts = artifacts
         server.real_policy = policy
         server.demo_dir = directory / "demo"
-        url = f"http://127.0.0.1:{server.server_address[1]}/"
+        server.admin = admin
+        url = f"http://127.0.0.1:{actual_port}/"
         print(f"cairn ui: serving the local workbench at {url} (loopback only)")
         print(f"cairn ui: job store {store.path}")
+        print(f"cairn ui: for PC passkeys open {passkey_url} (Admin -> AI Providers)")
+        if passcode_created and passcode is not None:
+            print()
+            print(f"  Admin passcode (shown once): {passcode}")
+            print("  Store it now; reset later with: cairn admin passcode --reset")
+            print()
+        else:
+            print("cairn ui: admin passcode is configured (reset: cairn admin passcode --reset)")
         if policy.enabled:
             print(
                 "cairn ui: real execution enabled by local operator policy "
@@ -706,7 +753,9 @@ def serve(
             )
         print("read-only checks and simulator writes; close with Ctrl+C")
         if open_browser:
-            webbrowser.open(url)
+            # Localhost is the WebAuthn-valid origin for PC passkeys; the server
+            # still binds the loopback interface only.
+            webbrowser.open(passkey_url)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

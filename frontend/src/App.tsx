@@ -3,6 +3,7 @@ import { usePolicy } from "./hooks";
 import { Icon } from "./icons";
 import { NAV_GROUPS, PAGE_LABELS, isPageId, type PageId } from "./nav";
 import { AboutPage } from "./pages/About";
+import { AdminPage } from "./pages/Admin";
 import { AdvisorPage } from "./pages/Advisor";
 import { ApprovalsPage } from "./pages/Approvals";
 import { ArtifactsPage } from "./pages/Artifacts";
@@ -45,6 +46,8 @@ function renderPage(page: PageId, navigate: (page: PageId) => void) {
       return <SamsungPage />;
     case "advisor":
       return <AdvisorPage />;
+    case "admin":
+      return <AdminPage />;
     case "about":
       return <AboutPage />;
     case "avb":

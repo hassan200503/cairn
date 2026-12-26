@@ -18,6 +18,7 @@ export type PageId =
   | "advisor"
   | "jobs"
   | "execute"
+  | "admin"
   | "about";
 
 export interface NavItem {
@@ -69,7 +70,10 @@ export const NAV_GROUPS: NavGroup[] = [
   },
   {
     label: "System",
-    items: [{ id: "about", label: "About", icon: "info" }],
+    items: [
+      { id: "admin", label: "AI Providers", icon: "brain" },
+      { id: "about", label: "About", icon: "info" },
+    ],
   },
 ];
 
@@ -91,6 +95,7 @@ export const PAGE_LABELS: Record<PageId, string> = {
   advisor: "Advisor",
   jobs: "Jobs",
   execute: "Execute (SIM)",
+  admin: "AI Providers",
   about: "About Cairn",
 };
 

@@ -409,6 +409,111 @@ export interface ExplainResult {
   error?: string;
 }
 
+export interface AdminPasskey {
+  id: string;
+  label: string;
+  alg: number | null;
+  created_at: string | null;
+  last_used_at: string | null;
+  transports: string[];
+}
+
+export interface AdminWebAuthnInfo {
+  available: boolean;
+  rp_id: string;
+  origin: string;
+  localhost_url: string;
+  host_ok: boolean;
+}
+
+export interface AdminActiveRuntime {
+  configured: boolean;
+  active: { provider: string; provider_label: string; model: string } | null;
+  env_override?: AdminEnvOverride;
+  settings_error?: string | null;
+}
+
+export interface AdminEnvOverride {
+  agent_env: boolean;
+  advisor_env: boolean;
+  note: string;
+}
+
+export interface AdminStatus {
+  authenticated: boolean;
+  expires_in_s: number | null;
+  passcode_configured: boolean;
+  passkeys: AdminPasskey[];
+  webauthn: AdminWebAuthnInfo;
+  active_ai?: AdminActiveRuntime;
+  security: AdminSecurity;
+}
+
+export interface AdminSecurity {
+  passcode_storage?: string;
+  passkey_storage?: string;
+  sessions?: string;
+  api_keys_returned?: boolean;
+  at_rest?: string;
+  override_note?: string;
+  [key: string]: string | boolean | undefined;
+}
+
+export interface AiModelItem {
+  id: string;
+  owned_by: string;
+  free: boolean;
+  free_note: string;
+  chat_capable: boolean;
+  context_window: number | null;
+  model_type: string;
+  supports_tools: boolean;
+  supports_thinking: boolean;
+  supports_structured_output: boolean;
+  supported_endpoints: string[];
+}
+
+export interface AiModelCounts {
+  total: number;
+  free: number;
+  chat_capable: number;
+  free_chat_capable: number;
+}
+
+export interface AiProviderView {
+  id: string;
+  label: string;
+  kind: string;
+  description: string;
+  default_base_url: string | null;
+  base_url: string | null;
+  base_url_overridden: boolean;
+  api_key_env: string | null;
+  signup_url: string;
+  free_policy: string;
+  free_source: string;
+  requires_base_url: boolean;
+  api_key_set: boolean;
+  api_key_hint: string | null;
+  env_key_detected: boolean;
+  configured: boolean;
+  updated_at: string | null;
+  models: {
+    fetched_at: string | null;
+    items: AiModelItem[];
+    counts: AiModelCounts;
+  };
+  active_model: string | null;
+}
+
+export interface AiProvidersPayload {
+  providers: AiProviderView[];
+  active: { provider: string; model: string } | null;
+  security: AdminSecurity;
+  env_override: AdminEnvOverride;
+  active_runtime: AdminActiveRuntime;
+}
+
 export interface SamsungExecuteResult {
   simulated?: boolean;
   mode?: string;

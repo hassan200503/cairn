@@ -119,6 +119,8 @@ class ProviderConfig:
         provider = (source.get("CAIRN_AGENT_PROVIDER") or "openai").strip().lower()
         model = (source.get("CAIRN_AGENT_MODEL") or "").strip() or None
         api_key = (source.get("CAIRN_AGENT_API_KEY") or "").strip() or None
+        if api_key is None and provider == "nvidia":
+            api_key = (source.get("NVIDIA_API_KEY") or "").strip() or None
         base_url = (source.get("CAIRN_AGENT_BASE_URL") or "").strip() or None
         timeout_s = DEFAULT_TIMEOUT_S
         raw_timeout = (source.get("CAIRN_AGENT_TIMEOUT_S") or "").strip()
@@ -297,6 +299,10 @@ def create_provider(
         from cairn.agent.providers.deepseek import DeepSeekProvider
 
         return DeepSeekProvider(cfg, transport=transport)
+    if provider_name in {"nvidia", "nim", "nvidia-nim"}:
+        from cairn.agent.providers.nvidia import NvidiaProvider
+
+        return NvidiaProvider(cfg, transport=transport)
     raise ProviderError(f"unknown agent provider {cfg.provider!r}")
 
 

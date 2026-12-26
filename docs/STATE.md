@@ -10,14 +10,19 @@ Everything here is verifiable against the repository. If a claim in this file
 cannot be checked from the code, the tests, the fixtures, or a cited source, it
 does not belong here; it belongs in [`KNOWN_UNKNOWNS.md`](KNOWN_UNKNOWNS.md).
 
-**Last updated:** 2026-12-26, after the simulation-first, self-healing flash flow and the warm-started 128-feature neural network slice (ADR-050, ADR-051), released as v0.3.4; previous update 2026-12-25 after HF-0006 recorded and failure classifier hardened for the erase-userdata NACK: SM-A065F rejects `0x64/0x07` (NAND_ERASE); cairn cannot auto-remove a lock screen on this firmware via Download Mode
+**Last updated:** 2026-12-27, after releasing the NVIDIA NIM provider and locked AI provider admin slice as v0.3.5 (ADR-052, KU-038); previous update 2026-12-26 after the simulation-first, self-healing flash flow and the warm-started 128-feature neural network slice (ADR-050, ADR-051), released as v0.3.4; earlier update 2026-12-25 after HF-0006 recorded and failure classifier hardened for the erase-userdata NACK: SM-A065F rejects `0x64/0x07` (NAND_ERASE); cairn cannot auto-remove a lock screen on this firmware via Download Mode
 (ADR-041), the Samsung transfer-budget / failure-classifier slice (ADR-042),
 the source-cited knowledge-base slice (ADR-043), and the Samsung factory-reset
 (erase-userdata) slice (ADR-044, KU-037).
-The latest release is now v0.3.4 (AI Flash simulation-first flow, AI agent
-layer, warm-started neural learning, Workbench 2.0, approvals, default-off
-real policy, tag-triggered release workflow, 66/66 mutants killed). The ADR-042
-slice adds `cairn.samsung.transfer`, `cairn.samsung.failures`, the
+The latest release is now v0.3.5 (NVIDIA NIM provider, locked AI provider admin
+page with passcode + PC passkey, AI Flash simulation-first flow, AI agent layer,
+warm-started neural learning, Workbench 2.0, approvals, default-off real policy,
+tag-triggered release workflow, 66/66 mutants killed). The ADR-052 slice adds
+`cairn.ai` (provider catalog, model-list fetch, local settings store, runtime
+resolution), `cairn.admin` (passcode + WebAuthn PC passkey auth and admin
+service), the `nvidia` provider, `cairn admin passcode|status`, `/api/admin/*`,
+and the Workbench System -> AI Providers page. The ADR-042 slice adds
+`cairn.samsung.transfer`, `cairn.samsung.failures`, the
 `cairn samsung budget` and `cairn samsung diagnose` commands, and an executor
 refusal for partitions above the HF-0003 Loke session budget. The advisor
 slice adds `cairn.advisor`, `POST /api/advisor`, the Workbench Advisor page,
@@ -29,9 +34,11 @@ service/job layer ADR-035, React workbench ADR-036, artifacts ADR-038, Samsung
 approval ADR-039, local real-execution policy ADR-040) remains as recorded below.
 The KU-032 external crypto/safety reviews remain open; real-device use before them
 is the operator's explicit risk decision, not a supported configuration. All
-checks green after the ADR-041/ADR-042/ADR-043/ADR-044 slices: 835 passed / 7
-skipped, ruff/mypy/format clean; the mutation harness was not rerun because no
-safety-rule or approval-binding logic changed.
+checks are green after the ADR-052 slice: 892 passed / 7 skipped,
+ruff/mypy/format clean; the mutation harness was not rerun because no
+safety-rule or approval-binding logic changed. KU-038 tracks unencrypted
+at-rest provider keys and the lack of an external security review of the admin
+auth/WebAuthn module.
 
 **How to maintain it:** update this file in the *same commit* as the code change
 it describes. If a slice changes what is implemented, this file changes with it.
@@ -44,7 +51,7 @@ If it gets stale, the next model will trust it and be wrong.
 1. [`STATE.md`](STATE.md) — this file.
 2. [`SPEC_V2.md`](SPEC_V2.md) — the reviewed v2 specification.
 3. [`SAFETY_RULES.md`](SAFETY_RULES.md) — rule IDs, defaults, provenance requirements.
-4. [`DECISIONS.md`](DECISIONS.md) — architecture decision records (ADR-001 … ADR-051).
+4. [`DECISIONS.md`](DECISIONS.md) — architecture decision records (ADR-001 … ADR-052).
 5. [`KNOWN_UNKNOWNS.md`](KNOWN_UNKNOWNS.md) — everything not yet known.
 6. [`EXECUTION_PLAN.md`](EXECUTION_PLAN.md) — workstreams T01…T33.
 7. [`ROADMAP.md`](ROADMAP.md) — milestones M0…M12.
@@ -98,7 +105,9 @@ src/cairn/
   executor/      simulator + gated real fastboot transports, hash-chained write-ahead journal
   recovery/      encrypted device-bound vault, SR-008/SR-009 asset checks, M6 drill
   vab/           Virtual A/B merge-state (SR-010), dynamic-partition mode (SR-011), snapshot flows, super metadata parser
-  agent/         AI agent: providers (Claude/OpenAI/DeepSeek), registered tools, loop, learning, web research
+  agent/         AI agent: providers (NVIDIA NIM/Claude/OpenAI/DeepSeek/custom), registered tools, loop, learning, web research
+  ai/            provider catalog with source-cited free-tier policy, model-list fetch, local AI settings store, runtime resolution (ADR-052)
+  admin/         admin passcode + PC passkey (WebAuthn) auth store and admin API service (ADR-052)
   evolve/        bounded self-improvement policy and runner
   service/       application service layer (ADR-035): typed operation dispatch over the audited core, job submission
   jobs/          durable SQLite job store, in-process worker pool, per-device locks, event log (ADR-035)
@@ -154,6 +163,8 @@ Design notes, in the order the reader should meet them:
 | Command | Purpose | Exit codes |
 | --- | --- | --- |
 | `cairn version` | print the version | 0 |
+| `cairn admin passcode [--reset] [--state-dir DIR] [--json]` | create or rotate the workbench admin passcode; it is printed once and stored only as a salted PBKDF2 hash (ADR-052) | 0 |
+| `cairn admin status [--state-dir DIR] [--json]` | print admin passcode/passkey status and the active AI model without secrets | 0 |
 | `cairn levels` | print the V0–V3 verification levels | 0 |
 | `cairn doctor` | read-only host checks plus a bounded `getvar` link soak | 0/1/3 |
 | `cairn probe` | read-only `getvar all` device probe; with `--capture DIR` it also records the §5 checklist getvars into a scrubbed transcript plus a finding draft (real device only, never with `--simulate`) | 0/1/2 |
@@ -447,10 +458,16 @@ Local baseline at the time of writing:
 uv run ruff format --check .   # clean
 uv run ruff check .            # clean
 uv run mypy src                # clean
-uv run pytest -q               # 877 passed, 7 skipped
+uv run pytest -q               # 892 passed, 7 skipped
 ```
 
-The 877-passed baseline was confirmed locally on 2026-12-26 after the ADR-050/051
+The 892-passed baseline was confirmed locally on 2026-12-27 before the v0.3.5
+release after the ADR-052 NVIDIA NIM provider and locked AI provider admin slice
+(15 new tests in
+`tests/test_admin_ai.py` covering the NIM adapter, free-model classification,
+settings store, runtime precedence, passcode lockout, WebAuthn registration and
+assertion, packed self-attestation, HTTP admin auth, and the CLI passcode). The
+877-passed baseline was the ADR-050/051
 simulation-first flash flow and warm-started neural network slice (9 new
 `tests/test_flash_flow.py` cases and 7 learning/tool tests). The 861-passed
 baseline was the ADR-048/049
@@ -1066,10 +1083,53 @@ real-flashing configuration while those remain open.
   returns 200 with `ok=false` when fastboot is missing so device polling does
   not spam failed requests.
 - **Checks.** `uv run ruff format --check .`, `uv run ruff check .`, `uv run mypy src`,
-  and `uv run pytest -q` (877 passed, 7 skipped) are clean; frontend build and
+  and `uv run pytest -q` (892 passed, 7 skipped) are clean; frontend build and
   browser E2E pass. The mutation harness was not rerun because no safety-rule or
   approval-binding logic changed. Real hardware, KU-032, live provider smoke
   tests, and self-improvement PR automation remain open as listed in §10.
+
+## 11j. NVIDIA NIM and locked AI provider administration (ADR-052, v0.3.5)
+
+- **Release.** Shipped as v0.3.5 on 2026-12-27; README, CHANGELOG, ROADMAP,
+  KNOWN_UNKNOWNS (KU-038), and this file were updated in the same release
+  commit, with all checks green (892 passed, 7 skipped).
+- **NVIDIA NIM provider.** `nvidia` is a registered provider name that reuses
+  the OpenAI-compatible adapter against `https://integrate.api.nvidia.com/v1`
+  (`cairn.agent.providers.nvidia`). `ProviderConfig.from_env` falls back to
+  `NVIDIA_API_KEY` when no `CAIRN_AGENT_API_KEY` is set for provider `nvidia`.
+  The provider catalog lists NVIDIA NIM, OpenAI, Anthropic Claude, DeepSeek, and
+  a custom OpenAI-compatible endpoint with source-cited free-tier policy. Model
+  lists come from each provider's `GET /models`; every record is bounded and
+  typed, with `free` and `chat_capable` flags. NVIDIA catalog models are marked
+  free per the build.nvidia.com FAQ (read 2026-12-26); OpenAI/Claude/DeepSeek
+  report no free tier.
+- **Settings store and runtime.** `<state-dir>/ai/providers.json` holds API keys,
+  optional base URLs, cached model lists, and the active provider/model with
+  owner-only permissions and atomic writes. The API returns only a set flag and
+  a last-four hint. `cairn.ai.runtime` resolves the active model for the agent,
+  AI Flash, and the OpenAI-compatible advisor; `CAIRN_AGENT_*`/`CAIRN_LLM_*`
+  environment variables win, and a corrupt file fails closed.
+- **Admin auth.** `/api/admin/*` requires the workbench token, loopback
+  Host/Origin check, and an admin session (except status and sign-in). Sign-in is
+  a one-time passcode (PBKDF2-HMAC-SHA256, 600,000 iterations, lockout backoff)
+  or a PC passkey verified in `cairn.admin.webauthn`: bounded CBOR, COSE P-256
+  (pure-Python ECDSA) and RSA, origin/challenge/RP ID hash, UP+UV flags,
+  single-use five-minute challenges, sign-counter rollback rejection, none or
+  packed self-attestation (certified chains rejected). Passkeys are bound to
+  `http://localhost:<port>/`; sessions/challenges are memory-only (30 min idle,
+  8 h absolute).
+- **Workbench page.** System -> AI Providers unlocks with passcode or passkey,
+  registers/removes PC passkeys, edits provider keys/base URLs, fetches each
+  provider's full model list with search and All/Free/Chat/Free-chat filters,
+  shows free/capability badges, and sets the active model. Verified locally in
+  headless Chrome with a CDP virtual authenticator: passcode unlock, passkey
+  registration, NVIDIA model fetch (33 models, 33 free, 18 free chat-capable),
+  and passkey sign-in all succeeded with no console errors.
+- **Open limits.** KU-038 tracks unencrypted at-rest API keys and the lack of an
+  external review of the admin auth/WebAuthn module. No live NVIDIA chat
+  completion was run because no NVIDIA API key is configured on this machine;
+  the NIM provider and model list are tested with injected transports and the
+  public catalog endpoint.
 
 ## 12. Working agreements
 

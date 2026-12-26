@@ -25,6 +25,7 @@ from cairn.agent.providers.base import (
 )
 from cairn.agent.providers.claude import AnthropicProvider, ClaudeProvider
 from cairn.agent.providers.deepseek import DeepSeekProvider
+from cairn.agent.providers.nvidia import NvidiaProvider
 from cairn.agent.providers.openai import OpenAIProvider
 
 __all__ = [
@@ -39,6 +40,7 @@ __all__ = [
     "FunctionCall",
     "LLMProvider",
     "Message",
+    "NvidiaProvider",
     "OpenAIProvider",
     "Provider",
     "ProviderConfig",

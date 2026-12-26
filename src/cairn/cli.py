@@ -305,6 +305,37 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
 
+    admin = subparsers.add_parser(
+        "admin",
+        help="manage local admin access and AI provider settings",
+    )
+    admin_sub = admin.add_subparsers(dest="admin_command", metavar="subcommand")
+    admin_passcode = admin_sub.add_parser(
+        "passcode",
+        help="create or rotate the workbench admin passcode",
+    )
+    admin_passcode.add_argument(
+        "--reset",
+        action="store_true",
+        help="rotate and print a new passcode (the old one stops working)",
+    )
+    admin_passcode.add_argument(
+        "--state-dir",
+        type=Path,
+        help="directory for state (default: CAIRN_STATE_DIR or ~/.cairn)",
+    )
+    admin_passcode.add_argument("--json", action="store_true", help="emit machine-readable output")
+    admin_status = admin_sub.add_parser(
+        "status",
+        help="show admin access and active AI configuration without secrets",
+    )
+    admin_status.add_argument(
+        "--state-dir",
+        type=Path,
+        help="directory for state (default: CAIRN_STATE_DIR or ~/.cairn)",
+    )
+    admin_status.add_argument("--json", action="store_true", help="emit machine-readable output")
+
     evolve = subparsers.add_parser(
         "evolve",
         help="run a bounded self-improvement cycle (disabled by default)",
@@ -1839,6 +1870,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "flash-now":
         return _run_flash_now(args)
+
+    if args.command == "admin":
+        return _run_admin(args)
 
     if args.command == "evolve":
         return _run_evolve(args)
@@ -5083,13 +5117,15 @@ if __name__ == "__main__":
 
 def _run_flash_now(args: argparse.Namespace) -> int:
     from cairn.agent.loop import AgentLimits, AgentLoop
-    from cairn.agent.providers import ProviderConfig, create_provider
+    from cairn.agent.providers import create_provider
     from cairn.agent.tools import build_tools
+    from cairn.ai.runtime import resolve_agent_config
 
-    config = ProviderConfig.from_env()
+    config = resolve_agent_config()
     if not config.enabled:
         print(
-            "cairn flash-now: agent model is not configured; set CAIRN_AGENT_MODEL",
+            "cairn flash-now: agent model is not configured; configure an AI provider "
+            "in the workbench admin page or set CAIRN_AGENT_MODEL",
             file=sys.stderr,
         )
         return EXIT_USAGE
@@ -5132,6 +5168,92 @@ def _run_flash_now(args: argparse.Namespace) -> int:
         print(result.final_text)
         print(f"steps={result.steps} stopped={result.stopped_reason}")
     return EXIT_OK if result.stopped_reason == "completed" else EXIT_FAILED
+
+
+def _run_admin(args: argparse.Namespace) -> int:
+    from cairn.admin.auth import AdminAuthStore
+    from cairn.ai import runtime
+    from cairn.ai.store import AiSettingsStore
+
+    state_dir = (
+        args.state_dir
+        if getattr(args, "state_dir", None) is not None
+        else runtime.default_state_dir()
+    )
+    command = getattr(args, "admin_command", None)
+    if command == "passcode":
+        store = AdminAuthStore(state_dir)
+        rotated = False
+        passcode: str | None
+        if args.reset:
+            passcode = store.rotate_passcode()
+            rotated = True
+        else:
+            created_passcode, created = store.ensure_passcode()
+            passcode = created_passcode
+            rotated = created
+        if passcode is None:
+            if args.json:
+                print(json.dumps({"passcode": None, "created": False, "state_dir": str(state_dir)}))
+            else:
+                print("cairn admin passcode: a passcode already exists. Use --reset to rotate it.")
+            return EXIT_OK
+        if args.json:
+            print(
+                json.dumps(
+                    {
+                        "passcode": passcode,
+                        "created": rotated,
+                        "state_dir": str(state_dir),
+                        "warning": "Shown once; only a salted hash is stored.",
+                    },
+                    indent=2,
+                )
+            )
+        else:
+            print()
+            print(f"  Admin passcode: {passcode}")
+            print()
+            print("Store it now. It is shown once and only its salted hash is stored.")
+            print("Use it to unlock Admin -> AI Providers, then register this PC's passkey.")
+            print("Rotate later with: cairn admin passcode --reset")
+        return EXIT_OK
+    if command == "status":
+        store = AdminAuthStore(state_dir)
+        passcode_configured = store.has_passcode()
+        passkeys = store.list_credentials()
+        active = runtime.active_provider_summary(state_dir)
+        settings_error: str | None = None
+        try:
+            AiSettingsStore(state_dir).load()
+        except Exception as exc:
+            settings_error = str(exc)
+        payload = {
+            "state_dir": str(state_dir),
+            "passcode_configured": passcode_configured,
+            "passkey_count": len(passkeys),
+            "active_ai": active,
+            "settings_error": settings_error,
+        }
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print(f"cairn admin status ({state_dir})")
+            print(f"  passcode configured: {'yes' if passcode_configured else 'no'}")
+            print(f"  registered passkeys: {len(passkeys)}")
+            active_model = active.get("active")
+            if isinstance(active_model, dict):
+                print(f"  active AI: {active_model.get('provider')} / {active_model.get('model')}")
+            else:
+                print("  active AI: none")
+            override = active.get("env_override")
+            if isinstance(override, dict) and override.get("note"):
+                print(f"  env: {override.get('note')}")
+            if settings_error:
+                print(f"  settings error: {settings_error}")
+        return EXIT_OK
+    print("cairn admin: use 'passcode' or 'status'", file=sys.stderr)
+    return EXIT_USAGE
 
 
 def _run_evolve(args: argparse.Namespace) -> int:
