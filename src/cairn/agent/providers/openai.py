@@ -93,6 +93,10 @@ class OpenAIProvider:
             raise ProviderError("provider response has no message")
         content = message.get("content")
         content_text = "" if content is None else str(content)
+        reasoning_raw = message.get("reasoning_content")
+        if reasoning_raw is None:
+            reasoning_raw = message.get("reasoning")
+        reasoning_text = "" if reasoning_raw is None else str(reasoning_raw)
         tool_calls: list[ToolCall] = []
         raw_tool_calls = message.get("tool_calls")
         if isinstance(raw_tool_calls, list):
@@ -132,6 +136,7 @@ class OpenAIProvider:
             )
         return Completion(
             content=content_text,
+            reasoning=reasoning_text,
             tool_calls=tuple(tool_calls),
             stop_reason=stop_reason,
             usage=usage,

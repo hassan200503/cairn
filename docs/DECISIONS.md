@@ -1118,3 +1118,54 @@ and a kill switch bound the process. No measured gap means no change.
 
 **Consequences.** Self-improvement can land tested commits while safety-critical
 paths remain owner-reviewed. Stable releases remain owner-controlled.
+
+## ADR-048 - Live AI activity streams as job events; the model stays advisory
+
+Date: 2026-12-26
+
+**Context.** The workbench needs to show a flashing session while it happens:
+device detection, the model's reasoning, its plan, and each tool call. The
+model also needs a fast path to see device evidence without bypassing the
+service layer.
+
+**Decision.** The job progress context gains an optional structured event
+reporter. The job manager writes those events into the existing append-only job
+event log, so the SSE stream carries `agent_configured`, `agent_started`,
+`thinking`, `assistant`, `tool_started`, `tool_finished`, and `agent_finished`
+events with no second transport. The agent loop still calls only registered
+tools; every tool call is a service dispatch and every write keeps the existing
+safety gates. Provider adapters expose model reasoning text when the provider
+returns it (`reasoning_content` for OpenAI-compatible APIs, `thinking` blocks
+for Claude). The AI Flash page polls the read-only `devices` endpoint, shows a
+green glowing action only when exactly one device is present, and renders the
+event stream as a reasoning timeline. Model output never sets a verdict, and
+the session result is labelled V0 unless a deterministic verification step
+raises it.
+
+**Consequences.** Operators can follow each decision live without a new
+streaming protocol. The model cannot prove a write; verification levels and
+approval remain deterministic.
+
+## ADR-049 - Adam-trained, held-out learning engine
+
+Date: 2026-12-26
+
+**Context.** The first pure-Python network used plain gradient descent and a
+small fixed learning rate. It was correct but slow to learn patterns in
+experience data.
+
+**Decision.** `MLP` now supports He initialisation, ReLU/leaky-ReLU/tanh/sigmoid
+activations, bias-corrected Adam, optional decoupled weight decay, gradient
+norm clipping, deterministic shuffling, and accuracy evaluation. The default
+optimizer is Adam; `optimizer="sgd"` remains available for compatibility.
+`cairn.agent.learning.engine` turns scrubbed experience facts into a fixed
+64-dimensional hashing-trick feature vector, trains a candidate on experience
+rows, holds out the newest 20% of real attempts for honest scoring, and applies
+the existing promotion gate. Real and simulated rows stay separate; simulated
+outcomes never count as hardware samples. The promoted model is saved only when
+the gate accepts it.
+
+**Consequences.** Training is faster and more stable, while promotion still
+requires enough real held-out evidence and a score above the majority baseline.
+Learned output continues to rank and advise only; it never changes a safety
+verdict.

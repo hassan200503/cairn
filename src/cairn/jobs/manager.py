@@ -218,6 +218,7 @@ class JobManager:
                 cancel_event = threading.Event()
             state = ProgressState(
                 reporter=self._reporter_for(job_id),
+                event_reporter=self._event_reporter_for(job_id),
                 cancel_event=cancel_event,
             )
             try:
@@ -250,6 +251,15 @@ class JobManager:
         def report(percent: int, message: str) -> None:
             try:
                 self._store.update_progress(job_id, percent, message)
+            except (JobStateError, JobStoreError):
+                return
+
+        return report
+
+    def _event_reporter_for(self, job_id: str) -> Callable[[str, dict[str, object]], None]:
+        def report(kind: str, payload: dict[str, object]) -> None:
+            try:
+                self._store.append_event(job_id, kind, payload)
             except (JobStateError, JobStoreError):
                 return
 

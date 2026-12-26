@@ -11,6 +11,7 @@ import { DevicePage } from "./pages/Device";
 import { DevicesPage } from "./pages/Devices";
 import { DoctorPage } from "./pages/Doctor";
 import { ExecutePage } from "./pages/Execute";
+import { FlashPage } from "./pages/Flash";
 import { JobsPage } from "./pages/Jobs";
 import { OverviewPage } from "./pages/Overview";
 import { RecoveryPage } from "./pages/Recovery";
@@ -26,6 +27,8 @@ function renderPage(page: PageId, navigate: (page: PageId) => void) {
   switch (page) {
     case "overview":
       return <OverviewPage navigate={navigate} />;
+    case "flash":
+      return <FlashPage />;
     case "doctor":
       return <DoctorPage />;
     case "device":

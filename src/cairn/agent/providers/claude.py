@@ -80,6 +80,7 @@ class ClaudeProvider:
             raise ProviderError("provider response is not a JSON object")
         content_blocks = envelope.get("content")
         content_text = ""
+        reasoning_parts: list[str] = []
         tool_calls: list[ToolCall] = []
         if isinstance(content_blocks, list):
             text_parts: list[str] = []
@@ -91,6 +92,10 @@ class ClaudeProvider:
                     text = block.get("text")
                     if isinstance(text, str):
                         text_parts.append(text)
+                elif block_type in {"thinking", "reasoning"}:
+                    thinking = block.get("thinking", block.get("text"))
+                    if isinstance(thinking, str) and thinking:
+                        reasoning_parts.append(thinking)
                 elif block_type == "tool_use":
                     name = block.get("name")
                     if not isinstance(name, str) or not name:
@@ -120,6 +125,7 @@ class ClaudeProvider:
             )
         return Completion(
             content=content_text,
+            reasoning="\n".join(reasoning_parts),
             tool_calls=tuple(tool_calls),
             stop_reason=stop_text,
             usage=usage,

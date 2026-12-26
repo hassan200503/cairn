@@ -446,10 +446,14 @@ Local baseline at the time of writing:
 uv run ruff format --check .   # clean
 uv run ruff check .            # clean
 uv run mypy src                # clean
-uv run pytest -q               # 836 passed, 7 skipped
+uv run pytest -q               # 861 passed, 7 skipped
 ```
 
-The 827-passed baseline was confirmed locally on 2026-12-24 after the ADR-043
+The 861-passed baseline was confirmed locally on 2026-12-26 after the ADR-048/049
+AI Flash live timeline and Adam learning-engine slice (8 new tests: provider
+reasoning, loop events, flash_now stream, learning engine, and web-research tool).
+The 836-passed baseline included the ADR-045..047 agent/learning/research/evolve
+slices. The 827-passed baseline was confirmed locally on 2026-12-24 after the ADR-043
 knowledge-base slice (5 new tests in `tests/test_knowledge.py`). The prior
 822-passed baseline was the ADR-042 Samsung transfer-budget slice (12 new
 tests in `tests/test_samsung_transfer.py`).
@@ -968,6 +972,52 @@ real-flashing configuration while those remain open.
   refusal on missing/paraphrased consent, PIT mismatch, real-without-token,
   simulated-transport-with-real, the confirmation-line requirement, and the
   pinned-version mismatch. Full local result: 835 passed / 7 skipped.
+
+## 11g. AI agent, learning, research, and evolve slices (2026-12-25, ADR-045..047)
+
+- **Providers.** `cairn.agent.providers` supports Claude, OpenAI, and DeepSeek
+  with an injectable transport, configurable base URL, timeouts, retries, token
+  caps, and cost cap. Configuration: `CAIRN_AGENT_PROVIDER`,
+  `CAIRN_AGENT_MODEL`, `CAIRN_AGENT_API_KEY`, `CAIRN_AGENT_BASE_URL`.
+- **Tools and loop.** `cairn.agent.tools` registers read, simulate, and write
+  tools that call `cairn.service.app.dispatch`. There is no shell tool and no
+  duplicate safety logic. `cairn.agent.loop` enforces step, time, repeat-failure,
+  and cancellation limits and keeps a trace.
+- **Flash now.** `cairn flash-now` and the `flash_now` job kind run the agent
+  session. The model stops for operator confirmation before any real write.
+- **Learning.** `cairn.agent.learning` stores scrubbed experiences in SQLite,
+  estimates success rates with Bayesian uncertainty, recalls similar cases with
+  provenance, and keeps simulated and real attempts separate.
+- **Web research.** `cairn.agent.research.fetch_url` fetches only public HTTPS
+  URLs, blocks private addresses, limits size, strips HTML, and returns a
+  citation. The `web_research` tool returns the page as untrusted data.
+- **Evolve.** `cairn.agent`/`cairn.evolve` implement protected paths, daily
+  limits, a kill switch, and a dry-run runner. No automatic merge or release is
+  implemented yet.
+
+## 11h. AI Flash workbench and live agent timeline (2026-12-26, ADR-048)
+
+- **Live stream.** `ProgressState` carries an optional structured event reporter.
+  The job manager writes agent activity into the append-only job event log, so
+  SSE clients receive `agent_configured`, `agent_started`, `thinking`,
+  `assistant`, `tool_started`, `tool_finished`, and `agent_finished`.
+- **Reasoning.** OpenAI-compatible providers parse `reasoning_content`/
+  `reasoning`; Claude parses `thinking` blocks. The loop emits reasoning as
+  events and stores it in the trace. All model output stays advisory; the
+  session result carries `verification_level: V0`.
+- **AI Flash page.** The React workbench polls the read-only `devices` endpoint.
+  It shows a scanning orb, then a green glowing action only when exactly one
+  device is detected, with a clear SIMULATED label for transcript demos. Starting
+  the action queues a `flash_now` job and renders the model timeline, tool calls,
+  progress, model telemetry, and final conclusion.
+- **Neural engine.** `MLP` now supports He initialisation, ReLU/leaky-ReLU/tanh/
+  sigmoid, bias-corrected Adam, weight decay, gradient clipping, deterministic
+  shuffling, and accuracy evaluation (ADR-049). `LearningEngine` builds hashed
+  features from scrubbed experiences, trains a candidate, holds out the newest
+  20% of real attempts, and promotes only when the existing gate accepts.
+- **Verification.** Screenshot `docs/screenshots/ui-flash.png` shows the
+  detection state on a synthetic transcript. Live provider calls were not made
+  in this environment; provider behavior is covered with injected transports.
 
 ## 12. Working agreements
 

@@ -146,9 +146,10 @@ never touches a real device.
 | <img src="docs/screenshots/ui-devices.png" alt="Cairn Workbench devices page with simulated Samsung detection" width="420"> | <img src="docs/screenshots/ui-about.png" alt="Cairn Workbench About page with policy and verification levels" width="420"> |
 | Fastboot listing and Samsung detection are read-only; only opaque IDs and serial hashes leave the service. | The About page states the build, local policy, and the V0–V3 verification levels. |
 
-| Advisor — optional AI explanation with no tools | Boundary and fallback |
+| AI Flash — glowing detection and live model timeline | Advisor — optional AI explanation with no tools |
 | --- | --- |
-| <img src="docs/screenshots/ui-advisor.png" alt="Cairn Workbench Advisor page with job selector, question box, and boundary card" width="420"> | The advisor has no tool access and never influences the write path. Without a configured model it returns deterministic safety guidance; `CAIRN_LLM_BASE_URL` and `CAIRN_LLM_MODEL` enable the optional model. |
+| <img src="docs/screenshots/ui-flash.png" alt="Cairn Workbench AI Flash page with a glowing green detected-device action" width="420"> | <img src="docs/screenshots/ui-advisor.png" alt="Cairn Workbench Advisor page with job selector, question box, and boundary card" width="420"> |
+| The AI Flash page polls the read-only device list, glows green only when exactly one device is detected, and streams the model's thoughts, plan, tool calls, and conclusion. | The advisor has no tool access and never influences the write path. Without a configured model it returns deterministic safety guidance; `CAIRN_LLM_BASE_URL` and `CAIRN_LLM_MODEL` enable the optional model. |
 
 The CLI renders the same safety model and evidence. `cairn wizard` runs the
 read-only preflight stages; `cairn plan` prints a vendor-order dry run plus a separate
@@ -249,6 +250,27 @@ The service scrubs host paths and credential-like keys, bounds the facts, sends
 only the bounded question/facts JSON, and validates the reply against an exact
 JSON schema. Replies with unknown citations or unlevelled "verified" wording are
 discarded for deterministic guidance. The default install has no cloud dependency.
+
+### AI agent and live flash
+
+The **AI Flash** page and `cairn flash-now` use a tool-using agent that can only
+call registered Cairn service operations (ADR-045). The model never sets a
+verdict and never types consent. Configure one provider:
+
+```console
+export CAIRN_AGENT_PROVIDER=openai          # openai, deepseek, or claude
+export CAIRN_AGENT_MODEL=your-model-name
+export CAIRN_AGENT_API_KEY=...             # keep out of commits
+export CAIRN_AGENT_BASE_URL=https://api.example.com/v1   # optional; https, or http for loopback
+cairn ui
+```
+
+Plug in one Fastboot device. When Cairn detects it, the green **Device detected
+— start AI flash** action glows. Starting it queues `flash_now`; the session
+screen streams each model thought, plan, tool call, tool result, progress step,
+and final conclusion. Real writes still stop for the exact operator confirmation
+and the existing deterministic gates. For a demo without hardware, enter a
+scrubbed transcript path in the demo field; the page labels it `SIMULATED`.
 
 A read-only CLI tour:
 

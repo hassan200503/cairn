@@ -51,6 +51,58 @@ def test_malformed_reply_raises() -> None:
         provider.complete([{"role": "user", "content": "q"}])
 
 
+def test_openai_reasoning_content_is_parsed() -> None:
+    def transport(url, body, headers, timeout):
+        return json.dumps(
+            {
+                "choices": [
+                    {
+                        "message": {
+                            "content": "",
+                            "reasoning_content": "Check the device first.",
+                            "tool_calls": [
+                                {
+                                    "id": "c1",
+                                    "function": {"name": "state", "arguments": "{}"},
+                                }
+                            ],
+                        },
+                        "finish_reason": "tool_calls",
+                    }
+                ]
+            }
+        ).encode()
+
+    provider = create_provider(
+        ProviderConfig(provider="deepseek", model="m", api_key="k"),
+        transport=transport,
+    )
+    result = provider.complete([{"role": "user", "content": "q"}])
+    assert result.reasoning == "Check the device first."
+    assert result.tool_calls[0].name == "state"
+
+
+def test_claude_thinking_block_is_parsed() -> None:
+    def transport(url, body, headers, timeout):
+        return json.dumps(
+            {
+                "content": [
+                    {"type": "thinking", "thinking": "Plan the checks."},
+                    {"type": "text", "text": "Done thinking."},
+                ],
+                "stop_reason": "end_turn",
+            }
+        ).encode()
+
+    provider = create_provider(
+        ProviderConfig(provider="claude", model="m", api_key="k"),
+        transport=transport,
+    )
+    result = provider.complete([{"role": "user", "content": "q"}])
+    assert result.reasoning == "Plan the checks."
+    assert result.content == "Done thinking."
+
+
 def test_transport_error_propagates() -> None:
     def transport(url, body, headers, timeout):
         raise ProviderError("boom")

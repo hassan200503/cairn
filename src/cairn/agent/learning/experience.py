@@ -162,6 +162,31 @@ class ExperienceStore:
             )
         return result
 
+    def list_outcomes(self, *, limit: int = 1000, real_only: bool = False) -> list[dict[str, Any]]:
+        """Return scrubbed rows for offline training, newest first."""
+        query = "SELECT * FROM experiences"
+        if real_only:
+            query += " WHERE simulated = 0"
+        query += " ORDER BY created_at DESC LIMIT ?"
+        rows = self._conn.execute(query, (max(1, min(int(limit), 10000)),)).fetchall()
+        result: list[dict[str, Any]] = []
+        for row in rows:
+            try:
+                facts = json.loads(row["device_facts"])
+            except (TypeError, json.JSONDecodeError):
+                facts = {}
+            result.append(
+                {
+                    "id": row["id"],
+                    "device_facts": facts,
+                    "strategy": row["strategy"],
+                    "device_class": row["device_class"],
+                    "outcome": row["outcome"],
+                    "simulated": bool(row["simulated"]),
+                }
+            )
+        return result
+
     @staticmethod
     def _similarity(a: dict[str, Any], b: dict[str, Any]) -> float:
         keys = set(a) | set(b)

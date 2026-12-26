@@ -31,6 +31,7 @@ class ProgressState:
     """Callback and cancellation flag bound for the duration of one job."""
 
     reporter: Callable[[int, str], None] | None = None
+    event_reporter: Callable[[str, dict[str, object]], None] | None = None
     cancel_event: threading.Event = field(default_factory=threading.Event)
 
     def report(self, percent: int, message: str) -> None:
@@ -38,6 +39,15 @@ class ProgressState:
             return
         bounded = max(0, min(int(percent), 100))
         self.reporter(bounded, str(message)[:500])
+
+    def report_event(self, kind: str, payload: dict[str, object]) -> None:
+        if self.event_reporter is None:
+            return
+        try:
+            self.event_reporter(str(kind)[:64], payload)
+        except Exception:
+            # Event reporting is diagnostic and must never break a safety path.
+            return
 
     def checkpoint(self) -> None:
         if self.cancel_event.is_set():
@@ -56,6 +66,13 @@ def report_progress(percent: int, message: str) -> None:
     state = _current.get()
     if state is not None:
         state.report(percent, message)
+
+
+def report_event(kind: str, payload: dict[str, object]) -> None:
+    """Publish a structured diagnostic event for the current job, if any."""
+    state = _current.get()
+    if state is not None:
+        state.report_event(kind, payload)
 
 
 def checkpoint() -> None:

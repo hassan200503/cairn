@@ -52,6 +52,7 @@ from cairn.catalog import (
 )
 from cairn.core.errors import ConfigurationError, ProtocolError, ToolError, VerificationError
 from cairn.core.evidence import EvidenceSource
+from cairn.core.progress import cancel_requested, report_event, report_progress
 from cairn.core.tristate import Tri
 from cairn.core.verification import VerificationLevel
 from cairn.executor.executor import (
@@ -1974,15 +1975,57 @@ def _flash_now(body: dict[str, Any]) -> dict[str, object]:
         provider = create_provider(config)
     except Exception as exc:
         raise ServiceError(str(exc), status=400) from exc
-    tools = build_tools({"simulate": body.get("simulate")})
     max_steps = int(body.get("max_steps", 20) or 20)
     if max_steps < 1:
         max_steps = 1
-    loop = AgentLoop(provider, tools, limits=AgentLimits(max_steps=max_steps))
+    if max_steps > 60:
+        max_steps = 60
+    max_time_s = float(body.get("max_time_s", 300) or 300)
+    if max_time_s <= 0:
+        max_time_s = 300.0
+
+    def on_activity(event: dict[str, Any]) -> None:
+        activity = str(event.get("type", "activity"))
+        step = int(event.get("step", 0) or 0)
+        if activity == "agent_started":
+            report_progress(3, "AI session started; preparing evidence tools")
+        elif activity == "thinking":
+            report_progress(min(85, 8 + step * 6), "AI is reasoning about the next step")
+        elif activity == "assistant":
+            calls = event.get("calls") or event.get("tool_calls") or []
+            label = "AI planned the next action" if calls else "AI is forming a conclusion"
+            report_progress(min(85, 10 + step * 6), label)
+        elif activity == "tool_started":
+            report_progress(min(85, 10 + step * 6), f"Calling tool {event.get('name', '')}")
+        elif activity == "tool_finished":
+            state = "succeeded" if event.get("ok") else "failed"
+            report_progress(min(85, 12 + step * 6), f"Tool {event.get('name', '')} {state}")
+        elif activity == "agent_finished":
+            report_progress(95, "AI session finished; collecting the result")
+        report_event(activity, event)
+
+    tools = build_tools({"simulate": body.get("simulate")})
+    loop = AgentLoop(
+        provider,
+        tools,
+        limits=AgentLimits(max_steps=max_steps, max_time_s=max_time_s),
+        cancel_check=cancel_requested,
+        on_event=on_activity,
+    )
     prompt = (
         "Flash connected device now. Detect exactly one device, gather evidence, "
         "plan and simulate, then stop for operator confirmation before any real "
-        "write."
+        "write. Explain each step briefly so the operator can follow your work."
+    )
+    report_event(
+        "agent_configured",
+        {
+            "provider": config.provider,
+            "model": config.model,
+            "verification_level": "V0",
+            "simulated": body.get("simulate") not in (None, ""),
+            "note": "Model output is advisory; safety gates stay deterministic.",
+        },
     )
     result = loop.run(prompt, context=dict(body))
     return {
@@ -1990,10 +2033,16 @@ def _flash_now(body: dict[str, Any]) -> dict[str, object]:
         "steps": result.steps,
         "stopped_reason": result.stopped_reason,
         "cancelled": result.cancelled,
+        "trace": [
+            {"step": entry.step, "kind": entry.kind, "payload": entry.payload}
+            for entry in result.trace
+        ],
         "usage": {
             "input_tokens": result.usage_input_tokens,
             "output_tokens": result.usage_output_tokens,
         },
+        "verification_level": "V0",
+        "simulated": body.get("simulate") not in (None, ""),
     }
 
 

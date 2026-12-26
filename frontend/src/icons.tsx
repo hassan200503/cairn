@@ -26,7 +26,9 @@ export type IconName =
   | "play"
   | "stop"
   | "copy"
-  | "search";
+  | "search"
+  | "flash"
+  | "brain";
 
 const PATHS: Record<IconName, string[]> = {
   overview: [
@@ -102,6 +104,12 @@ const PATHS: Record<IconName, string[]> = {
   stop: ["M6 6h12v12H6z"],
   copy: ["M8 8h12v12H8z", "M4 16V4h12"],
   search: ["M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16Z", "m21 21-4.3-4.3"],
+  flash: ["M13 2 4 14h6l-1 8 9-12h-6z"],
+  brain: [
+    "M9.5 4a3.5 3.5 0 0 0-3.5 3.5v.2A3.5 3.5 0 0 0 4 11a3.5 3.5 0 0 0 1.5 2.9 3.5 3.5 0 0 0 4 5.1V4Z",
+    "M14.5 4A3.5 3.5 0 0 1 18 7.5v.2A3.5 3.5 0 0 1 20 11a3.5 3.5 0 0 1-1.5 2.9 3.5 3.5 0 0 1-4 5.1V4Z",
+    "M12 4v15",
+  ],
 };
 
 interface IconProps {

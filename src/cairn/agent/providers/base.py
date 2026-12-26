@@ -46,6 +46,7 @@ FunctionCall = ToolCall
 @dataclass(frozen=True, slots=True)
 class Completion:
     content: str = ""
+    reasoning: str = ""
     tool_calls: tuple[ToolCall, ...] = ()
     stop_reason: str = "end_turn"
     usage: Usage = field(default_factory=Usage)

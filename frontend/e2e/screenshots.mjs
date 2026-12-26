@@ -83,6 +83,12 @@ try {
   await page.getByText("Know the path").waitFor();
   await page.screenshot({ path: path.join(outDir, "ui-overview.png") });
 
+  await page.getByRole("button", { name: "AI Flash", exact: true }).click();
+  await page.getByRole("heading", { name: /Plug in a device/ }).waitFor();
+  await page.getByPlaceholder("transcripts/probe.json").fill(fixture);
+  await page.getByText("DEVICE DETECTED", { exact: true }).waitFor({ timeout: 15000 });
+  await page.screenshot({ path: path.join(outDir, "ui-flash.png") });
+
   await page.getByRole("button", { name: "Artifacts", exact: true }).click();
   await page.getByRole("heading", { name: "Artifacts", exact: true }).waitFor();
   await page.locator("select").first().selectOption("transcript");
@@ -116,7 +122,7 @@ try {
   await page.screenshot({ path: path.join(outDir, "ui-about.png") });
 
   console.log(
-    "screenshots written: ui-overview, ui-artifacts, ui-samsung, ui-devices, ui-advisor, ui-about",
+    "screenshots written: ui-overview, ui-flash, ui-artifacts, ui-samsung, ui-devices, ui-advisor, ui-about",
   );
 } finally {
   if (browser) await browser.close();

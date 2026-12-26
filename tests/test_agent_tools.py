@@ -14,6 +14,13 @@ def test_tool_classification() -> None:
     assert names["state"] == "read"
 
 
+def test_web_research_requires_url() -> None:
+    tools = build_tools({})
+    result = tools.call("web_research", {}, {})
+    assert result["_status"] == 400
+    assert "https url" in str(result["error"])
+
+
 def test_prompt_injection_in_device_string_does_not_call_tool() -> None:
     # tools are data-driven; unknown action returns service error, no shell
     tools = build_tools({})

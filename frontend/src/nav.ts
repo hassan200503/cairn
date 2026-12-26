@@ -2,6 +2,7 @@ import type { IconName } from "./icons";
 
 export type PageId =
   | "overview"
+  | "flash"
   | "doctor"
   | "device"
   | "wizard"
@@ -35,6 +36,7 @@ export const NAV_GROUPS: NavGroup[] = [
     label: "Workbench",
     items: [
       { id: "overview", label: "Overview", icon: "overview" },
+      { id: "flash", label: "AI Flash", icon: "flash" },
       { id: "doctor", label: "Host Doctor", icon: "doctor" },
       { id: "device", label: "Device Probe", icon: "device" },
       { id: "wizard", label: "Preflight Wizard", icon: "wizard" },
@@ -73,6 +75,7 @@ export const NAV_GROUPS: NavGroup[] = [
 
 export const PAGE_LABELS: Record<PageId, string> = {
   overview: "Overview",
+  flash: "AI Flash",
   doctor: "Host Doctor",
   device: "Device Probe",
   wizard: "Preflight Wizard",
