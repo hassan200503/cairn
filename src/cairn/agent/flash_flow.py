@@ -1,0 +1,523 @@
+"""Simulation-first, self-healing flash orchestration.
+
+The flow always runs the model-driven simulation phase first. A failed
+simulation is recorded as an experience, the model receives the failure as
+evidence, and the flow retries within a fixed attempt budget. A successful
+simulation records a simulated success and triggers a learning update. The real
+phase is attempted only after simulation succeeds and only through the caller's
+gated real runner; the model never receives a real-write tool in this flow.
+
+Model output stays advisory. Deterministic gates in the service layer decide
+every real write, and every result is labelled with a verification level.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from cairn.agent.learning.engine import LearningEngine, LearningReport
+from cairn.agent.learning.experience import ExperienceStore
+from cairn.agent.loop import AgentResult
+
+Emit = Callable[[str, dict[str, Any]], None]
+Progress = Callable[[int, str], None]
+CancelCheck = Callable[[], bool]
+
+_SIMULATION_TOOLS = frozenset({"execute", "samsung_execute"})
+
+
+@dataclass(slots=True)
+class SimulationOutcome:
+    success: bool
+    reason: str
+
+
+@dataclass(slots=True)
+class AttemptRecord:
+    attempt: int
+    success: bool
+    reason: str
+    steps: int
+    stopped_reason: str
+    final: str
+    trace: list[dict[str, Any]] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "attempt": self.attempt,
+            "success": self.success,
+            "reason": self.reason,
+            "steps": self.steps,
+            "stopped_reason": self.stopped_reason,
+            "final": self.final,
+        }
+
+
+@dataclass(slots=True)
+class FlashFlowResult:
+    simulated_succeeded: bool
+    attempts: list[AttemptRecord]
+    max_attempts: int
+    stopped_reason: str
+    failure_reason: str | None
+    learning: list[dict[str, Any]]
+    real_attempted: bool
+    real_succeeded: bool
+    real: dict[str, Any] | None
+    real_error: str | None
+    final: str
+    trace: list[dict[str, Any]]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "simulated_succeeded": self.simulated_succeeded,
+            "attempts": [record.to_dict() for record in self.attempts],
+            "max_attempts": self.max_attempts,
+            "stopped_reason": self.stopped_reason,
+            "failure_reason": self.failure_reason,
+            "learning": self.learning,
+            "real_attempted": self.real_attempted,
+            "real_succeeded": self.real_succeeded,
+            "real": self.real,
+            "real_error": self.real_error,
+            "final": self.final,
+            "trace": self.trace,
+        }
+
+
+def simulation_outcome(result: AgentResult) -> SimulationOutcome:
+    """Decide simulation success from deterministic tool evidence only.
+
+    The model's final text is never trusted as proof. A success exists only
+    when an ``execute`` or ``samsung_execute`` tool result reports a completed
+    simulated run with a success verdict.
+    """
+    saw_simulation_tool = False
+    last_error = ""
+    for entry in result.trace:
+        if entry.kind != "tool":
+            continue
+        payload = entry.payload
+        name = str(payload.get("name", ""))
+        if name not in _SIMULATION_TOOLS:
+            continue
+        saw_simulation_tool = True
+        status = int(payload.get("status", 0) or 0)
+        raw = payload.get("result")
+        body: Mapping[str, Any] = raw if isinstance(raw, Mapping) else {}
+        if status >= 400:
+            last_error = f"{name} returned status {status}: {body.get('error', 'unknown error')}"
+            continue
+        simulated = (
+            body.get("simulated") is True or str(body.get("mode", "")).lower() == "simulated"
+        )
+        if not simulated:
+            last_error = f"{name} did not return a simulated result"
+            continue
+        if name == "execute":
+            if body.get("completed") is True and str(body.get("verdict", "")).upper() == "TRUE":
+                return SimulationOutcome(True, "simulated fastboot execution completed")
+            last_error = (
+                f"execute did not complete: "
+                f"{body.get('reason') or body.get('error') or 'unknown reason'}"
+            )
+            continue
+        if body.get("ok") is True:
+            return SimulationOutcome(True, "simulated Samsung execution completed")
+        last_error = (
+            f"samsung_execute did not complete: "
+            f"{body.get('reason') or body.get('error') or 'unknown reason'}"
+        )
+    if not saw_simulation_tool:
+        return SimulationOutcome(
+            False,
+            "the model did not run a simulated execute tool; end-to-end simulation "
+            "requires a completed simulated execute or samsung_execute call",
+        )
+    return SimulationOutcome(False, last_error or "the simulated execution did not complete")
+
+
+def real_outcome(status: int, payload: Mapping[str, Any]) -> tuple[bool, str]:
+    if status >= 400:
+        return False, str(payload.get("error") or f"real execution failed with status {status}")
+    error = payload.get("error")
+    if isinstance(error, str) and error:
+        return False, error
+    if payload.get("executed") is False:
+        approval = payload.get("approval")
+        detail = approval.get("reasons") if isinstance(approval, Mapping) else None
+        return False, f"real execution was not approved: {detail or 'approval did not verify'}"
+    if "ok" in payload and payload.get("ok") is False:
+        return False, "real execution did not complete"
+    return True, "real execution completed"
+
+
+class FlashFlow:
+    """Run simulation attempts until success, learn each time, then gate real."""
+
+    def __init__(
+        self,
+        *,
+        run_agent: Callable[[int, str, dict[str, Any]], AgentResult],
+        real_runner: Callable[[dict[str, Any]], tuple[int, dict[str, Any]]] | None = None,
+        experience_store: ExperienceStore | None = None,
+        learning_engine: LearningEngine | None = None,
+        model_path: Path | None = None,
+        max_attempts: int = 3,
+        epochs: int = 40,
+        emit: Emit | None = None,
+        progress: Progress | None = None,
+        cancel_check: CancelCheck | None = None,
+        strategy: str = "flash_flow",
+        device_class: str | None = None,
+    ) -> None:
+        self.run_agent = run_agent
+        self.real_runner = real_runner
+        self.experience_store = experience_store
+        self.learning_engine = learning_engine
+        self.model_path = model_path
+        self.max_attempts = max(1, min(int(max_attempts), 8))
+        self.epochs = max(1, min(int(epochs), 400))
+        self.emit = emit or (lambda _kind, _payload: None)
+        self.progress = progress or (lambda _percent, _message: None)
+        self.cancel_check = cancel_check or (lambda: False)
+        self.strategy = strategy
+        self.device_class = device_class
+
+    def _event(self, kind: str, payload: dict[str, Any]) -> None:
+        try:
+            self.emit(kind, payload)
+        except Exception:
+            # Diagnostics must never break a safety path.
+            return
+
+    def _learning(
+        self, facts: dict[str, Any], outcome: str, attempt: int, *, error: str | None
+    ) -> dict[str, Any] | None:
+        if self.experience_store is None or self.learning_engine is None:
+            return None
+        try:
+            self.learning_engine.observe(
+                facts,
+                outcome,
+                simulated=True,
+                strategy=self.strategy,
+                device_class=self.device_class,
+                errors=({"attempt": attempt, "reason": error} if error else None),
+                fix=(
+                    f"simulation attempt {attempt} succeeded after retry"
+                    if outcome == "success"
+                    else None
+                ),
+            )
+            report: LearningReport = self.learning_engine.fit_and_promote(
+                epochs=self.epochs,
+                model_path=self.model_path,
+                max_training_rows=400,
+            )
+        except Exception as exc:  # learning is advisory; never fail the flow on it
+            payload = {"attempt": attempt, "ok": False, "error": f"{type(exc).__name__}: {exc}"}
+            self._event("flash_learning", payload)
+            return payload
+        payload = {"attempt": attempt, "ok": True, **report.to_dict()}
+        self._event("flash_learning", payload)
+        return payload
+
+    def _recall(self, facts: dict[str, Any]) -> dict[str, Any]:
+        cases: list[dict[str, Any]] = []
+        if self.experience_store is not None:
+            try:
+                cases = self.experience_store.recall(facts, limit=5)
+            except Exception:
+                cases = []
+        assessment: dict[str, Any] = {"model_loaded": False}
+        if self.learning_engine is not None:
+            try:
+                assessment = self.learning_engine.assess(facts)
+            except Exception:
+                assessment = {"model_loaded": False}
+        return {"cases": cases, "assessment": assessment}
+
+    @staticmethod
+    def _prompt(
+        base_prompt: str,
+        attempt: int,
+        max_attempts: int,
+        previous_failure: str | None,
+        memory: Mapping[str, Any],
+    ) -> str:
+        lines = [base_prompt.strip(), "", f"Simulation attempt {attempt} of {max_attempts}."]
+        if attempt > 1:
+            lines.append(
+                "The previous simulation attempt failed. Treat that failure as evidence: "
+                "reason about the cause, choose a different safe action, and complete the "
+                "simulation end to end."
+            )
+            if previous_failure:
+                lines.append(f"Previous failure: {previous_failure}")
+        cases = memory.get("cases") or []
+        if cases:
+            lines.append("Similar past attempts (scrubbed, advisory):")
+            for case in cases[:5]:
+                lines.append(
+                    f"- experience:{case.get('id')} outcome={case.get('outcome')} "
+                    f"simulated={case.get('simulated')} fix={case.get('fix')}"
+                )
+        assessment = memory.get("assessment") or {}
+        if assessment.get("model_loaded"):
+            lines.append(
+                "Learned model advisory success probability: "
+                f"{assessment.get('success_probability')} "
+                f"(weights {str(assessment.get('weights_sha256', ''))[:12]})."
+            )
+        lines.append(
+            "You must finish with a successful simulated execute or samsung_execute tool result. "
+            "Real writes are disabled in this phase. Report a verification level with every claim."
+        )
+        return "\n".join(lines)
+
+    def run(
+        self,
+        *,
+        base_prompt: str,
+        context: Mapping[str, Any],
+        device_facts: Mapping[str, Any],
+        real_requested: bool = False,
+        real_context: Mapping[str, Any] | None = None,
+    ) -> FlashFlowResult:
+        facts = dict(device_facts)
+        attempts: list[AttemptRecord] = []
+        learning: list[dict[str, Any]] = []
+        previous_failure: str | None = None
+        failure_reason: str | None = None
+        stopped_reason = "attempt_budget_exhausted"
+        simulated_succeeded = False
+        last_final = ""
+        last_trace: list[dict[str, Any]] = []
+        real_attempted = False
+        real_succeeded = False
+        real_payload: dict[str, Any] | None = None
+        real_error: str | None = None
+
+        self._event(
+            "flash_flow_started",
+            {
+                "max_attempts": self.max_attempts,
+                "mode": "simulation",
+                "label": "Running simulation flash",
+                "verification_level": "V0",
+                "simulated": True,
+            },
+        )
+
+        for attempt in range(1, self.max_attempts + 1):
+            if self.cancel_check():
+                stopped_reason = "cancelled"
+                break
+            self.progress(8 + (attempt - 1) * 8, f"Running simulation flash · attempt {attempt}")
+            self._event(
+                "flash_phase",
+                {
+                    "phase": "simulate",
+                    "label": "Running simulation flash",
+                    "state": "running",
+                    "attempt": attempt,
+                    "max_attempts": self.max_attempts,
+                    "mode": "simulation",
+                    "verification_level": "SIMULATED",
+                },
+            )
+            memory = self._recall(facts)
+            prompt = self._prompt(base_prompt, attempt, self.max_attempts, previous_failure, memory)
+            attempt_context = dict(context)
+            attempt_context["flash_attempt"] = attempt
+            attempt_context["previous_failure"] = previous_failure
+            attempt_context["recall"] = memory
+            result = self.run_agent(attempt, prompt, attempt_context)
+            last_final = result.final_text
+            last_trace = [
+                {"step": entry.step, "kind": entry.kind, "payload": entry.payload}
+                for entry in result.trace
+            ]
+            outcome = simulation_outcome(result)
+            record = AttemptRecord(
+                attempt=attempt,
+                success=outcome.success,
+                reason=outcome.reason,
+                steps=result.steps,
+                stopped_reason=result.stopped_reason,
+                final=result.final_text,
+                trace=last_trace,
+            )
+            attempts.append(record)
+            observed_facts = dict(facts)
+            observed_facts["attempt"] = attempt
+            outcome_name = "success" if outcome.success else "failure"
+
+            report_payload = self._learning(
+                observed_facts,
+                outcome_name,
+                attempt,
+                error=(None if outcome.success else outcome.reason),
+            )
+            if report_payload is not None:
+                learning.append(report_payload)
+
+            if outcome.success:
+                simulated_succeeded = True
+                stopped_reason = "simulation_succeeded"
+                previous_failure = None
+                failure_reason = None
+                self._event(
+                    "flash_phase",
+                    {
+                        "phase": "simulate",
+                        "label": "Simulation flash succeeded",
+                        "state": "succeeded",
+                        "attempt": attempt,
+                        "max_attempts": self.max_attempts,
+                        "mode": "simulation",
+                        "verification_level": "SIMULATED",
+                    },
+                )
+                break
+            previous_failure = (
+                f"{outcome.reason} (model stopped: {result.stopped_reason}, "
+                f"final: {result.final_text[:240]})"
+            )
+            failure_reason = outcome.reason
+            self._event(
+                "flash_retry",
+                {
+                    "attempt": attempt,
+                    "max_attempts": self.max_attempts,
+                    "reason": outcome.reason,
+                    "next_attempt": attempt + 1 if attempt < self.max_attempts else None,
+                },
+            )
+            if result.stopped_reason == "cancelled" or self.cancel_check():
+                stopped_reason = "cancelled"
+                break
+            if result.stopped_reason in {"time_budget_exhausted", "repeat_failure_limit"}:
+                stopped_reason = result.stopped_reason
+                break
+
+        if not simulated_succeeded:
+            if stopped_reason not in {"cancelled", "time_budget_exhausted", "repeat_failure_limit"}:
+                stopped_reason = "attempt_budget_exhausted"
+            self._event(
+                "flash_phase",
+                {
+                    "phase": "blocked",
+                    "label": "Simulation flash did not succeed",
+                    "state": "blocked",
+                    "attempt": len(attempts),
+                    "max_attempts": self.max_attempts,
+                    "mode": "simulation",
+                    "reason": failure_reason or stopped_reason,
+                    "verification_level": "V0",
+                },
+            )
+        else:
+            if real_requested and self.real_runner is not None:
+                if self.cancel_check():
+                    stopped_reason = "cancelled"
+                else:
+                    real_attempted = True
+                    self.progress(78, "Running real flash")
+                    self._event(
+                        "flash_phase",
+                        {
+                            "phase": "real",
+                            "label": "Running real flash",
+                            "state": "running",
+                            "attempt": len(attempts),
+                            "mode": "real",
+                            "verification_level": "V0",
+                        },
+                    )
+                    try:
+                        status, payload = self.real_runner(dict(real_context or {}))
+                        real_payload = dict(payload)
+                    except Exception as exc:
+                        status, payload = 500, {"error": f"{type(exc).__name__}: {exc}"}
+                        real_payload = dict(payload)
+                    ok, reason = real_outcome(status, payload)
+                    real_succeeded = ok
+                    if ok:
+                        stopped_reason = "real_succeeded"
+                        self.progress(96, "Real flash completed")
+                        self._event(
+                            "flash_phase",
+                            {
+                                "phase": "real",
+                                "label": "Real flash completed",
+                                "state": "succeeded",
+                                "attempt": len(attempts),
+                                "mode": "real",
+                                "verification_level": str(
+                                    real_payload.get("verification_level", "V0")
+                                ),
+                            },
+                        )
+                        self._event(
+                            "flash_real_result",
+                            {"ok": True, **real_payload},
+                        )
+                    else:
+                        real_error = reason
+                        stopped_reason = "real_blocked"
+                        self.progress(92, "Real flash blocked by a gate")
+                        self._event(
+                            "flash_phase",
+                            {
+                                "phase": "real",
+                                "label": "Real flash blocked",
+                                "state": "blocked",
+                                "attempt": len(attempts),
+                                "mode": "real",
+                                "reason": reason,
+                                "verification_level": "V0",
+                            },
+                        )
+                        self._event(
+                            "flash_real_result",
+                            {"ok": False, "error": reason, **real_payload},
+                        )
+            else:
+                stopped_reason = "real_gate_waiting"
+                self._event(
+                    "flash_phase",
+                    {
+                        "phase": "real",
+                        "label": "Ready for real flash",
+                        "state": "waiting",
+                        "attempt": len(attempts),
+                        "mode": "real",
+                        "reason": (
+                            "simulation succeeded; a real write still needs policy, the exact "
+                            "confirmation phrase, a READY/CLEARED session, a TRUE verdict, and "
+                            "an approval token"
+                        ),
+                        "verification_level": "V0",
+                    },
+                )
+
+        self.progress(100, "AI flash flow finished")
+        return FlashFlowResult(
+            simulated_succeeded=simulated_succeeded,
+            attempts=attempts,
+            max_attempts=self.max_attempts,
+            stopped_reason=stopped_reason,
+            failure_reason=failure_reason,
+            learning=learning,
+            real_attempted=real_attempted,
+            real_succeeded=real_succeeded,
+            real=real_payload,
+            real_error=real_error,
+            final=last_final,
+            trace=last_trace,
+        )

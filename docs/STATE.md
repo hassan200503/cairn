@@ -10,7 +10,7 @@ Everything here is verifiable against the repository. If a claim in this file
 cannot be checked from the code, the tests, the fixtures, or a cited source, it
 does not belong here; it belongs in [`KNOWN_UNKNOWNS.md`](KNOWN_UNKNOWNS.md).
 
-**Last updated:** 2026-12-25, after HF-0006 recorded and failure classifier hardened for the erase-userdata NACK: SM-A065F rejects `0x64/0x07` (NAND_ERASE); cairn cannot auto-remove a lock screen on this firmware via Download Mode
+**Last updated:** 2026-12-26, after the simulation-first, self-healing flash flow and the warm-started 128-feature neural network slice (ADR-050, ADR-051); previous update 2026-12-25 after HF-0006 recorded and failure classifier hardened for the erase-userdata NACK: SM-A065F rejects `0x64/0x07` (NAND_ERASE); cairn cannot auto-remove a lock screen on this firmware via Download Mode
 (ADR-041), the Samsung transfer-budget / failure-classifier slice (ADR-042),
 the source-cited knowledge-base slice (ADR-043), and the Samsung factory-reset
 (erase-userdata) slice (ADR-044, KU-037).
@@ -43,7 +43,7 @@ If it gets stale, the next model will trust it and be wrong.
 1. [`STATE.md`](STATE.md) — this file.
 2. [`SPEC_V2.md`](SPEC_V2.md) — the reviewed v2 specification.
 3. [`SAFETY_RULES.md`](SAFETY_RULES.md) — rule IDs, defaults, provenance requirements.
-4. [`DECISIONS.md`](DECISIONS.md) — architecture decision records (ADR-001 … ADR-047).
+4. [`DECISIONS.md`](DECISIONS.md) — architecture decision records (ADR-001 … ADR-051).
 5. [`KNOWN_UNKNOWNS.md`](KNOWN_UNKNOWNS.md) — everything not yet known.
 6. [`EXECUTION_PLAN.md`](EXECUTION_PLAN.md) — workstreams T01…T33.
 7. [`ROADMAP.md`](ROADMAP.md) — milestones M0…M12.
@@ -446,10 +446,13 @@ Local baseline at the time of writing:
 uv run ruff format --check .   # clean
 uv run ruff check .            # clean
 uv run mypy src                # clean
-uv run pytest -q               # 861 passed, 7 skipped
+uv run pytest -q               # 877 passed, 7 skipped
 ```
 
-The 861-passed baseline was confirmed locally on 2026-12-26 after the ADR-048/049
+The 877-passed baseline was confirmed locally on 2026-12-26 after the ADR-050/051
+simulation-first flash flow and warm-started neural network slice (9 new
+`tests/test_flash_flow.py` cases and 7 learning/tool tests). The 861-passed
+baseline was the ADR-048/049
 AI Flash live timeline and Adam learning-engine slice (8 new tests: provider
 reasoning, loop events, flash_now stream, learning engine, and web-research tool).
 The 836-passed baseline included the ADR-045..047 agent/learning/research/evolve
@@ -1018,6 +1021,54 @@ real-flashing configuration while those remain open.
 - **Verification.** Screenshot `docs/screenshots/ui-flash.png` shows the
   detection state on a synthetic transcript. Live provider calls were not made
   in this environment; provider behavior is covered with injected transports.
+
+## 11i. Simulation-first flash flow and warm-started neural network (2026-12-26, ADR-050, ADR-051)
+
+- **Flow.** `cairn.agent.flash_flow.FlashFlow` and the `flash_flow` service/job
+  endpoint always run the simulation phase first. Simulation success is
+  deterministic tool evidence only: a completed simulated `execute` with a TRUE
+  verdict, or a successful simulated `samsung_execute`. The model's final text
+  is never proof. A failed attempt is recorded as a simulated experience and
+  the next prompt carries the failure evidence plus recalled similar cases.
+  Attempts are bounded by `max_attempts`; cancellation stops between attempts.
+- **Simulation-only tool context.** During simulation, `execute`,
+  `samsung_execute`, and `samsung_wipe` force `real=false`, strip any
+  confirmation phrase, and fill missing simulation inputs from the flow
+  defaults. The model cannot request a real write in that phase.
+- **Real phase.** After simulation succeeds, the flow switches to **Running real
+  flash** only when the request sets `real=true`. The real runner calls the
+  existing gated executor (`_execute`) or Samsung path (`_samsung`); local
+  policy, the exact confirmation phrase, a READY/CLEARED session, a TRUE safety
+  verdict, and an approval token are still enforced. A refused gate reports a
+  waiting or blocked state and performs no write. Screen-lock removal is never a
+  bypass; the Samsung factory reset stays a separate explicit operator action
+  and FRP is never bypassed.
+- **Streamed labels.** `flash_flow_started`, `flash_phase`, `flash_retry`,
+  `flash_learning`, and `flash_real_result` flow through the existing job event
+  log. The Flash workbench renders a premium mode banner: **Running simulation
+  flash** (blue scan), **Simulation flash succeeded** (green), **Running real
+  flash** (amber), then real completion or a blocked state. The page also shows
+  attempt count, phase rail, retry reasons, and learning telemetry.
+- **Neural network.** `MLP` format v2 persists metadata, parameter count, and a
+  weights SHA-256 checksum; loads reject tampered weights and saves are atomic.
+  Training adds learning-rate decay and early stopping. The feature space is
+  128 dimensions with two signed hashes per token, deterministic key sorting,
+  numeric magnitude buckets, boolean indicators, and prefix tokens.
+  `LearningEngine` warm-starts from an existing model, keeps Adam state, records
+  training runs and total samples, and saves candidate weights even before
+  promotion. Promotion still requires held-out real samples above the majority
+  baseline. `learning_predict` gives the agent an advisory success estimate
+  with no authority over verdicts, approvals, or writes.
+- **UI and E2E.** `frontend/e2e/smoke.mjs` verifies both flow labels and the
+  learning card with a synthetic event stream; `docs/screenshots/ui-flash-simulation.png`
+  and `ui-flash-real.png` show the two banner states. `POST /api/devices` now
+  returns 200 with `ok=false` when fastboot is missing so device polling does
+  not spam failed requests.
+- **Checks.** `uv run ruff format --check .`, `uv run ruff check .`, `uv run mypy src`,
+  and `uv run pytest -q` (877 passed, 7 skipped) are clean; frontend build and
+  browser E2E pass. The mutation harness was not rerun because no safety-rule or
+  approval-binding logic changed. Real hardware, KU-032, live provider smoke
+  tests, and self-improvement PR automation remain open as listed in §10.
 
 ## 12. Working agreements
 

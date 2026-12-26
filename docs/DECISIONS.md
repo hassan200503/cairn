@@ -1169,3 +1169,64 @@ the gate accepts it.
 requires enough real held-out evidence and a score above the majority baseline.
 Learned output continues to rank and advise only; it never changes a safety
 verdict.
+
+## ADR-050 - Simulation-first, self-healing flash flow
+
+Date: 2026-12-26
+
+**Context.** The operator wants the AI to prove a simulated flash end to end
+before any real phase. A failed simulation should feed back into the model's
+reasoning so it can fix the cause and retry, and the screen must clearly show
+which mode is running.
+
+**Decision.** `flash_flow` is a new service operation and job kind built on a
+bounded state machine in `cairn.agent.flash_flow`. It always runs the
+simulation phase first. The model receives a simulation-only tool context:
+`execute`, `samsung_execute`, and `samsung_wipe` force `real=false` and fill
+missed simulation inputs from the flow defaults. Simulation success comes only
+from deterministic tool evidence: a completed simulated `execute` with a TRUE
+verdict or a successful simulated `samsung_execute`. The model's final text is
+never proof. A failed attempt is stored as a simulated experience with its
+error, and the next attempt prompt includes the failure evidence and recalled
+similar cases. Attempts are bounded by `max_attempts`. After every attempt the
+learning engine updates.
+
+After simulation success, the flow switches to the real phase only when the
+request asks for it. The real phase runs through the existing gated executor or
+Samsung path; local policy, the exact confirmation phrase, a READY/CLEARED
+session, a TRUE safety verdict, and a valid approval token still apply. When
+real writes are not requested or a gate refuses, the flow reports a waiting or
+blocked state and does not write. Events `flash_flow_started`, `flash_phase`,
+`flash_retry`, `flash_learning`, and `flash_real_result` stream through the
+existing job event log so the workbench shows **Running simulation flash**, then
+**Running real flash**, with attempt and learning telemetry. Screen-lock removal
+remains outside this flow: Cairn does not bypass FRP, account checks, or lock
+screens; the Samsung factory reset stays a separate explicit operator action.
+
+**Consequences.** Simulation is a real gate before the real phase, failures are
+observable and retryable, and the model still cannot authorize a write.
+
+## ADR-051 - Warm-started neural weights and richer experience features
+
+Date: 2026-12-26
+
+**Context.** The learning engine needs to keep learning efficiently instead of
+starting from random weights on every run, and its saved model must be explicit,
+verifiable, and inspectable.
+
+**Decision.** The MLP model format now stores metadata, parameter count, and a
+weights SHA-256 checksum; loading rejects tampered weights, and saving is atomic.
+Training supports learning-rate decay and early stopping. The feature space
+grows to 128 dimensions with two signed hashes per token, deterministic key
+sorting, numeric magnitude buckets, boolean indicators, and prefix tokens for
+long strings. `LearningEngine` warm-starts from an existing model file when the
+architecture matches, carries optimizer state forward, accumulates training
+runs and total samples in metadata, and saves the candidate weights even when
+the promotion gate has not yet accepted them. Promotion still needs held-out
+real samples and a score above the majority baseline. The agent receives a
+read-only `learning_predict` tool for advisory success estimates; it has no
+authority over verdicts, approvals, or writes.
+
+**Consequences.** Each learning cycle updates real persisted weights and keeps
+an auditable checksum and history, while the promotion boundary and advisory
+role stay unchanged.

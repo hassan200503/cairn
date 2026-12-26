@@ -196,6 +196,56 @@ try {
     }
   }
 
+  // AI Flash: simulation-first flow with premium mode banners (synthetic event stream).
+  const flowJob = {
+    id: "flowtest1",
+    kind: "flash_flow",
+    device_key: null,
+    state: "running",
+    created_at: new Date().toISOString(),
+    started_at: new Date().toISOString(),
+    finished_at: null,
+    progress: 60,
+    message: "Running simulation flash · attempt 1",
+    result: null,
+    error: null,
+  };
+  const flowEvents = [
+    ["flash_flow_started", { max_attempts: 3, mode: "simulation", label: "Running simulation flash", verification_level: "V0", simulated: true }],
+    ["flash_phase", { phase: "simulate", label: "Running simulation flash", state: "running", attempt: 1, max_attempts: 3, mode: "simulation", verification_level: "SIMULATED" }],
+    ["thinking", { step: 1, reasoning: "The flow supplied the simulation inputs. Run execute in simulation mode." }],
+    ["flash_learning", { attempt: 1, ok: true, promoted: false, reason: "not enough data", candidate_score: 0.8, baseline_score: 0.5, training_runs: 1, total_samples: 2, parameter_count: 9000, weights_sha256: "abc123def456" }],
+    ["flash_phase", { phase: "simulate", label: "Simulation flash succeeded", state: "succeeded", attempt: 1, max_attempts: 3, mode: "simulation", verification_level: "SIMULATED" }],
+    ["flash_phase", { phase: "real", label: "Running real flash", state: "running", attempt: 2, max_attempts: 3, mode: "real", verification_level: "V0" }],
+  ];
+  await page.route("**/api/jobs", async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    const body = route.request().postDataJSON();
+    if (body?.kind === "flash_flow") {
+      return route.fulfill({ status: 202, contentType: "application/json", body: JSON.stringify({ job: flowJob }) });
+    }
+    return route.fallback();
+  });
+  await page.route("**/api/jobs/flowtest1/events*", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "text/event-stream",
+      body: flowEvents.map(([kind, data]) => `event: ${kind}\ndata: ${JSON.stringify(data)}\n\n`).join(""),
+    }),
+  );
+  await page.route("**/api/jobs/flowtest1", (route) =>
+    route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ job: flowJob }) }),
+  );
+  await page.getByRole("button", { name: "AI Flash", exact: true }).click();
+  await page.getByRole("heading", { name: /Plug in a device/ }).waitFor();
+  await page.getByPlaceholder("transcripts/probe.json").fill(fixture);
+  await page.getByText("DEVICE DETECTED", { exact: true }).waitFor({ timeout: 15000 });
+  await page.locator(".flash-glow-button").click();
+  await page.locator(".flash-mode-banner.mode-real").waitFor({ timeout: 15000 });
+  const flashText = await page.locator(".flash-page").innerText();
+  for (const expected of ["Running simulation flash", "Running real flash", "Neural network", "Running simulation flash"])
+    if (!flashText.includes(expected)) throw new Error(`AI Flash page is missing ${expected}: ${flashText}`);
+
   await page.getByRole("button", { name: "About", exact: true }).click();
   await page.getByRole("heading", { name: "About Cairn", exact: true }).waitFor();
   await page.getByPlaceholder("SR-004").fill("SR-004");

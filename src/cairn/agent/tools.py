@@ -288,13 +288,48 @@ def build_tools(context: Mapping[str, Any] | None = None) -> ToolRegistry:
     add("budget", "Check a Samsung session budget.", "read", samsung_budget)
 
     # Write / gated execution.
+    def _simulation_defaults(
+        ctx: dict[str, Any], body: dict[str, Any], keys: tuple[str, ...]
+    ) -> None:
+        defaults = ctx.get("flow_defaults")
+        if isinstance(defaults, Mapping):
+            for key in keys:
+                if body.get(key) in (None, "") and defaults.get(key) not in (None, ""):
+                    body[key] = defaults[key]
+
+    def _force_simulation(
+        ctx: dict[str, Any], body: dict[str, Any], keys: tuple[str, ...]
+    ) -> dict[str, Any] | None:
+        if not ctx.get("simulation_only"):
+            return None
+        body["real"] = False
+        body.pop("confirmation", None)
+        _simulation_defaults(ctx, body, keys)
+        if not body.get("simulate") and not body.get("plan"):
+            return {
+                "_status": 400,
+                "error": (
+                    "the simulation phase needs a simulate transcript or a Samsung plan; "
+                    "the model cannot run a real write in this phase"
+                ),
+            }
+        return None
+
     def execute_tool(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
         body = _read_body(args)
+        blocked = _force_simulation(
+            ctx,
+            body,
+            ("simulate", "package", "index", "state", "token", "key", "journal", "staging_dir"),
+        )
+        if blocked is not None:
+            return blocked
         return _service(ctx, "POST", "execute", body)
 
     add(
         "execute",
-        "Execute a plan through the simulator or gated real transport.",
+        "Execute a plan through the simulator or gated real transport. During the simulation "
+        "phase real execution is forced off and simulate inputs are filled from the flow.",
         "write",
         execute_tool,
     )
@@ -302,6 +337,13 @@ def build_tools(context: Mapping[str, Any] | None = None) -> ToolRegistry:
     def samsung_execute(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
         body = _read_body(args)
         body.setdefault("action", "execute")
+        blocked = _force_simulation(
+            ctx,
+            body,
+            ("plan", "pit", "consent", "device_model", "device_binary_floor", "already_flashed"),
+        )
+        if blocked is not None:
+            return blocked
         return _service(ctx, "POST", "samsung", body)
 
     add("samsung_execute", "Execute a Samsung plan.", "write", samsung_execute)
@@ -309,6 +351,13 @@ def build_tools(context: Mapping[str, Any] | None = None) -> ToolRegistry:
     def samsung_wipe(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
         body = _read_body(args)
         body.setdefault("action", "wipe")
+        blocked = _force_simulation(
+            ctx,
+            body,
+            ("plan", "pit", "consent", "device_model", "device_binary_floor"),
+        )
+        if blocked is not None:
+            return blocked
         return _service(ctx, "POST", "samsung", body)
 
     add("samsung_wipe", "Wipe a Samsung device (gated).", "write", samsung_wipe)
@@ -333,13 +382,47 @@ def build_tools(context: Mapping[str, Any] | None = None) -> ToolRegistry:
         store = ctx.get("experience_store")
         if store is None:
             return {"_status": 200, "cases": [], "note": "experience store not configured"}
-        return {"_status": 200, "cases": store.recall(args)}
+        facts = args.get("facts")
+        query = (
+            facts if isinstance(facts, Mapping) else {k: v for k, v in args.items() if k != "limit"}
+        )
+        limit = args.get("limit", 5)
+        try:
+            bounded = max(1, min(int(limit), 20))
+        except (TypeError, ValueError):
+            bounded = 5
+        return {"_status": 200, "cases": store.recall(query, limit=bounded)}
 
     add(
         "recall_experience",
         "Recall similar past attempts from the experience store.",
         "read",
         recall_experience,
+    )
+
+    def learning_predict(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+        engine = ctx.get("learning_engine")
+        if engine is None:
+            return {
+                "_status": 200,
+                "model_loaded": False,
+                "note": "learning engine not configured for this session",
+                "advisory_only": True,
+            }
+        facts = args.get("facts")
+        query = (
+            facts if isinstance(facts, Mapping) else {k: v for k, v in args.items() if k != "facts"}
+        )
+        assessment: dict[str, Any] = dict(engine.assess(query))
+        assessment["_status"] = 200
+        return assessment
+
+    add(
+        "learning_predict",
+        "Ask the learned model for an advisory success probability for device facts. "
+        "The result never changes safety rules or approvals.",
+        "read",
+        learning_predict,
     )
 
     def web_research(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:

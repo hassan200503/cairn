@@ -2,6 +2,8 @@ import json
 import tempfile
 from pathlib import Path
 
+import pytest
+
 from cairn.agent.learning.engine import LearningEngine, extract_features
 from cairn.agent.learning.estimates import BayesianEstimator
 from cairn.agent.learning.experience import ExperienceStore
@@ -108,3 +110,73 @@ def test_promotion_refuses_small_or_worse() -> None:
     assert not worse.promoted
     better = evaluate_promotion(candidate_score=0.8, baseline_score=0.5, real_samples=50)
     assert better.promoted
+
+
+def test_mlp_persists_metadata_weights_and_rejects_tamper(tmp_path: Path) -> None:
+    model = MLP([2, 4, 1], seed=4, learning_rate=0.05, optimizer="adam")
+    model.metadata = {"training_runs": 2, "total_samples": 12}
+    model.train([[0.0, 1.0], [1.0, 0.0]], [[1.0], [0.0]], epochs=5, lr_decay=0.9, patience=10)
+    path = tmp_path / "model.json"
+    model.save(path)
+    loaded = MLP.load(path)
+    assert loaded.metadata == {"training_runs": 2, "total_samples": 12}
+    assert loaded.parameter_count() == model.parameter_count()
+    assert loaded.weights_sha256() == model.weights_sha256()
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["weights"][0][0][0] += 1.0
+    tampered = tmp_path / "tampered.json"
+    tampered.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(ValueError, match="checksum"):
+        MLP.load(tampered)
+
+
+def test_mlp_learning_rate_decay_and_early_stopping() -> None:
+    xs = [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]]
+    ys = [[0.0], [1.0], [1.0], [0.0]]
+    model = MLP([2, 6, 1], seed=3, learning_rate=0.05, activation="tanh")
+    losses = model.train(xs, ys, epochs=120, lr_decay=0.98, patience=4)
+    assert 1 <= len(losses) <= 120
+    assert losses[-1] <= losses[0]
+
+
+def test_extract_features_is_order_independent_and_uses_numeric_buckets() -> None:
+    first = extract_features({"product": "A06", "battery": 4301, "unlocked": True})
+    second = extract_features({"unlocked": True, "battery": 4301, "product": "a06"})
+    assert first == second
+    assert len(first) == 128
+    assert extract_features({"battery": 5}) != extract_features({"battery": 50000})
+
+
+def test_learning_engine_warm_starts_and_accumulates_history(tmp_path: Path) -> None:
+    with ExperienceStore(tmp_path / "exp.sqlite3") as store:
+        for index in range(12):
+            store.add(
+                device_facts={"product": "a06" if index % 2 else "b13", "bootloader": "locked"},
+                outcome="success" if index % 2 else "failure",
+                simulated=True,
+                strategy="flash_flow",
+                device_class="a06",
+            )
+        model_path = tmp_path / "model.json"
+        first = LearningEngine(store, seed=2).fit_and_promote(
+            epochs=3, model_path=model_path, save_candidate=True
+        )
+        assert first.training_runs == 1
+        assert first.total_samples == 12
+        assert first.candidate_saved is True
+        assert first.parameter_count > 1000
+        assert model_path.exists()
+        assert first.weights_sha256 is not None
+        second = LearningEngine(store, seed=2).fit_and_promote(
+            epochs=3, model_path=model_path, save_candidate=True
+        )
+        assert second.training_runs == 2
+        assert second.total_samples == 24
+        assert second.weights_sha256 != first.weights_sha256
+        loaded = LearningEngine(store, seed=2)
+        loaded.load_model(model_path)
+        assessment = loaded.assess({"product": "a06"})
+        assert assessment["model_loaded"] is True
+        assert assessment["advisory_only"] is True
+        assert 0.0 <= assessment["success_probability"] <= 1.0
+        assert assessment["metadata"]["training_runs"] == 2

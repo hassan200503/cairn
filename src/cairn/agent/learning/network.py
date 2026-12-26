@@ -9,17 +9,20 @@ standard-library only.
 
 from __future__ import annotations
 
+import hashlib
 import itertools
 import json
 import math
 import random
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 _RELU_SLOPE = 0.01
 _ADAM_BETA1 = 0.9
 _ADAM_BETA2 = 0.999
 _ADAM_EPS = 1e-8
+MODEL_FORMAT_VERSION = 2
 
 
 def _sigmoid(value: float) -> float:
@@ -99,6 +102,7 @@ class MLP:
                 [[rng.uniform(-scale, scale) for _ in range(left)] for _ in range(right)]
             )
             self.biases.append([0.01 for _ in range(right)])
+        self.metadata: dict[str, Any] = {}
         self._step = 0
         self._m_weights: list[list[list[float]]] = [
             [[0.0 for _ in row] for row in layer] for layer in self.weights
@@ -139,6 +143,21 @@ class MLP:
     def predict(self, inputs: list[float]) -> list[float]:
         activations, _ = self.forward(inputs)
         return list(activations[-1])
+
+    def parameter_count(self) -> int:
+        """Total number of trainable scalar weights and biases."""
+        weights = sum(len(row) for layer in self.weights for row in layer)
+        biases = sum(len(layer) for layer in self.biases)
+        return weights + biases
+
+    def weights_sha256(self) -> str:
+        """Deterministic digest of the live weights (used in reports and promotion)."""
+        payload = json.dumps(
+            {"weights": self.weights, "biases": self.biases},
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
     def _backprop(
         self,
@@ -266,23 +285,43 @@ class MLP:
         learning_rate: float | None = None,
         shuffle: bool = True,
         seed: int | None = None,
+        lr_decay: float = 1.0,
+        patience: int | None = None,
+        min_delta: float = 1e-7,
     ) -> list[float]:
         if len(xs) != len(ys):
             raise ValueError("xs and ys must have the same length")
         if epochs < 1:
             raise ValueError("epochs must be positive")
+        if not (0.0 < lr_decay <= 1.0):
+            raise ValueError("lr_decay must be in (0, 1]")
+        if patience is not None and patience < 1:
+            raise ValueError("patience must be at least 1")
         losses: list[float] = []
         order = list(range(len(xs)))
         rng = random.Random(self.seed if seed is None else seed)  # noqa: S311
-        for _ in range(epochs):
+        base_lr = self.learning_rate if learning_rate is None else learning_rate
+        best_loss = math.inf
+        stale_epochs = 0
+        for epoch in range(epochs):
             if shuffle:
                 rng.shuffle(order)
+            epoch_lr = base_lr * (lr_decay**epoch)
             epoch_loss = 0.0
             for index in order:
                 epoch_loss += self.train_one(
-                    list(xs[index]), list(ys[index]), learning_rate=learning_rate
+                    list(xs[index]), list(ys[index]), learning_rate=epoch_lr
                 )
-            losses.append(epoch_loss / max(1, len(xs)))
+            mean_loss = epoch_loss / max(1, len(xs))
+            losses.append(mean_loss)
+            if patience is not None:
+                if mean_loss < best_loss - min_delta:
+                    best_loss = mean_loss
+                    stale_epochs = 0
+                else:
+                    stale_epochs += 1
+                    if stale_epochs >= patience:
+                        break
         return losses
 
     def evaluate(self, xs: Sequence[Sequence[float]], ys: Sequence[Sequence[float]]) -> float:
@@ -304,6 +343,7 @@ class MLP:
 
     def save(self, path: str | Path) -> None:
         payload = {
+            "format": MODEL_FORMAT_VERSION,
             "layer_sizes": self.layer_sizes,
             "seed": self.seed,
             "learning_rate": self.learning_rate,
@@ -315,20 +355,30 @@ class MLP:
             "eps": self.eps,
             "clip_norm": self.clip_norm,
             "step": self._step,
+            "metadata": self.metadata,
             "weights": self.weights,
             "biases": self.biases,
             "m_weights": self._m_weights,
             "v_weights": self._v_weights,
             "m_biases": self._m_biases,
             "v_biases": self._v_biases,
+            "parameter_count": self.parameter_count(),
+            "weights_sha256": self.weights_sha256(),
         }
-        Path(path).write_text(json.dumps(payload, sort_keys=True, indent=2), encoding="utf-8")
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temporary = target.with_name(target.name + ".tmp")
+        temporary.write_text(json.dumps(payload, sort_keys=True, indent=2), encoding="utf-8")
+        temporary.replace(target)
 
     @classmethod
     def load(cls, path: str | Path) -> MLP:
         payload = json.loads(Path(path).read_text(encoding="utf-8"))
+        if not isinstance(payload, dict):
+            raise ValueError("model file must contain a JSON object")
+        layer_sizes = list(payload["layer_sizes"])
         model = cls(
-            list(payload["layer_sizes"]),
+            layer_sizes,
             seed=int(payload["seed"]),
             learning_rate=float(payload["learning_rate"]),
             activation=str(payload["activation"]),
@@ -341,14 +391,30 @@ class MLP:
                 None if payload.get("clip_norm") is None else float(payload.get("clip_norm", 5.0))
             ),
         )
-        model.weights = payload["weights"]
-        model.biases = payload["biases"]
+        weights = payload["weights"]
+        biases = payload["biases"]
+        if not isinstance(weights, list) or not isinstance(biases, list):
+            raise ValueError("model weights and biases must be lists")
+        if len(weights) != len(layer_sizes) - 1 or len(biases) != len(layer_sizes) - 1:
+            raise ValueError("model layer count does not match layer_sizes")
+        for index, (left, right) in enumerate(itertools.pairwise(layer_sizes)):
+            if len(weights[index]) != right or len(biases[index]) != right:
+                raise ValueError(f"model layer {index} neuron count does not match layer_sizes")
+            if any(len(row) != left for row in weights[index]):
+                raise ValueError(f"model layer {index} input width does not match layer_sizes")
+        model.weights = weights
+        model.biases = biases
         model._step = int(payload.get("step", 0))
+        metadata = payload.get("metadata")
+        model.metadata = dict(metadata) if isinstance(metadata, dict) else {}
         if "m_weights" in payload:
             model._m_weights = payload["m_weights"]
             model._v_weights = payload["v_weights"]
             model._m_biases = payload["m_biases"]
             model._v_biases = payload["v_biases"]
+        recorded = payload.get("weights_sha256")
+        if isinstance(recorded, str) and recorded != model.weights_sha256():
+            raise ValueError("model weights do not match the recorded checksum")
         return model
 
     def numerical_gradient(

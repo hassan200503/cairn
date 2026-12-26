@@ -266,11 +266,17 @@ cairn ui
 ```
 
 Plug in one Fastboot device. When Cairn detects it, the green **Device detected
-— start AI flash** action glows. Starting it queues `flash_now`; the session
-screen streams each model thought, plan, tool call, tool result, progress step,
-and final conclusion. Real writes still stop for the exact operator confirmation
-and the existing deterministic gates. For a demo without hardware, enter a
-scrubbed transcript path in the demo field; the page labels it `SIMULATED`.
+— start AI flash** action glows. Starting it queues `flash_flow`, which always
+runs the simulation end to end first (ADR-050). The mode banner clearly shows
+**Running simulation flash**. A failed simulation is fed back to the model as
+evidence; it reasons, fixes, and retries within the bounded attempt budget. Each
+attempt updates the neural network weights (ADR-051), and the page shows the
+held-out score, training runs, parameters, and weights checksum. After a
+successful simulation the banner switches to **Running real flash** only when
+the real-write gate is requested and satisfied. Real writes still stop for local
+policy, the exact operator confirmation, a TRUE verdict, a READY/CLEARED
+session, and an approval token. For a demo without hardware, enter a scrubbed
+transcript path in the demo field; the page labels it `SIMULATED`.
 
 A read-only CLI tour:
 

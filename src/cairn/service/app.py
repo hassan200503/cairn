@@ -1204,7 +1204,21 @@ def _sessions(body: dict[str, Any]) -> dict[str, object]:
 
 
 def _devices(body: dict[str, Any]) -> dict[str, object]:
-    client, tool, simulated = _prepared_client(body)
+    try:
+        client, tool, simulated = _prepared_client(body)
+    except ServiceError as exc:
+        # The workbench polls device presence; a missing tool is an ordinary
+        # "no device seen yet" state, not a failed request.
+        if exc.status != 400:
+            raise
+        return {
+            "simulated": body.get("simulate") not in (None, ""),
+            "tool": None,
+            "ok": False,
+            "detail": str(exc),
+            "devices": [],
+            "raw_serials_returned": False,
+        }
     result = client.devices()
     devices: list[dict[str, object]] = []
     if result.ok:
@@ -2046,6 +2060,234 @@ def _flash_now(body: dict[str, Any]) -> dict[str, object]:
     }
 
 
+def _learning_paths(artifacts: ArtifactStore | None) -> tuple[Path, Path]:
+    if artifacts is not None:
+        base = artifacts.state_dir
+    else:
+        configured = os.environ.get("CAIRN_STATE_DIR")
+        base = Path(configured) if configured else Path.home() / ".cairn"
+    root = base / "agent" / "learning"
+    root.mkdir(parents=True, exist_ok=True)
+    return root / "experiences.sqlite3", root / "model.json"
+
+
+def _flash_flow(
+    body: dict[str, Any],
+    artifacts: ArtifactStore | None,
+    policy: RealExecutionPolicy | None,
+) -> dict[str, object]:
+    """Simulation-first, self-healing flow with learning and a gated real phase."""
+    from cairn.agent.flash_flow import FlashFlow
+    from cairn.agent.learning.engine import LearningEngine
+    from cairn.agent.learning.experience import ExperienceStore
+    from cairn.agent.loop import AgentLimits, AgentLoop
+    from cairn.agent.providers import ProviderConfig, create_provider
+    from cairn.agent.tools import build_tools
+
+    config = ProviderConfig.from_env()
+    if not config.enabled:
+        raise ServiceError("agent model is not configured (CAIRN_AGENT_MODEL)", status=400)
+    try:
+        provider = create_provider(config)
+    except Exception as exc:
+        raise ServiceError(str(exc), status=400) from exc
+
+    max_attempts = int(body.get("max_attempts", 3) or 3)
+    max_attempts = max(1, min(max_attempts, 8))
+    max_steps = int(body.get("max_steps", 20) or 20)
+    max_steps = max(1, min(max_steps, 60))
+    epochs = int(body.get("epochs", 40) or 40)
+    epochs = max(1, min(epochs, 300))
+    max_time_s = float(body.get("max_time_s", 300) or 300)
+    if max_time_s <= 0:
+        max_time_s = 300.0
+
+    store: ExperienceStore | None = None
+    engine: LearningEngine | None = None
+    model_path: Path | None = None
+    try:
+        experience_path, model_path = _learning_paths(artifacts)
+        store = ExperienceStore(experience_path)
+        engine = LearningEngine(store)
+    except Exception:
+        store = None
+        engine = None
+
+    defs_keys = (
+        "simulate",
+        "package",
+        "index",
+        "state",
+        "token",
+        "key",
+        "journal",
+        "staging_dir",
+        "plan",
+        "pit",
+        "consent",
+        "device_model",
+        "device_binary_floor",
+        "already_flashed",
+    )
+    flow_defaults = {key: body[key] for key in defs_keys if body.get(key) not in (None, "")}
+    simulation_context = dict(body)
+    simulation_context.update(
+        {
+            "simulation_only": True,
+            "flow_defaults": flow_defaults,
+            "experience_store": store,
+            "learning_engine": engine,
+            "artifacts": artifacts,
+            "policy": policy,
+        }
+    )
+
+    def emit(kind: str, payload: dict[str, Any]) -> None:
+        report_event(kind, payload)
+
+    def progress(percent: int, message: str) -> None:
+        report_progress(percent, message)
+
+    def run_agent(attempt: int, prompt: str, context: dict[str, Any]) -> Any:
+        tools = build_tools(context)
+
+        def on_activity(event: dict[str, Any]) -> None:
+            activity = str(event.get("type", "activity"))
+            step = int(event.get("step", 0) or 0)
+            enriched = dict(event)
+            enriched["attempt"] = attempt
+            enriched["phase"] = "simulate"
+            enriched["mode"] = "simulation"
+            if activity == "agent_started":
+                report_progress(
+                    min(70, 10 + attempt * 5), f"Running simulation flash · attempt {attempt}"
+                )
+            elif activity == "thinking":
+                report_progress(
+                    min(70, 12 + attempt * 5 + step), "AI is reasoning about the simulation"
+                )
+            elif activity == "assistant":
+                calls = event.get("calls") or event.get("tool_calls") or []
+                label = "AI planned the next action" if calls else "AI is forming a conclusion"
+                report_progress(min(70, 14 + attempt * 5 + step), label)
+            elif activity == "tool_started":
+                report_progress(
+                    min(70, 14 + attempt * 5 + step), f"Calling tool {event.get('name', '')}"
+                )
+            elif activity == "tool_finished":
+                state = "succeeded" if event.get("ok") else "failed"
+                report_progress(
+                    min(70, 16 + attempt * 5 + step), f"Tool {event.get('name', '')} {state}"
+                )
+            report_event(activity, enriched)
+
+        loop = AgentLoop(
+            provider,
+            tools,
+            limits=AgentLimits(max_steps=max_steps, max_time_s=max_time_s),
+            cancel_check=cancel_requested,
+            on_event=on_activity,
+        )
+        return loop.run(prompt, context=context)
+
+    real_requested = bool(body.get("real"))
+
+    def run_real(real_body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        platform_name = str(body.get("platform") or "").strip().lower()
+        if not platform_name:
+            platform_name = (
+                "samsung" if body.get("plan") and not body.get("package") else "fastboot"
+            )
+        request = dict(body)
+        request.pop("simulate", None)
+        request["real"] = True
+        try:
+            if platform_name == "samsung":
+                action = str(body.get("samsung_action") or "execute")
+                payload = _samsung({**request, "action": action}, artifacts, policy)
+                return 200, dict(payload)
+            payload = _execute(request, policy)
+            return 200, dict(payload)
+        except ServiceError as exc:
+            return exc.status, {"error": str(exc)}
+        except Exception as exc:
+            return 500, {"error": f"{type(exc).__name__}: {exc}"}
+
+    safe_simulate = body.get("simulate")
+    simulate_name = Path(str(safe_simulate)).name if safe_simulate not in (None, "") else None
+    platform_label = str(body.get("platform") or "fastboot").lower()
+    device_facts: dict[str, Any] = {
+        "platform": platform_label,
+        "strategy": "samsung" if platform_label == "samsung" else "fastboot",
+        "simulate_file": simulate_name,
+        "has_simulate": bool(safe_simulate),
+        "has_package": bool(body.get("package")),
+        "has_session": bool(body.get("state")),
+        "has_approval_material": bool(body.get("token") and body.get("key")),
+        "has_samsung_plan": bool(body.get("plan")),
+        "max_attempts": max_attempts,
+    }
+    for key in ("product", "device_class", "device_model"):
+        if isinstance(body.get(key), str) and body[key].strip():
+            device_facts[key] = body[key].strip().lower()
+
+    prompt = (
+        "Complete a simulated Android flash end to end. Work like a careful engineer: "
+        "inspect state and evidence, then call execute (or samsung_execute for a "
+        "Samsung plan) to run the simulation. You may call execute with empty "
+        "arguments during simulation; the flow supplies the configured transcript, "
+        "package, index, session, and approval paths and forces real execution off. "
+        "If a tool fails, treat the error as evidence, reason about the cause, and "
+        "choose a different safe action so the simulation completes. Do not attempt "
+        "any real write. State a verification level with every claim."
+    )
+
+    flow = FlashFlow(
+        run_agent=run_agent,
+        real_runner=run_real,
+        experience_store=store,
+        learning_engine=engine,
+        model_path=model_path,
+        max_attempts=max_attempts,
+        epochs=epochs,
+        emit=emit,
+        progress=progress,
+        cancel_check=cancel_requested,
+        strategy="samsung" if platform_label == "samsung" else "fastboot",
+        device_class=(
+            device_facts.get("device_class")
+            or device_facts.get("device_model")
+            or device_facts.get("product")
+        ),
+    )
+    try:
+        result = flow.run(
+            base_prompt=prompt,
+            context=simulation_context,
+            device_facts=device_facts,
+            real_requested=real_requested,
+            real_context=body,
+        )
+    finally:
+        if store is not None:
+            store.close()
+
+    mode = (
+        "real"
+        if result.real_succeeded
+        else ("simulation" if result.simulated_succeeded else "blocked")
+    )
+    return result.to_dict() | {
+        "mode": mode,
+        "model": config.model,
+        "provider": config.provider,
+        "advisory_only": True,
+        "verification_level": "V0",
+        "simulated": not result.real_succeeded,
+        "learning_model_path": str(model_path) if model_path is not None else None,
+    }
+
+
 # ---------------------------------------------------------------- dispatch
 
 _ENDPOINTS: dict[tuple[str, str], Callable[[dict[str, Any]], dict[str, object]]] = {
@@ -2096,6 +2338,11 @@ def dispatch(
         def handler(_body: dict[str, Any]) -> dict[str, object]:
             return _samsung(_body, artifacts, policy)
 
+    elif (method, name) == ("POST", "flash_flow"):
+
+        def handler(_body: dict[str, Any]) -> dict[str, object]:
+            return _flash_flow(_body, artifacts, policy)
+
     elif (method, name) == ("POST", "policy"):
 
         def handler(_body: dict[str, Any]) -> dict[str, object]:
@@ -2119,7 +2366,7 @@ def dispatch(
 # ---------------------------------------------------------------- jobs
 
 JOB_KINDS: frozenset[str] = frozenset(
-    {"doctor", "probe", "plan", "wizard", "execute", "samsung", "flash_now"}
+    {"doctor", "probe", "plan", "wizard", "execute", "samsung", "flash_now", "flash_flow"}
 )
 
 

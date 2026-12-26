@@ -83,11 +83,79 @@ try {
   await page.getByText("Know the path").waitFor();
   await page.screenshot({ path: path.join(outDir, "ui-overview.png") });
 
+  const mockFlow = async (target, jobId, events) => {
+    const job = {
+      id: jobId,
+      kind: "flash_flow",
+      device_key: null,
+      state: "running",
+      created_at: new Date().toISOString(),
+      started_at: new Date().toISOString(),
+      finished_at: null,
+      progress: 55,
+      message: "Running simulation flash · attempt 1",
+      result: null,
+      error: null,
+    };
+    await target.route("**/api/jobs", async (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      const body = route.request().postDataJSON();
+      if (body?.kind === "flash_flow") {
+        return route.fulfill({ status: 202, contentType: "application/json", body: JSON.stringify({ job }) });
+      }
+      return route.fallback();
+    });
+    await target.route(`**/api/jobs/${jobId}/events*`, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "text/event-stream",
+        body: events.map(([kind, data]) => `event: ${kind}\ndata: ${JSON.stringify(data)}\n\n`).join(""),
+      }),
+    );
+    await target.route(`**/api/jobs/${jobId}`, (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ job }) }),
+    );
+  };
+
   await page.getByRole("button", { name: "AI Flash", exact: true }).click();
   await page.getByRole("heading", { name: /Plug in a device/ }).waitFor();
   await page.getByPlaceholder("transcripts/probe.json").fill(fixture);
   await page.getByText("DEVICE DETECTED", { exact: true }).waitFor({ timeout: 15000 });
   await page.screenshot({ path: path.join(outDir, "ui-flash.png") });
+
+  await mockFlow(page, "shots-sim", [
+    ["flash_flow_started", { max_attempts: 3, mode: "simulation", label: "Running simulation flash", verification_level: "V0", simulated: true }],
+    ["flash_phase", { phase: "simulate", label: "Running simulation flash", state: "running", attempt: 1, max_attempts: 3, mode: "simulation", verification_level: "SIMULATED" }],
+    ["thinking", { step: 1, reasoning: "The flow supplied the simulation inputs. Run execute in simulation mode." }],
+    ["flash_learning", { attempt: 1, ok: true, promoted: false, reason: "not enough data", candidate_score: 0.8, baseline_score: 0.5, training_runs: 1, total_samples: 2, parameter_count: 9000, weights_sha256: "abc123def456" }],
+  ]);
+  await page.locator(".flash-glow-button").click();
+  await page.locator(".flash-mode-banner.mode-sim").waitFor({ timeout: 15000 });
+  await page.locator(".flash-mode-banner").scrollIntoViewIfNeeded();
+  await page.waitForTimeout(700);
+  await page.screenshot({ path: path.join(outDir, "ui-flash-simulation.png") });
+
+  const page2 = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+  await page2.goto(url, { waitUntil: "networkidle" });
+  await page2.getByRole("button", { name: "AI Flash", exact: true }).click();
+  await page2.getByRole("heading", { name: /Plug in a device/ }).waitFor();
+  await page2.getByPlaceholder("transcripts/probe.json").fill(fixture);
+  await page2.getByText("DEVICE DETECTED", { exact: true }).waitFor({ timeout: 15000 });
+  await mockFlow(page2, "shots-real", [
+    ["flash_flow_started", { max_attempts: 3, mode: "simulation", label: "Running simulation flash", verification_level: "V0", simulated: true }],
+    ["flash_phase", { phase: "simulate", label: "Running simulation flash", state: "running", attempt: 1, max_attempts: 3, mode: "simulation", verification_level: "SIMULATED" }],
+    ["flash_retry", { attempt: 1, max_attempts: 3, reason: "execute returned status 409: session is not READY", next_attempt: 2 }],
+    ["thinking", { step: 2, reasoning: "The session was not ready. Retry with the supplied session and finish the simulation." }],
+    ["flash_learning", { attempt: 2, ok: true, promoted: false, reason: "not enough data", candidate_score: 0.9, baseline_score: 0.5, training_runs: 2, total_samples: 4, parameter_count: 10880, weights_sha256: "f9e8d7c6b5a4" }],
+    ["flash_phase", { phase: "simulate", label: "Simulation flash succeeded", state: "succeeded", attempt: 2, max_attempts: 3, mode: "simulation", verification_level: "SIMULATED" }],
+    ["flash_phase", { phase: "real", label: "Running real flash", state: "running", attempt: 2, max_attempts: 3, mode: "real", verification_level: "V0" }],
+  ]);
+  await page2.locator(".flash-glow-button").click();
+  await page2.locator(".flash-mode-banner.mode-real").waitFor({ timeout: 15000 });
+  await page2.locator(".flash-mode-banner").scrollIntoViewIfNeeded();
+  await page2.waitForTimeout(700);
+  await page2.screenshot({ path: path.join(outDir, "ui-flash-real.png") });
+  await page2.close();
 
   await page.getByRole("button", { name: "Artifacts", exact: true }).click();
   await page.getByRole("heading", { name: "Artifacts", exact: true }).waitFor();
@@ -122,7 +190,7 @@ try {
   await page.screenshot({ path: path.join(outDir, "ui-about.png") });
 
   console.log(
-    "screenshots written: ui-overview, ui-flash, ui-artifacts, ui-samsung, ui-devices, ui-advisor, ui-about",
+    "screenshots written: ui-overview, ui-flash, ui-flash-simulation, ui-flash-real, ui-artifacts, ui-samsung, ui-devices, ui-advisor, ui-about",
   );
 } finally {
   if (browser) await browser.close();
