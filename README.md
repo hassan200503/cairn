@@ -25,9 +25,9 @@ loopback-only React workbench, and a per-user Windows installer.
 <p align="center">
   <img src="docs/screenshots/ui-overview.png" alt="Cairn Workbench overview with one-click demo preflight" width="900">
 </p>
-<p align="center"><em>The Cairn Workbench v0.3.3 with the one-click synthetic demo preflight (simulator-only by default).</em></p>
+<p align="center"><em>The Cairn Workbench v0.3.4 with the one-click synthetic demo preflight (simulator-only by default).</em></p>
 
-**Current release: v0.3.3 (alpha), plus the AI Flash simulation-first flow,
+**Current release: v0.3.4 (alpha), plus the AI Flash simulation-first flow,
 live agent timeline, persistent neural learning, provider reasoning, browser
 e2e, and the Samsung/KU-037 slices.** The preflight → plan → safety gate →
 approve → journaled execute pipeline is implemented and tested, as are the
@@ -88,7 +88,7 @@ Cairn has a complete, tested simulator workflow and explicit, gated paths for re
 hardware. Full deployment as a supported real-device flashing product is
 intentionally gated on the items below.
 
-| Area | State in v0.3.3 | What remains before full deployment |
+| Area | State in v0.3.4 | What remains before full deployment |
 | --- | --- | --- |
 | Local desktop workbench and demo | Ready for evaluation on PC/laptop; simulator-only by default, with uploads, approvals, devices, Samsung flow, job progress/cancel, AI Flash simulation-first flow with live model timeline and persistent neural learning, advisory AI explainer, and an opt-in real path gated by local policy (ADR-037..051) | Supported real flashing still waits on the safety gates; no mobile app is planned |
 | AI Flash and learning | Simulation-first, self-healing flow with a mode banner, retry evidence, warm-started real weights, checksums, and held-out promotion gate (ADR-048..051) | Live provider smoke test, real hardware run, and self-improvement PR/release automation remain open |

@@ -6,6 +6,60 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-26
+
+### Added
+
+- AI agent layer (`cairn.agent`, ADR-045..047): Claude, OpenAI, and DeepSeek
+  providers configured with `CAIRN_AGENT_PROVIDER`, `CAIRN_AGENT_MODEL`,
+  `CAIRN_AGENT_API_KEY`, and `CAIRN_AGENT_BASE_URL`; a registered tool list that
+  calls `cairn.service.app.dispatch` (no shell tool, no duplicated safety
+  logic); a bounded agent loop with step, time, repeat-failure, and cancellation
+  limits; `cairn flash-now` and the `flash_now` job kind; a scrubbed SQLite
+  experience store with provenance and separate simulated/real records; public
+  HTTPS-only web research with private-address blocking and citation; and the
+  bounded `cairn.evolve` policy and dry-run runner (ADR-047). The model stays
+  advisory: it cannot set verdicts, overrides, consent, or real execution.
+- AI Flash workbench and live agent timeline (ADR-048): job progress carries a
+  structured event reporter, so the append-only job event log and SSE stream
+  carry `agent_configured`, `agent_started`, `thinking`, `assistant`,
+  `tool_started`, `tool_finished`, and `agent_finished`; provider reasoning
+  (`reasoning_content` / `reasoning` for OpenAI-compatible APIs, `thinking`
+  blocks for Claude) streams into the timeline; the new Flash page polls the
+  read-only devices endpoint, shows a glowing action only when exactly one
+  device is detected, and labels transcript demos SIMULATED.
+- Simulation-first, self-healing flash flow (ADR-050): `cairn.agent.flash_flow`
+  and the `flash_flow` service/job endpoint always run the simulation phase
+  first. Simulation success is deterministic tool evidence only (a completed
+  simulated `execute` with a TRUE verdict, or a successful simulated
+  `samsung_execute`); model text is never proof. Failed attempts are recorded
+  and fed back with recalled similar cases, bounded by `max_attempts`.
+  Simulation-only tool context forces `real=false`, strips confirmation
+  phrases, and fills flow defaults. The real phase runs only when requested and
+  still applies local policy, exact confirmation, a READY/CLEARED session, a
+  TRUE verdict, and an approval token. The screen shows **Running simulation
+  flash**, then **Running real flash**; FRP and lock screens are never bypassed.
+- Learning upgrades (ADR-046, ADR-049, ADR-051): Adam-trained pure-Python MLP
+  with He initialisation, ReLU/leaky-ReLU/tanh/sigmoid, weight decay, gradient
+  clipping, deterministic shuffling, learning-rate decay, and early stopping;
+  128-dimensional hashed features; model format v2 with metadata, parameter
+  count, weights SHA-256 checksum, and atomic saves; warm-started candidate
+  weights even before promotion; held-out real-sample promotion gate above the
+  majority baseline; read-only `learning_predict` advisory tool.
+- Workbench: About page updated with the AI Flash flow and desktop-only
+  boundary; all desktop screenshots regenerated; obsolete `ui-mobile.png`
+  removed; browser E2E covers the Flash mode banners, retry/learning telemetry,
+  and the Advisor page.
+
+### Changed
+
+- README, docs (STATE §11g–§11i, DECISIONS ADR-045..051, ROADMAP) updated for
+  the AI slices and the v0.3.4 baseline (877 passed, 7 skipped).
+- `POST /api/devices` returns 200 with `ok=false` when fastboot is missing so
+  device polling does not spam failed requests.
+
+## [0.3.3] - 2026-12-25
+
 ### Added
 
 - Samsung Download-Mode factory reset through the Odin session command

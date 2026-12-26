@@ -10,11 +10,12 @@ Everything here is verifiable against the repository. If a claim in this file
 cannot be checked from the code, the tests, the fixtures, or a cited source, it
 does not belong here; it belongs in [`KNOWN_UNKNOWNS.md`](KNOWN_UNKNOWNS.md).
 
-**Last updated:** 2026-12-26, after the simulation-first, self-healing flash flow and the warm-started 128-feature neural network slice (ADR-050, ADR-051); previous update 2026-12-25 after HF-0006 recorded and failure classifier hardened for the erase-userdata NACK: SM-A065F rejects `0x64/0x07` (NAND_ERASE); cairn cannot auto-remove a lock screen on this firmware via Download Mode
+**Last updated:** 2026-12-26, after the simulation-first, self-healing flash flow and the warm-started 128-feature neural network slice (ADR-050, ADR-051), released as v0.3.4; previous update 2026-12-25 after HF-0006 recorded and failure classifier hardened for the erase-userdata NACK: SM-A065F rejects `0x64/0x07` (NAND_ERASE); cairn cannot auto-remove a lock screen on this firmware via Download Mode
 (ADR-041), the Samsung transfer-budget / failure-classifier slice (ADR-042),
 the source-cited knowledge-base slice (ADR-043), and the Samsung factory-reset
 (erase-userdata) slice (ADR-044, KU-037).
-The latest release is now v0.3.3 (Workbench 2.0, approvals, default-off
+The latest release is now v0.3.4 (AI Flash simulation-first flow, AI agent
+layer, warm-started neural learning, Workbench 2.0, approvals, default-off
 real policy, tag-triggered release workflow, 66/66 mutants killed). The ADR-042
 slice adds `cairn.samsung.transfer`, `cairn.samsung.failures`, the
 `cairn samsung budget` and `cairn samsung diagnose` commands, and an executor

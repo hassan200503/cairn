@@ -1,6 +1,6 @@
 # Cairn Roadmap
 
-**Status as of 2026-12-22.** Milestones are cumulative. A milestone is complete only
+**Status as of 2026-12-26.** Milestones are cumulative. A milestone is complete only
 when its acceptance test is reproducible from a clean checkout.
 
 | Milestone | Scope | Acceptance | Status |
@@ -104,7 +104,11 @@ check pages and a live job timeline (ADR-036). The one-click synthetic demo
 preflight and committed browser E2E landed as a follow-up. The v0.3.1 release
 refreshes the README and real screenshots and rebuilds the Windows installer
 (`CairnSetup-0.3.1.exe`, smoke-checked with the new static assets on 2026-12-22).
-v0.3.2 (2026-12-23) adds Workbench 2.0 with browser uploads and artifact
+v0.3.3 (2026-12-25) adds the Samsung factory reset, transfer budget, and
+source-cited check knowledge base. v0.3.4 (2026-12-26) adds the AI agent
+layer, the AI Flash simulation-first workbench flow with live timeline, and
+warm-started neural learning (ADR-045..051). v0.3.2 (2026-12-23) adds
+Workbench 2.0 with browser uploads and artifact
 references, fastboot and Samsung approval pages, device discovery, the Samsung
 Download-Mode flow, job progress/cancel, an About page, a default-off real
 execution policy with typed confirmation, and a tag-triggered release workflow
