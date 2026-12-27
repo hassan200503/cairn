@@ -6,6 +6,57 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.6] - 2026-12-27
+
+### Added
+
+- AI provider connection test (ADR-053): `POST /api/admin/providers/test` sends
+  one tiny chat completion through the configured provider and model, returns
+  the reply and `verification_level: V0`, and never returns the stored key.
+  The AI Providers page gets a **Test connection** button and reports the exact
+  provider error (for example HTTP 401) instead of failing later during AI Flash.
+- API-key shape validation rejects URLs pasted into the key field; a legacy
+  stored URL-shaped key is flagged on the AI Providers card so the operator can
+  replace it and move the endpoint URL into Base URL.
+- Read-only grounded Advisor mode (ADR-054): `POST /api/advisor` accepts
+  `{"action": "grounded", "question": ...}`. The advisor may call only a fixed
+  allowlist of registered read-only evidence tools (state, doctor, devices,
+  probe, Samsung reads, AVB, rollback, VAB, knowledge, recall, learning_predict)
+  with at most four tool calls; write, plan, wizard, and web-research tools are
+  never offered. Replies keep the strict JSON schema, citation validation, and
+  deterministic fallback. The Advisor page adds a **Use read-only evidence
+  tools** checkbox and shows which tools ran. Plain explain mode stays
+  tool-free. SR-020 and ADR-041/ADR-054 were updated; `docs/DECISIONS.md` adds
+  ADR-054.
+
+### Changed
+
+- AI Flash real phase now runs through the model's tool-call loop (ADR-053).
+  After simulation succeeds and the operator requests the gated real phase, the
+  model calls `execute` or `samsung_execute` once with empty arguments; the flow
+  rebuilds the write body only from operator-provided values and ignores model
+  arguments, so the model cannot set `real`, confirm, or swap approval, session,
+  token, key, package, or binary paths. Local policy, the exact confirmation
+  phrase, a READY/CLEARED session, a TRUE verdict, and an approval token still
+  gate every real write. Real success is read from the write-tool result, never
+  from model text, and simulated results never count as real success.
+- Write tools default to the transcript simulator unless the context carries
+  `real_authorized` from the operator-gated real phase; `flash_now` can no
+  longer pass model-supplied real arguments through.
+- Provider HTTP failures now include the status code and reason phrase in
+  `ProviderError` (the untrusted response body is not echoed).
+- README and `docs/STATE.md` updates carry the new test count and ADR-053/054.
+
+### Tests
+
+- Added coverage for URL-shaped key rejection and legacy warnings, the admin
+  connection test success/failure paths (stored key never returned), real-phase
+  tool calls ignoring model gate arguments, simulated results not counting as
+  real success, and grounded Advisor read-only tool use (including a rejected
+  `execute` attempt and unconfigured deterministic fallback). Local result:
+  899 passed, 7 skipped. The mutation harness result is recorded in
+  `docs/STATE.md`.
+
 ## [0.3.5] - 2026-12-27
 
 ### Added

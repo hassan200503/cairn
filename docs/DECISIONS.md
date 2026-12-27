@@ -1274,3 +1274,78 @@ the workbench with a passkey or passcode, see all models and the available free
 models, and the agent and advisor use the chosen model. The WebAuthn module is
 new code with unit and browser verification but no external security review yet;
 API keys are protected by file permissions, not encryption at rest (KU-038).
+
+## ADR-053 - Gated real-phase model tool calls and provider connection checks
+
+Date: 2026-12-27
+
+**Context.** The simulation-first flow gave the model tools only during
+simulation; the real phase called the executor directly, so the model never made
+the real-phase tool call the operator sees in the timeline. The admin page also
+accepted any string of sufficient length as an API key, so an endpoint URL
+pasted into the key field produced a confusing 401 only when AI Flash ran.
+
+**Decision.** `FlashFlow` keeps the simulation phase simulation-only, then after
+simulation success and an operator `real=true` request runs a second agent loop
+for the real phase. The flow context sets `real_authorized=true` only for that
+phase. `cairn.agent.tools` rebuilds the write-tool body exclusively from the
+operator-supplied flow defaults and ignores all model arguments; without
+`real_authorized` every write tool is forced back to the transcript simulator,
+including `flash_now`. The deterministic gates do not change: local policy, the
+exact confirmation phrase, a READY/CLEARED session, a TRUE verdict, approval
+token verification, and the journal still decide every real write. Real success
+is read from the last real-write tool result in the trace, never from model
+text; simulated results never count as real success.
+
+`POST /api/admin/providers/test` performs one small chat completion with the
+stored provider key and chosen or active model, returns the truncated reply with
+`verification_level: V0`, and maps provider failures such as HTTP 401 to a 502
+without returning the key. `validate_api_key` rejects `http://` and `https://`
+values, and the provider view flags a legacy URL-shaped key so the UI can ask the
+operator to replace it. Provider HTTP errors now include the status code and
+reason phrase, never the untrusted response body.
+
+**Consequences.** Operators can see the model make the real-phase write tool
+call while model output still cannot authorize or parameterize a write. A bad
+key or URL-pasted-into-key mistake is caught when the connection is tested,
+before AI Flash fails. Live chat still requires a valid provider key; without
+one, only the injected-transport tests and public model-list endpoint prove the
+path.
+
+## ADR-054 - Read-only grounded Advisor mode
+
+Date: 2026-12-27
+
+**Context.** The Advisor page explains job facts but could not inspect a
+registered read-only evidence source such as the knowledge base, host doctor,
+device list, or probe, so its answers were limited to caller-supplied facts.
+The advisor boundary (SR-020, ADR-041) still forbids write tools and any
+write-path influence.
+
+**Decision.** `AdvisorService.explain_grounded` adds an opt-in grounded mode
+while plain `explain` stays tool-free. Grounded mode builds a fixed allowlist
+of registered read tools (`GROUNDED_TOOL_NAMES` in `cairn.advisor.engine`):
+state, doctor, devices, probe, Samsung detect/PIT/inspect, AVB info/verify,
+rollback read/check, VAB status/dynpart, session/budget reads, knowledge
+search/get/list, recall_experience, and learning_predict. It filters the agent
+registry by `kind == "read"` and by that allowlist, so write tools
+(`execute`, `samsung_execute`, `samsung_wipe`, recovery backup), planning tools
+(`plan`, `wizard`, `samsung_plan`), and `web_research` are never offered to the
+model. The model receives at most four tool calls (four loop steps, 1,200
+characters per tool result); each tool call is a service dispatch, and tool
+results are treated as untrusted data. The final reply is validated with the
+existing strict JSON schema, citation allowlist (now also accepting citations
+from tool results), unlevelled-verified rejection, and deterministic fallback.
+`POST /api/advisor` accepts `{"action": "grounded", "question": ...}`; the
+Workbench Advisor page adds a **Use read-only evidence tools** checkbox and
+renders the read-only tools that ran. The status and answer payloads report
+`read_only_tools`, `tool_access_scope`, and `tools_used`; plain explain
+answers keep `tool_access: false`. An attempted call to an unregistered write
+tool is logged as a 404 tool result and performs no action.
+
+**Consequences.** Operators can ask evidence-grounded questions without giving
+the advisor any write capability. Read-only device calls still run only when
+the local tool and device state allow them, and a failed model reply still
+falls back to deterministic guidance. The mutation harness covers this rule:
+changing the allowlist or adding a tool to the grounded path must keep the
+suite green.

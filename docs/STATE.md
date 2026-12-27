@@ -10,35 +10,40 @@ Everything here is verifiable against the repository. If a claim in this file
 cannot be checked from the code, the tests, the fixtures, or a cited source, it
 does not belong here; it belongs in [`KNOWN_UNKNOWNS.md`](KNOWN_UNKNOWNS.md).
 
-**Last updated:** 2026-12-27, after releasing the NVIDIA NIM provider and locked AI provider admin slice as v0.3.5 (ADR-052, KU-038); previous update 2026-12-26 after the simulation-first, self-healing flash flow and the warm-started 128-feature neural network slice (ADR-050, ADR-051), released as v0.3.4; earlier update 2026-12-25 after HF-0006 recorded and failure classifier hardened for the erase-userdata NACK: SM-A065F rejects `0x64/0x07` (NAND_ERASE); cairn cannot auto-remove a lock screen on this firmware via Download Mode
+**Last updated:** 2026-12-27, after releasing v0.3.6 (gated real-phase model tool calls and provider connection checks, ADR-053; read-only grounded Advisor mode, ADR-054); previous update released the NVIDIA NIM provider and locked AI provider admin slice as v0.3.5 (ADR-052, KU-038); earlier update 2026-12-26 after the simulation-first, self-healing flash flow and the warm-started 128-feature neural network slice (ADR-050, ADR-051), released as v0.3.4; earlier update 2026-12-25 after HF-0006 recorded and failure classifier hardened for the erase-userdata NACK: SM-A065F rejects `0x64/0x07` (NAND_ERASE); cairn cannot auto-remove a lock screen on this firmware via Download Mode
 (ADR-041), the Samsung transfer-budget / failure-classifier slice (ADR-042),
 the source-cited knowledge-base slice (ADR-043), and the Samsung factory-reset
 (erase-userdata) slice (ADR-044, KU-037).
-The latest release is now v0.3.5 (NVIDIA NIM provider, locked AI provider admin
-page with passcode + PC passkey, AI Flash simulation-first flow, AI agent layer,
-warm-started neural learning, Workbench 2.0, approvals, default-off real policy,
-tag-triggered release workflow, 66/66 mutants killed). The ADR-052 slice adds
-`cairn.ai` (provider catalog, model-list fetch, local settings store, runtime
-resolution), `cairn.admin` (passcode + WebAuthn PC passkey auth and admin
-service), the `nvidia` provider, `cairn admin passcode|status`, `/api/admin/*`,
-and the Workbench System -> AI Providers page. The ADR-042 slice adds
+The latest release is now v0.3.6 (gated real-phase model tool calls, provider
+connection checks and key-shape validation, read-only grounded Advisor mode,
+NVIDIA NIM provider, locked AI provider admin page with passcode + PC passkey,
+AI Flash simulation-first flow, AI agent layer, warm-started neural learning,
+Workbench 2.0, approvals, default-off real policy, tag-triggered release
+workflow, 66/66 mutants killed). The ADR-053 slice adds real-phase model tool
+calls with operator-only gate material, `POST /api/admin/providers/test`, URL-key
+rejection and legacy warnings. The ADR-054 slice adds the grounded Advisor with
+a fixed read-only evidence allowlist. The ADR-052 slice adds `cairn.ai` (provider
+catalog, model-list fetch, local settings store, runtime resolution),
+`cairn.admin` (passcode + WebAuthn PC passkey auth and admin service), the
+`nvidia` provider, `cairn admin passcode|status`, `/api/admin/*`, and the
+Workbench System -> AI Providers page. The ADR-042 slice adds
 `cairn.samsung.transfer`, `cairn.samsung.failures`, the
 `cairn samsung budget` and `cairn samsung diagnose` commands, and an executor
 refusal for partitions above the HF-0003 Loke session budget. The advisor
 slice adds `cairn.advisor`, `POST /api/advisor`, the Workbench Advisor page,
 prompt-injection/validation tests, and refreshed docs and screenshots. It is
-advisory only: no tool access, no write-path influence, no authority over plans,
+advisory only: plain mode has no tools, grounded mode has only read-only
+evidence tools, and it has no write-path influence or authority over plans,
 verdicts, approvals, or execution. The prior v0.3.1/v0.3.2 history (Phase 0–4,
 real fastboot transport ADR-032, Samsung Heimdall path ADR-033/034, HF-0001–HF-0005,
 service/job layer ADR-035, React workbench ADR-036, artifacts ADR-038, Samsung
 approval ADR-039, local real-execution policy ADR-040) remains as recorded below.
 The KU-032 external crypto/safety reviews remain open; real-device use before them
 is the operator's explicit risk decision, not a supported configuration. All
-checks are green after the ADR-052 slice: 892 passed / 7 skipped,
-ruff/mypy/format clean; the mutation harness was not rerun because no
-safety-rule or approval-binding logic changed. KU-038 tracks unencrypted
-at-rest provider keys and the lack of an external security review of the admin
-auth/WebAuthn module.
+checks are green after the v0.3.6 slice: 899 passed / 7 skipped,
+ruff/mypy/format clean, frontend build and browser E2E pass, and the mutation
+harness reports 66/66 killed. KU-038 tracks unencrypted at-rest provider keys
+and the lack of an external security review of the admin auth/WebAuthn module.
 
 **How to maintain it:** update this file in the *same commit* as the code change
 it describes. If a slice changes what is implemented, this file changes with it.
@@ -77,7 +82,11 @@ model:
    do not copy or link their code. Thor is MPL-2.0: do not copy its code.
 7. Pin external tool versions and record them in the journal.
 8. Treat device strings, logs, release notes, and package metadata as untrusted
-   input. LLM components have no tool access and never influence the write path.
+   input. The AI agent may call only registered Cairn tools; every write goes
+   through the safety engine, approval binding, and journal. The agent cannot set
+   a verdict, type an override or consent phrase, or enable real execution. The
+   advisor remains advisory; its grounded mode is limited to read-only evidence
+   tools and it has no write tools.
 9. Differential-test parsers against official tools before their output feeds a safety rule.
 10. Do not commit secrets, device identifiers, or unscrubbed transcripts.
 
@@ -99,7 +108,7 @@ src/cairn/
   rollback/      rollback oracle plus vendor-specific device stored-index reader
   safety/        safety rule engine and override policy
   sim/           transcript schema, recorder/replayer, fault-injecting fastboot simulator
-  advisor/       advisory-only AI explainer with no tools and no write-path influence (ADR-041)
+  advisor/       advisory-only AI explainer: tool-free plain mode, read-only grounded mode, no write-path influence (ADR-041, ADR-054)
   knowledge/     source-cited plain-language explanations for rules, findings, levels (ADR-043)
   wizard/        resumable read-only preflight stages, strict session persistence, rendering
   executor/      simulator + gated real fastboot transports, hash-chained write-ahead journal
@@ -458,7 +467,7 @@ Local baseline at the time of writing:
 uv run ruff format --check .   # clean
 uv run ruff check .            # clean
 uv run mypy src                # clean
-uv run pytest -q               # 892 passed, 7 skipped
+uv run pytest -q               # 899 passed, 7 skipped
 ```
 
 The 892-passed baseline was confirmed locally on 2026-12-27 before the v0.3.5
@@ -874,11 +883,12 @@ real-flashing configuration while those remain open.
 
 ## 11c. Advisory AI explainer (2026-12-24, ADR-041)
 
-- **Module.** `cairn.advisor` is a separate advisory layer. It has no tool access,
-  no imports from write transports, and no authority over plans, verdicts,
+- **Module.** `cairn.advisor` is a separate advisory layer. Plain mode has no
+  tools; grounded mode (ADR-054) has only the fixed read-only evidence allowlist.
+  It has no imports from write transports and no authority over plans, verdicts,
   approvals, or execution. `AdvisorService.status()`, `explain()`, and
   `explain_job()` return dict payloads with `advisory_only=true`, `tool_access=false`,
-  `influences_write_path=false`, and the SR-020/ADR-041 boundary statement.
+  `influences_write_path=false`, and the SR-020/ADR-041/ADR-054 boundary statement.
 - **Configuration.** Optional OpenAI-compatible endpoint via
   `CAIRN_LLM_BASE_URL`, `CAIRN_LLM_MODEL`, `CAIRN_LLM_API_KEY`, and
   `CAIRN_LLM_TIMEOUT_S`. Non-loopback URLs require HTTPS; URL credentials, queries,
@@ -1130,6 +1140,72 @@ real-flashing configuration while those remain open.
   completion was run because no NVIDIA API key is configured on this machine;
   the NIM provider and model list are tested with injected transports and the
   public catalog endpoint.
+
+## 11k. Gated real-phase tools and provider connection checks (2026-12-27, ADR-053)
+
+- **Real-phase tool calls.** After simulation succeeds and the request sets
+  `real=true`, `flash_flow` runs a second agent loop for the real phase. The
+  model calls `execute`, `samsung_execute`, or `samsung_wipe` with empty
+  arguments; the flow rebuilds the write body only from operator-provided
+  defaults (`flow_defaults`) and ignores every model-supplied write argument.
+  `real_authorized` is set only in that operator-gated context. Without it,
+  including in `flash_now`, write tools force the transcript simulator and strip
+  confirmation. Deterministic gates are unchanged: local policy, exact
+  confirmation phrase, READY/CLEARED session, TRUE verdict, approval token, and
+  journal. Real success comes from the last real-write tool result
+  (`real_tool_evidence`); a simulated result is explicitly rejected by
+  `real_outcome`.
+- **Provider credential checks.** `validate_api_key` rejects `http://` and
+  `https://` values. The provider view exposes `api_key_looks_like_url` for a
+  legacy bad key, and the AI Providers card warns the operator to replace it.
+  `POST /api/admin/providers/test` sends a tiny chat completion with the stored
+  key and selected/active model, returns the truncated reply with
+  `verification_level: V0`, and maps provider failures (for example HTTP 401) to
+  a 502 without returning the key. `_http_post_json` now includes the HTTP
+  status code and reason phrase in `ProviderError`.
+- **Live check result.** The configured provider/model (`nvidia` /
+  `moonshotai/kimi-k3.1-pro`) returned HTTP 401 because the stored API key starts
+  with `https:` and equals the provider base URL. No live chat or tool-call
+  completion succeeded on this machine; the admin connection test and validation
+  now make that failure explicit. Unit and browser-level flow tests use injected
+  transports/providers.
+- **UI and tests.** The AI Providers page adds **Test connection** and the
+  URL-key warning. New tests cover key-shape rejection, legacy flag, connection
+  test success/401 mapping with key redaction, default-to-simulator tool gating,
+  real-phase operator defaults with model argument injection attempts, and
+  simulated results not counting as real success.
+
+## 11l. v0.3.6 release: grounded read-only Advisor and real-phase tools (ADR-053, ADR-054)
+
+- **Release.** v0.3.6 was assembled from the ADR-053 real-phase/provider-check
+  slice and the ADR-054 grounded Advisor slice on 2026-12-27. The tag release
+  workflow builds Python distributions, the Windows installer, and the GitHub
+  release assets.
+- **Grounded Advisor.** `POST /api/advisor` accepts `{"action": "grounded",
+  "question": ...}`. `AdvisorService.explain_grounded` builds a `ToolRegistry`
+  filtered by `kind == "read"` and `GROUNDED_TOOL_NAMES`, so only state, doctor,
+  devices, probe, Samsung detect/PIT/inspect, AVB info/verify, rollback
+  read/check, VAB status/dynpart, sessions/budget, knowledge search/get/list,
+  recall_experience, and learning_predict can be offered. Write, plan, wizard,
+  recovery backup, and web_research tools are never offered. The loop allows at
+  most four tool calls (four steps, 1,200 chars per result); tool output is
+  untrusted data. The final reply uses the existing strict JSON schema,
+  citation allowlist from facts plus tool results, unlevelled-verified
+  rejection, and deterministic fallback. An attempted `execute` call returns a
+  404 tool result and performs no write. Plain `explain` stays tool-free.
+- **UI.** The Advisor page adds a **Use read-only evidence tools (grounded mode)**
+  checkbox, shows the read-only tool access scope, lists tools used with status,
+  and says write tools are not available. The status payload adds
+  `read_only_tools` and `read_only_tool_names`; answers add `tool_access_scope`
+  and `tools_used`. `ADVISOR_BOUNDARY`, SR-020, ADR-041/054, README, ROADMAP, and
+  the API docs were updated.
+- **Tests and checks.** Added grounded Advisor tests (read-only allowlist, denied
+  `execute`, tool results in the model context, deterministic unconfigured
+  fallback). Local result: 899 passed, 7 skipped; ruff/format/mypy clean; frontend
+  build and `npm run e2e` pass; `python tools/mutation_check.py` reports 66/66
+  mutants killed. No live NVIDIA chat or real-device flash was run because the
+  stored NVIDIA key is still the URL-shaped value; the Admin Test connection
+  path now reports that explicitly.
 
 ## 12. Working agreements
 

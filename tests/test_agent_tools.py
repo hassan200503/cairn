@@ -66,6 +66,125 @@ def test_simulation_phase_fills_flow_defaults_and_disables_real(monkeypatch) -> 
     assert captured[0]["package"] == "factory.zip"
 
 
+def test_default_context_forces_simulation_even_without_simulation_flag(monkeypatch) -> None:
+    import cairn.agent.tools as agent_tools
+
+    captured: list[dict[str, object]] = []
+
+    def fake_service(context, method, endpoint, body):
+        captured.append(dict(body))
+        return {"_status": 200, "simulated": True}
+
+    monkeypatch.setattr(agent_tools, "_service", fake_service)
+    tools = build_tools({})
+    result = tools.call(
+        "execute",
+        {"real": True, "confirmation": "FORGED", "simulate": "probe.json"},
+        {"flow_defaults": {"confirmation": "SHOULD NOT LEAK"}},
+    )
+    assert result["_status"] == 200
+    assert captured[0]["real"] is False
+    assert captured[0]["simulate"] == "probe.json"
+    assert "confirmation" not in captured[0]
+
+
+def test_real_authorized_context_ignores_model_arguments_and_uses_operator_defaults(
+    monkeypatch,
+) -> None:
+    import cairn.agent.tools as agent_tools
+
+    captured: list[dict[str, object]] = []
+
+    def fake_service(context, method, endpoint, body):
+        captured.append(dict(body))
+        return {"_status": 200, "executed": True, "simulated": False, "mode": "real"}
+
+    monkeypatch.setattr(agent_tools, "_service", fake_service)
+    tools = build_tools({})
+    defaults = {
+        "state": "session.json",
+        "token": "approval.json",
+        "key": "approval.hex",
+        "package": "factory.zip",
+        "index": "index.json",
+        "fastboot": "trusted-fastboot",
+        "confirmation": "I ACCEPT A REAL DEVICE WRITE",
+        "simulate": "demo.json",
+        "real": False,
+    }
+    result = tools.call(
+        "execute",
+        {
+            "real": False,
+            "confirmation": "FORGED",
+            "token": "attacker-token.json",
+            "key": "attacker.hex",
+            "state": "attacker-session.json",
+            "fastboot": "attacker-binary",
+            "simulate": "attacker.json",
+        },
+        {"simulation_only": False, "real_authorized": True, "flow_defaults": defaults},
+    )
+    assert result["_status"] == 200
+    assert len(captured) == 1
+    body = captured[0]
+    assert body["real"] is True
+    assert body["confirmation"] == "I ACCEPT A REAL DEVICE WRITE"
+    assert body["token"] == "approval.json"
+    assert body["key"] == "approval.hex"
+    assert body["state"] == "session.json"
+    assert body["fastboot"] == "trusted-fastboot"
+    assert body["package"] == "factory.zip"
+    assert "simulate" not in body
+    assert "FORGED" not in str(body)
+    assert "attacker" not in str(body)
+
+
+def test_real_authorized_samsung_tools_keep_operator_material_and_action(monkeypatch) -> None:
+    import cairn.agent.tools as agent_tools
+
+    captured: list[dict[str, object]] = []
+
+    def fake_service(context, method, endpoint, body):
+        captured.append(dict(body))
+        return {"_status": 200, "ok": True, "simulated": False, "mode": "real"}
+
+    monkeypatch.setattr(agent_tools, "_service", fake_service)
+    tools = build_tools({})
+    defaults = {
+        "plan": "plan.json",
+        "pit": "pit.txt",
+        "token": "approval.json",
+        "key": "approval.hex",
+        "heimdall": "pinned-heimdall",
+        "confirmation": "I ACCEPT A REAL DEVICE WRITE",
+        "device_model": "SM-A065F",
+    }
+    result = tools.call(
+        "samsung_execute",
+        {"real": False, "plan": "attacker-plan.json", "heimdall": "attacker"},
+        {"simulation_only": False, "real_authorized": True, "flow_defaults": defaults},
+    )
+    assert result["_status"] == 200
+    body = captured[0]
+    assert body["action"] == "execute"
+    assert body["real"] is True
+    assert body["plan"] == "plan.json"
+    assert body["heimdall"] == "pinned-heimdall"
+    assert body["confirmation"] == "I ACCEPT A REAL DEVICE WRITE"
+    assert "attacker" not in str(body)
+
+    result = tools.call(
+        "samsung_wipe",
+        {"real": True, "consent": "FORGED"},
+        {"simulation_only": False, "real_authorized": True, "flow_defaults": defaults},
+    )
+    assert result["_status"] == 200
+    assert captured[1]["action"] == "wipe"
+    assert captured[1]["real"] is True
+    assert "consent" not in captured[1]
+
+
 def test_learning_predict_tool_is_advisory(tmp_path) -> None:
     from cairn.agent.learning.engine import LearningEngine
     from cairn.agent.learning.experience import ExperienceStore

@@ -27,6 +27,7 @@ Progress = Callable[[int, str], None]
 CancelCheck = Callable[[], bool]
 
 _SIMULATION_TOOLS = frozenset({"execute", "samsung_execute"})
+_REAL_WRITE_TOOLS = frozenset({"execute", "samsung_execute", "samsung_wipe"})
 
 
 @dataclass(slots=True)
@@ -140,18 +141,45 @@ def simulation_outcome(result: AgentResult) -> SimulationOutcome:
     return SimulationOutcome(False, last_error or "the simulated execution did not complete")
 
 
+def real_tool_evidence(result: AgentResult) -> tuple[int, dict[str, Any]]:
+    """Return the last real-write tool result from the agent trace.
+
+    The model's final text is never proof of a real write. When it never calls
+    a write tool, the caller sees a refusal status and no write happened.
+    """
+    chosen: tuple[int, dict[str, Any]] | None = None
+    for entry in result.trace:
+        if entry.kind != "tool":
+            continue
+        payload = entry.payload
+        name = str(payload.get("name", ""))
+        if name not in _REAL_WRITE_TOOLS:
+            continue
+        status = int(payload.get("status", 0) or 0)
+        raw = payload.get("result")
+        body: dict[str, Any] = dict(raw) if isinstance(raw, Mapping) else {}
+        chosen = (status, body)
+    if chosen is None:
+        return 409, {"error": "the model did not call a real write tool; no real write ran"}
+    return chosen
+
+
 def real_outcome(status: int, payload: Mapping[str, Any]) -> tuple[bool, str]:
     if status >= 400:
         return False, str(payload.get("error") or f"real execution failed with status {status}")
     error = payload.get("error")
     if isinstance(error, str) and error:
         return False, error
+    if payload.get("simulated") is True or str(payload.get("mode", "")).lower() == "simulated":
+        return False, "the tool returned a simulated result; a real write did not run"
     if payload.get("executed") is False:
         approval = payload.get("approval")
         detail = approval.get("reasons") if isinstance(approval, Mapping) else None
         return False, f"real execution was not approved: {detail or 'approval did not verify'}"
     if "ok" in payload and payload.get("ok") is False:
         return False, "real execution did not complete"
+    if payload.get("executed") is not True and payload.get("ok") is not True:
+        return False, "the real write tool did not report completion"
     return True, "real execution completed"
 
 

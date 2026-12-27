@@ -1,4 +1,4 @@
-"""Advisory-only AI explainer (ADR-041): no tools, no write-path influence."""
+"""Advisory-only AI explainer (ADR-041, ADR-054): read-only tools, no writes."""
 
 from cairn.advisor.engine import (
     ADVISOR_BOUNDARY,
@@ -6,6 +6,7 @@ from cairn.advisor.engine import (
     ENV_BASE_URL,
     ENV_MODEL,
     ENV_TIMEOUT_S,
+    GROUNDED_TOOL_NAMES,
     AdvisorConfig,
     AdvisorError,
     AdvisorService,
@@ -18,6 +19,7 @@ __all__ = [
     "ENV_BASE_URL",
     "ENV_MODEL",
     "ENV_TIMEOUT_S",
+    "GROUNDED_TOOL_NAMES",
     "AdvisorConfig",
     "AdvisorError",
     "AdvisorService",

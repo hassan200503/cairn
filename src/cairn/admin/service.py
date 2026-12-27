@@ -26,6 +26,7 @@ from cairn.ai.catalog import (
 from cairn.ai.store import (
     AiSettingsStore,
     SettingsError,
+    api_key_looks_like_url,
     provider_payload,
     utc_now,
 )
@@ -210,6 +211,7 @@ class AdminService:
             "providers/save": lambda data: self._provider_save(data, context),
             "providers/reset": lambda data: self._provider_reset(data, context),
             "providers/models": lambda data: self._provider_models(data, context),
+            "providers/test": lambda data: self._provider_test(data, context),
             "active": lambda data: self._set_active(data, context),
         }
         handler = handlers.get(action)
@@ -485,6 +487,12 @@ class AdminService:
             candidate = (env_source.get(spec.api_key_env) or "").strip()
             if candidate:
                 api_key = candidate
+        if api_key_looks_like_url(api_key):
+            raise AdminError(
+                "the stored API key looks like a URL; replace it with the provider "
+                "API key and put the endpoint URL in Base URL",
+                status=400,
+            )
         try:
             models = fetch_models(
                 spec.id,
@@ -499,6 +507,105 @@ class AdminService:
             self.store.save_models(spec.id, models, fetched_at)
         _ = state
         return 200, self._providers_response()
+
+    def _provider_test(
+        self,
+        body: Mapping[str, object],
+        context: _RequestContext,
+    ) -> tuple[int, dict[str, object]]:
+        """Send one tiny chat completion to prove the credential and model work.
+
+        The reply is treated as untrusted data and only echoed back truncated;
+        the API key is never returned.
+        """
+        self._require_session(context.session_token)
+        provider = body.get("provider")
+        if not isinstance(provider, str) or not provider.strip():
+            raise AdminError("provider is required", status=400)
+        spec = get_spec(provider)
+        try:
+            settings = self.store.load()
+        except SettingsError as exc:
+            raise AdminError(str(exc), status=500) from exc
+        state = settings.provider(spec.id)
+        base_url = state.base_url or spec.default_base_url
+        if not base_url:
+            raise AdminError(
+                f"{spec.label} requires a base URL before a connection test can run",
+                status=400,
+            )
+        api_key = state.api_key
+        if api_key is None and spec.api_key_env:
+            env_source = self._env if self._env is not None else None
+            if env_source is None:
+                import os
+
+                env_source = os.environ
+            candidate = (env_source.get(spec.api_key_env) or "").strip()
+            if candidate:
+                api_key = candidate
+        if api_key_looks_like_url(api_key):
+            raise AdminError(
+                "the stored API key looks like a URL; replace it with the provider "
+                "API key and put the endpoint URL in Base URL",
+                status=400,
+            )
+        if spec.id != "custom" and not api_key:
+            raise AdminError(
+                f"save an API key for {spec.label} before testing the connection",
+                status=400,
+            )
+        model_value = body.get("model")
+        model = model_value.strip() if isinstance(model_value, str) else ""
+        if not model:
+            if settings.active is not None and settings.active.provider == spec.id:
+                model = settings.active.model
+            else:
+                for item in state.models:
+                    candidate_id = item.get("id")
+                    if (
+                        item.get("chat_capable") is True
+                        and isinstance(candidate_id, str)
+                        and candidate_id.strip()
+                    ):
+                        model = candidate_id.strip()
+                        break
+        if not model:
+            raise AdminError(
+                "choose or fetch a chat model before testing the connection", status=400
+            )
+
+        from cairn.agent.providers import Message, ProviderConfig, create_provider
+        from cairn.agent.providers.base import ProviderError
+
+        config = ProviderConfig(
+            provider=spec.provider_names[0],
+            model=model[:200],
+            api_key=api_key,
+            base_url=state.base_url,
+            timeout_s=30.0,
+            max_tokens=32,
+            retries=0,
+        )
+        try:
+            client = create_provider(config)
+            completion = client.complete(
+                [Message(role="user", content="Reply with the single word: ready")],
+                max_tokens=16,
+                timeout_s=30.0,
+            )
+        except ProviderError as exc:
+            raise AdminError(f"connection test failed: {exc}", status=502) from exc
+        except Exception as exc:
+            raise AdminError(f"connection test failed: {type(exc).__name__}", status=502) from exc
+        return 200, {
+            "ok": True,
+            "provider": spec.id,
+            "model": model[:200],
+            "reply": (completion.content or "").strip()[:200],
+            "verification_level": "V0",
+            "advisory_only": True,
+        }
 
     def _set_active(
         self, body: Mapping[str, object], context: _RequestContext

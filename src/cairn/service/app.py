@@ -613,14 +613,18 @@ def _advisor(body: dict[str, Any], artifacts: ArtifactStore | None = None) -> di
         service = AdvisorService(ai_runtime.resolve_advisor_config(_state_dir_for(artifacts)))
         if action == "status":
             return service.status()
-        if action == "explain":
+        if action in {"explain", "grounded"}:
             facts = body.get("facts")
             if facts is not None and not isinstance(facts, Mapping):
                 raise ServiceError("facts must be a JSON object")
+            if action == "grounded":
+                return service.explain_grounded(str(_require(body, "question")), facts)
             return service.explain(str(_require(body, "question")), facts)
     except AdvisorError as exc:
         raise ServiceError(str(exc), status=400) from exc
-    raise ServiceError("unknown advisor action; use status, explain, or explain_job", status=400)
+    raise ServiceError(
+        "unknown advisor action; use status, explain, grounded, or explain_job", status=400
+    )
 
 
 def _avb(body: dict[str, Any]) -> dict[str, object]:
@@ -2084,7 +2088,7 @@ def _flash_flow(
     policy: RealExecutionPolicy | None,
 ) -> dict[str, object]:
     """Simulation-first, self-healing flow with learning and a gated real phase."""
-    from cairn.agent.flash_flow import FlashFlow
+    from cairn.agent.flash_flow import FlashFlow, real_tool_evidence
     from cairn.agent.learning.engine import LearningEngine
     from cairn.agent.learning.experience import ExperienceStore
     from cairn.agent.loop import AgentLimits, AgentLoop
@@ -2139,6 +2143,13 @@ def _flash_flow(
         "device_model",
         "device_binary_floor",
         "already_flashed",
+        "confirmation",
+        "fastboot",
+        "heimdall",
+        "resume_from",
+        "nonce",
+        "device_fingerprint",
+        "timeout_s",
     )
     flow_defaults = {key: body[key] for key in defs_keys if body.get(key) not in (None, "")}
     simulation_context = dict(body)
@@ -2202,6 +2213,16 @@ def _flash_flow(
         return loop.run(prompt, context=context)
 
     real_requested = bool(body.get("real"))
+    real_context = dict(body)
+    real_context.update(
+        {
+            "simulation_only": False,
+            "real_authorized": bool(body.get("real")),
+            "flow_defaults": flow_defaults,
+            "artifacts": artifacts,
+            "policy": policy,
+        }
+    )
 
     def run_real(real_body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         platform_name = str(body.get("platform") or "").strip().lower()
@@ -2209,20 +2230,58 @@ def _flash_flow(
             platform_name = (
                 "samsung" if body.get("plan") and not body.get("package") else "fastboot"
             )
-        request = dict(body)
-        request.pop("simulate", None)
-        request["real"] = True
-        try:
-            if platform_name == "samsung":
-                action = str(body.get("samsung_action") or "execute")
-                payload = _samsung({**request, "action": action}, artifacts, policy)
-                return 200, dict(payload)
-            payload = _execute(request, policy)
-            return 200, dict(payload)
-        except ServiceError as exc:
-            return exc.status, {"error": str(exc)}
-        except Exception as exc:
-            return 500, {"error": f"{type(exc).__name__}: {exc}"}
+        context = dict(real_context)
+        context["platform"] = platform_name
+        tools = build_tools(context)
+
+        def on_real_activity(event: dict[str, Any]) -> None:
+            activity = str(event.get("type", "activity"))
+            step = int(event.get("step", 0) or 0)
+            enriched = dict(event)
+            enriched["attempt"] = max_attempts
+            enriched["phase"] = "real"
+            enriched["mode"] = "real"
+            if activity == "agent_started":
+                report_progress(80, "Real phase: AI is preparing the gated write")
+            elif activity == "thinking":
+                report_progress(min(92, 82 + step), "Real phase: AI is reasoning about the gate")
+            elif activity == "assistant":
+                calls = event.get("calls") or event.get("tool_calls") or []
+                label = (
+                    "Real phase: AI planned the next action"
+                    if calls
+                    else "Real phase: AI is forming a conclusion"
+                )
+                report_progress(min(92, 83 + step), label)
+            elif activity == "tool_started":
+                report_progress(
+                    min(92, 83 + step), f"Real phase: calling tool {event.get('name', '')}"
+                )
+            elif activity == "tool_finished":
+                state = "succeeded" if event.get("ok") else "failed"
+                report_progress(
+                    min(94, 84 + step), f"Real phase: tool {event.get('name', '')} {state}"
+                )
+            report_event(activity, enriched)
+
+        loop = AgentLoop(
+            provider,
+            tools,
+            limits=AgentLimits(max_steps=max_steps, max_time_s=max_time_s),
+            cancel_check=cancel_requested,
+            on_event=on_real_activity,
+        )
+        prompt = (
+            "The simulation succeeded. The operator requested the gated real flash. "
+            "Call the platform write tool once with empty arguments: execute for fastboot, "
+            "samsung_execute for a Samsung plan, or samsung_wipe only when the operator "
+            "supplied wipe consent. The flow supplies the operator's inputs and approval "
+            "material; never invent, request, or supply a confirmation phrase, token, key, "
+            "session, package, or binary path. Deterministic gates decide. If a gate refuses, "
+            "report its exact reason and stop. State a verification level with every claim."
+        )
+        result = loop.run(prompt, context=context)
+        return real_tool_evidence(result)
 
     safe_simulate = body.get("simulate")
     simulate_name = Path(str(safe_simulate)).name if safe_simulate not in (None, "") else None

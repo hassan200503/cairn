@@ -65,12 +65,24 @@ def _atomic_write(path: Path, payload: Mapping[str, object]) -> None:
             temp.unlink(missing_ok=True)
 
 
+def api_key_looks_like_url(value: str | None) -> bool:
+    if not value:
+        return False
+    lowered = value.strip().lower()
+    return lowered.startswith(("http://", "https://"))
+
+
 def validate_api_key(value: str) -> str:
     if not isinstance(value, str):
         raise SettingsError("API key must be a string")
     cleaned = value.strip()
     if not cleaned:
         raise SettingsError("API key is empty")
+    if api_key_looks_like_url(cleaned):
+        raise SettingsError(
+            "API key looks like a URL; paste the provider API key here and put the "
+            "endpoint URL in Base URL"
+        )
     if len(cleaned) < MIN_API_KEY_CHARS:
         raise SettingsError(f"API key must be at least {MIN_API_KEY_CHARS} characters")
     if len(cleaned) > MAX_API_KEY_CHARS:
@@ -335,6 +347,7 @@ class AiSettingsStore:
             },
             "api_key_set": state.api_key is not None,
             "api_key_hint": key_hint(state.api_key),
+            "api_key_looks_like_url": api_key_looks_like_url(state.api_key),
             "configured": state.api_key is not None
             or (spec.requires_base_url and state.base_url is not None),
             "updated_at": state.updated_at,

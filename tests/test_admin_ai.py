@@ -19,7 +19,7 @@ from cairn.admin.auth import AdminAuthStore, generate_passcode, normalize_passco
 from cairn.agent.providers import Message, ProviderConfig, create_provider
 from cairn.ai import runtime
 from cairn.ai.catalog import CatalogError, fetch_models, get_spec, parse_models
-from cairn.ai.store import AiSettingsStore, SettingsError
+from cairn.ai.store import AiSettings, AiSettingsStore, ProviderState, SettingsError
 from cairn.ui.server import _Handler
 
 # ---------------------------------------------------------------- P-256 signer
@@ -314,6 +314,13 @@ def test_settings_store_roundtrip_redacts_keys_and_validates(tmp_path: Path) -> 
     assert "nvapi-secret-value-1234" not in json.dumps(view)
 
     with pytest.raises(SettingsError):
+        store.save_provider("nvidia", api_key="https://integrate.api.nvidia.com/v1", set_key=True)
+    legacy = AiSettings(
+        providers={"nvidia": ProviderState(api_key="https://integrate.api.nvidia.com/v1")}
+    )
+    legacy_view = store.provider_view(get_spec("nvidia"), legacy)
+    assert legacy_view["api_key_looks_like_url"] is True
+    with pytest.raises(SettingsError):
         store.save_provider("openai", api_key="short", set_key=True)
     with pytest.raises(SettingsError):
         store.save_provider("custom", base_url="http://example.com/v1", set_base_url=True)
@@ -457,6 +464,115 @@ def test_admin_requires_auth_and_never_returns_api_keys(tmp_path: Path, clock: l
         "providers/save", {"provider": "openai", "api_key": "x"}, session_token=session
     )
     assert code == 400
+
+
+def test_admin_provider_connection_test_uses_stored_key_and_hides_it(
+    tmp_path: Path, clock: list[float], monkeypatch
+) -> None:
+    service = _service(tmp_path, clock, transport=_model_transport)
+    passcode = service.auth.rotate_passcode()
+    _, login = service.handle_post("auth/passcode", {"passcode": passcode})
+    session = str(login["session"])
+    service.handle_post(
+        "providers/save",
+        {"provider": "nvidia", "api_key": "nvapi-connection-test-1234"},
+        session_token=session,
+    )
+
+    import cairn.agent.providers as providers
+    from cairn.agent.providers.base import Completion, ProviderError, Usage
+
+    captured: list[Any] = []
+
+    class FakeProvider:
+        def __init__(self) -> None:
+            pass
+
+        def complete(self, messages: Any, **kwargs: Any) -> Completion:
+            captured.append((messages, kwargs))
+            return Completion(
+                content="ready",
+                stop_reason="stop",
+                usage=Usage(input_tokens=3, output_tokens=1, total_tokens=4),
+            )
+
+    def fake_create(config: Any) -> FakeProvider:
+        captured.append(config)
+        return FakeProvider()
+
+    monkeypatch.setattr(providers, "create_provider", fake_create)
+    code, payload = service.handle_post(
+        "providers/test",
+        {"provider": "nvidia", "model": "nvidia/nemotron-3.5-bolt-e4b"},
+        session_token=session,
+    )
+    assert code == 200
+    assert payload["ok"] is True
+    assert payload["model"] == "nvidia/nemotron-3.5-bolt-e4b"
+    assert payload["reply"] == "ready"
+    assert payload["verification_level"] == "V0"
+    assert payload["advisory_only"] is True
+    assert "nvapi-connection-test-1234" not in json.dumps(payload)
+    config = captured[0]
+    assert config.provider == "nvidia"
+    assert config.api_key == "nvapi-connection-test-1234"
+    assert config.base_url is None
+
+    class FailingProvider:
+        def complete(self, messages: Any, **kwargs: Any) -> Completion:
+            raise ProviderError("provider request failed: HTTP 401 Unauthorized")
+
+    monkeypatch.setattr(providers, "create_provider", lambda config: FailingProvider())
+    code, payload = service.handle_post(
+        "providers/test",
+        {"provider": "nvidia", "model": "nvidia/nemotron-3.5-bolt-e4b"},
+        session_token=session,
+    )
+    assert code == 502
+    assert "HTTP 401" in str(payload["error"])
+    assert "nvapi-connection-test-1234" not in json.dumps(payload)
+
+
+def test_admin_provider_connection_test_rejects_a_legacy_url_shaped_key(
+    tmp_path: Path, clock: list[float]
+) -> None:
+    service = _service(tmp_path, clock, transport=_model_transport)
+    passcode = service.auth.rotate_passcode()
+    _, login = service.handle_post("auth/passcode", {"passcode": passcode})
+    session = str(login["session"])
+    path = tmp_path / "ai" / "providers.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "providers": {
+                    "nvidia": {
+                        "api_key": "https://integrate.api.nvidia.com/v1",
+                        "base_url": None,
+                        "models": [],
+                        "models_fetched_at": None,
+                        "updated_at": None,
+                    }
+                },
+                "active": {
+                    "provider": "nvidia",
+                    "model": "moonshotai/kimi-k3.1-pro",
+                },
+                "updated_at": "2026-12-27T00:00:00+00:00",
+            }
+        ),
+        encoding="utf-8",
+    )
+    for action in ("providers/test", "providers/models"):
+        code, payload = service.handle_post(action, {"provider": "nvidia"}, session_token=session)
+        assert code == 400
+        assert "looks like a URL" in str(payload["error"])
+
+    code, payload = service.handle_post("providers", {}, session_token=session)
+    assert code == 200
+    nvidia = next(item for item in payload["providers"] if item["id"] == "nvidia")
+    assert nvidia["api_key_looks_like_url"] is True
 
 
 def test_passcode_lockout_backs_off_and_recovers(tmp_path: Path, clock: list[float]) -> None:

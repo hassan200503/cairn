@@ -372,14 +372,24 @@ export interface AdvisorStatus {
   guidance: string;
   advisory_only: boolean;
   tool_access: boolean;
+  read_only_tools?: boolean;
+  read_only_tool_names?: string[];
   influences_write_path: boolean;
   boundary: string;
+}
+
+export interface AdvisorToolUse {
+  name: string;
+  status: number;
 }
 
 export interface AdvisorAnswer {
   mode: "model" | "deterministic";
   advisory_only: boolean;
   tool_access: boolean;
+  tool_access_scope?: "none" | "read-only";
+  read_only_tools?: boolean;
+  tools_used?: AdvisorToolUse[];
   influences_write_path: boolean;
   boundary: string;
   model: string | null;
@@ -495,6 +505,7 @@ export interface AiProviderView {
   requires_base_url: boolean;
   api_key_set: boolean;
   api_key_hint: string | null;
+  api_key_looks_like_url?: boolean;
   env_key_detected: boolean;
   configured: boolean;
   updated_at: string | null;
@@ -512,6 +523,15 @@ export interface AiProvidersPayload {
   security: AdminSecurity;
   env_override: AdminEnvOverride;
   active_runtime: AdminActiveRuntime;
+}
+
+export interface AiProviderTestResult {
+  ok: boolean;
+  provider: string;
+  model: string;
+  reply: string;
+  verification_level: string;
+  advisory_only: boolean;
 }
 
 export interface SamsungExecuteResult {

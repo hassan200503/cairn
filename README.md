@@ -25,10 +25,11 @@ loopback-only React workbench, and a per-user Windows installer.
 <p align="center">
   <img src="docs/screenshots/ui-overview.png" alt="Cairn Workbench overview with one-click demo preflight" width="900">
 </p>
-<p align="center"><em>The Cairn Workbench v0.3.5 with the one-click synthetic demo preflight (simulator-only by default).</em></p>
+<p align="center"><em>The Cairn Workbench v0.3.6 with the one-click synthetic demo preflight (simulator-only by default).</em></p>
 
-**Current release: v0.3.5 (alpha), with the NVIDIA NIM provider and locked AI
-Providers admin page, AI Flash simulation-first flow, live agent timeline,
+**Current release: v0.3.6 (alpha), with the NVIDIA NIM provider and locked AI
+Providers admin page, AI Flash simulation-first flow with real-phase tool calls,
+read-only grounded Advisor mode, live agent timeline,
 persistent neural learning, provider reasoning, browser e2e, and the
 Samsung/KU-037 slices.** The preflight → plan → safety gate → approve → journaled
 execute pipeline is implemented and tested, as are the recovery kit, the
@@ -79,9 +80,11 @@ guess:
 - **Check recovery first.** Critical partitions are backed up into an encrypted,
   device-bound vault, and recovery readiness is a gate before wipe or relock.
 - **Explain without authority.** An optional AI advisor explains results and job
-  failures in plain language. It has no tool access, never influences the write
-  path, validates model replies against the supplied facts, and falls back to
-  deterministic safety guidance when no model is configured (ADR-041, SR-020).
+  failures in plain language. Grounded mode can call only read-only evidence
+  tools and never has write tools or write-path influence. It validates model
+  replies against the supplied facts and tool results, and falls back to
+  deterministic safety guidance when no model is configured (ADR-041, ADR-054,
+  SR-020).
 
 Cairn does not promise that nothing can go wrong. It promises to **fail safe, not
 fail never**, and to never hide which of the two happened.
@@ -92,7 +95,7 @@ Cairn has a complete, tested simulator workflow and explicit, gated paths for re
 hardware. Full deployment as a supported real-device flashing product is
 intentionally gated on the items below.
 
-| Area | State in v0.3.5 | What remains before full deployment |
+| Area | State in v0.3.6 | What remains before full deployment |
 | --- | --- | --- |
 | Local desktop workbench and demo | Ready for evaluation on PC/laptop; simulator-only by default, with uploads, approvals, devices, Samsung flow, job progress/cancel, AI Flash simulation-first flow with live model timeline and persistent neural learning, advisory AI explainer, locked AI Providers admin page (passcode + PC passkey), and an opt-in real path gated by local policy (ADR-037..052) | Supported real flashing still waits on the safety gates; no mobile app is planned |
 | AI Flash, providers, and learning | Simulation-first, self-healing flow with a mode banner, retry evidence, warm-started real weights, checksums, and held-out promotion gate (ADR-048..051); provider keys and the active model are configured in the locked AI Providers admin page (ADR-052) | API-key encryption at rest and external admin auth review (KU-038), live provider chat smoke test, real hardware run, and self-improvement PR/release automation remain open |
@@ -152,10 +155,10 @@ UI never touches a real device.
 | <img src="docs/screenshots/ui-samsung.png" alt="Cairn Workbench Samsung Flash workflow with policy badge" width="420"> | <img src="docs/screenshots/ui-devices.png" alt="Cairn Workbench devices page with simulated Samsung detection" width="420"> |
 | The Samsung flow binds a plan, issues a KU-036 approval token, and runs in the simulator unless local policy is enabled. | Fastboot listing and Samsung detection are read-only; only opaque IDs and serial hashes leave the service. |
 
-| About — build, policy, AI flow, verification levels | Advisor — optional AI explanation with no tools |
+| About — build, policy, AI flow, verification levels | Advisor — optional AI explanation with read-only grounded mode |
 | --- | --- |
 | <img src="docs/screenshots/ui-about.png" alt="Cairn Workbench About page with AI flash flow, policy, and verification levels" width="420"> | <img src="docs/screenshots/ui-advisor.png" alt="Cairn Workbench Advisor page with job selector, question box, and boundary card" width="420"> |
-| The About page states the AI flash flow, verification levels, check explainer, and safety boundary; the Build card above states the desktop-only boundary. | The advisor has no tool access and never influences the write path. Without a configured model it returns deterministic safety guidance; `CAIRN_LLM_BASE_URL` and `CAIRN_LLM_MODEL` enable the optional model. |
+| The About page states the AI flash flow, verification levels, check explainer, and safety boundary; the Build card above states the desktop-only boundary. | The advisor has no write tools and never influences the write path; grounded mode can call only read-only evidence tools. Without a configured model it returns deterministic safety guidance; `CAIRN_LLM_BASE_URL` and `CAIRN_LLM_MODEL` enable the optional model. |
 
 | AI Flash — detected device with glowing action | AI Flash — running simulation flash |
 | --- | --- |
@@ -251,9 +254,11 @@ has no real-device write path unless the local operator explicitly enables it
 ### Optional AI advisor
 
 The **Advisor** page explains a job or answers a question. It is advisory only:
-no tools, no approval authority, and no write-path influence (ADR-041). It works
-without a model by returning deterministic safety guidance. To enable a model,
-set an OpenAI-compatible endpoint and model:
+plain mode has no tools; grounded mode can call only a fixed allowlist of
+read-only evidence tools and has no write tools, approval authority, or
+write-path influence (ADR-041, ADR-054). It works without a model by returning
+deterministic safety guidance. To enable a model, set an OpenAI-compatible
+endpoint and model:
 
 ```console
 export CAIRN_LLM_BASE_URL=https://api.example.com/v1   # https, or http for loopback
@@ -292,10 +297,14 @@ evidence; it reasons, fixes, and retries within the bounded attempt budget. Each
 attempt updates the neural network weights (ADR-051), and the page shows the
 held-out score, training runs, parameters, and weights checksum. After a
 successful simulation the banner switches to **Running real flash** only when
-the real-write gate is requested and satisfied. Real writes still stop for local
-policy, the exact operator confirmation, a TRUE verdict, a READY/CLEARED
-session, and an approval token. For a demo without hardware, enter a scrubbed
-transcript path in the demo field; the page labels it `SIMULATED`.
+the real-write gate is requested and satisfied. In that phase the model calls
+the gated write tool with empty arguments; the flow ignores model-supplied write
+arguments and uses only the operator's values (ADR-053). Real writes still stop
+for local policy, the exact operator confirmation, a TRUE verdict, a
+READY/CLEARED session, and an approval token. Use **Test connection** on the AI
+Providers card to check the key and model before a run; URL-shaped keys are
+rejected and legacy ones are flagged. For a demo without hardware, enter a
+scrubbed transcript path in the demo field; the page labels it `SIMULATED`.
 
 A read-only CLI tour:
 
@@ -454,10 +463,10 @@ Safety properties that are tested, not just claimed:
 | Resumable preflight wizard | Implemented; read-only stages with strict sessions |
 | Application service layer and durable job queue | Implemented; SQLite store, worker pool, per-device locks, SSE events (ADR-035) |
 | React workbench (`cairn ui`) | Implemented; loopback-only, simulator-only by default, uploads/artifacts workspace, approvals, devices, Samsung flow, job progress/cancel, advisory AI explainer page, locked AI Providers admin page (passcode + PC passkey), opt-in real policy, one-click demo preflight, committed browser E2E (ADR-036..052) |
-| Advisory AI explainer | Implemented; optional OpenAI-compatible endpoint, scrubbed bounded facts, strict schema/citation validation, deterministic fallback, no tool access, no write-path influence (ADR-041, SR-020) |
-| AI Flash flow and live timeline | Implemented; simulation-first bounded flow, self-healing retries with failure evidence, simulation-only tool context, streamed reasoning/tool events, premium mode banners, learning telemetry (ADR-048, ADR-050) |
+| Advisory AI explainer | Implemented; optional OpenAI-compatible endpoint, scrubbed bounded facts, strict schema/citation validation, deterministic fallback, tool-free plain mode, and read-only grounded mode limited to a fixed evidence allowlist with no write tools or write-path influence (ADR-041, ADR-054, SR-020) |
+| AI Flash flow and live timeline | Implemented; simulation-first bounded flow, self-healing retries with failure evidence, simulation-only tool context, real-phase model tool calls with operator-only gate material, streamed reasoning/tool events, premium mode banners, learning telemetry (ADR-048, ADR-050, ADR-053) |
 | Neural learning | Implemented; warm-started MLP with real weights, SHA-256 weights checksum, atomic saves, 128-dimension hashed features, Adam, early stopping, held-out real promotion gate, advisory `learning_predict` tool (ADR-049, ADR-051) |
-| AI providers and research | Implemented; NVIDIA NIM, Claude, OpenAI, DeepSeek, and custom adapters with injected transports and reasoning parsing; locked passcode/passkey admin page for keys, models, free-model lists, and active model (ADR-052, KU-038); bounded public-HTTPS `web_research` tool (ADR-045..047) |
+| AI providers and research | Implemented; NVIDIA NIM, Claude, OpenAI, DeepSeek, and custom adapters with injected transports and reasoning parsing; locked passcode/passkey admin page for keys, models, free-model lists, active model, URL-key rejection, and a live connection test (ADR-052, ADR-053, KU-038); bounded public-HTTPS `web_research` tool (ADR-045..047) |
 | Samsung Download Mode path | Detect, PIT, package inspection, plan, bound approval token (KU-036 closed), simulator, and gated real execute (ADR-033/034/039); HF-0001–HF-0003, HF-0005, HF-0006, plus HF-0004 (A05, ADB mode only) |
 | Windows installer | Implemented; per-user, unsigned (KU-034) |
 | Supported real-device flashing | **Gated** on KU-032, M6 hardware evidence, catalog corpus, and M7 pilot |
@@ -489,7 +498,7 @@ src/cairn/
   jobs/          durable SQLite job store, worker pool, per-device locks, SSE events
   ui/            loopback-only HTTP adapter, token-protected API, SSE, static React build
   sim/           transcript schema, recorder/replayer, fault-injecting fastboot simulator
-  advisor/       advisory-only AI explainer with no tools and no write-path influence (ADR-041)
+  advisor/       advisory-only AI explainer: tool-free plain mode and read-only grounded mode, no write-path influence (ADR-041, ADR-054)
   agent/         AI providers (incl. NVIDIA NIM), registered tools, agent loop, self-healing flash flow, research, learning engine (ADR-045..052)
   ai/            provider catalog, model-list fetch with free flags, local AI settings store, runtime resolution (ADR-052)
   admin/         passcode + PC passkey (WebAuthn) auth store and admin API (ADR-052)
@@ -497,7 +506,7 @@ src/cairn/
 frontend/        React 19 + Vite 8 + TypeScript 7 desktop workbench source (ADR-036)
 docs/            specification, safety rules, ADRs, unknowns, hardware findings, runbooks
 tools/           mutation harness, installer build, AOSP oracle builders
-tests/           892 tests (892 passed, 7 environment skips locally) with scrubbed fixtures, golden oracles, and crash coverage
+tests/           899 tests (899 passed, 7 environment skips locally) with scrubbed fixtures, golden oracles, and crash coverage
 ```
 
 The main design rule is separation of authority:
@@ -528,7 +537,7 @@ uv sync
 uv run ruff check .
 uv run ruff format --check .
 uv run mypy src
-uv run pytest -q                 # 892 passed, 7 skipped locally
+uv run pytest -q                 # 899 passed, 7 skipped locally
 python tools/mutation_check.py   # safety-rule and approval-binding mutation harness
 ```
 

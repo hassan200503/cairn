@@ -6,6 +6,7 @@ import type {
   AdminPasskey,
   AdminStatus,
   AiModelItem,
+  AiProviderTestResult,
   AiProviderView,
   AiProvidersPayload,
 } from "../types";
@@ -382,6 +383,17 @@ export function AdminPage() {
     }
   }
 
+  async function testProvider(providerId: string) {
+    try {
+      return await adminPost<AiProviderTestResult>("providers/test", { provider: providerId });
+    } catch (error) {
+      if (isUnauthorized(error)) {
+        onAuthExpired();
+      }
+      throw error;
+    }
+  }
+
   const localhostMissing =
     status !== null && status.webauthn.rp_id === "localhost" && !status.webauthn.host_ok;
 
@@ -607,6 +619,7 @@ export function AdminPage() {
                   onFetchModels={() =>
                     providerAction("providers/models", { provider: provider.id })
                   }
+                  onTest={() => testProvider(provider.id)}
                   onActivate={(model) =>
                     providerAction("active", { provider: provider.id, model })
                   }
@@ -754,6 +767,7 @@ function ProviderCard({
   onSave,
   onReset,
   onFetchModels,
+  onTest,
   onActivate,
 }: {
   provider: AiProviderView;
@@ -762,13 +776,16 @@ function ProviderCard({
   onSave: (body: Record<string, unknown>) => Promise<AiProvidersPayload>;
   onReset: () => Promise<AiProvidersPayload>;
   onFetchModels: () => Promise<AiProvidersPayload>;
+  onTest: () => Promise<AiProviderTestResult>;
   onActivate: (model: string) => Promise<AiProvidersPayload>;
 }) {
   const [apiKey, setApiKey] = useState("");
   const [baseUrl, setBaseUrl] = useState(provider.base_url_overridden ? provider.base_url ?? "" : "");
   const [baseDirty, setBaseDirty] = useState(false);
   const [showKey, setShowKey] = useState(false);
-  const [busy, setBusy] = useState<"save" | "models" | "reset" | "activate" | null>(null);
+  const [busy, setBusy] = useState<"save" | "models" | "test" | "reset" | "activate" | null>(
+    null,
+  );
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [query, setQuery] = useState("");
@@ -872,6 +889,23 @@ function ProviderCard({
     }
   }
 
+  async function testConnection() {
+    setBusy("test");
+    setError(null);
+    setNotice(null);
+    try {
+      const result = await onTest();
+      const reply = result.reply ? ` Reply: “${result.reply}”.` : "";
+      setNotice(
+        `Connection test passed for ${result.model}.${reply} Result level ${result.verification_level}; model output stays advisory.`,
+      );
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(null);
+    }
+  }
+
   async function activate(model: string) {
     setBusy("activate");
     setError(null);
@@ -910,6 +944,15 @@ function ProviderCard({
       }
     >
       {error && <ErrorBox message={error} />}
+      {provider.api_key_looks_like_url && (
+        <div className="admin-banner admin-banner-warn" role="status">
+          <Icon name="alert" size={16} />
+          <span>
+            The stored API key looks like a URL. Replace it with the provider API key and put
+            the endpoint URL in Base URL.
+          </span>
+        </div>
+      )}
       {notice && (
         <div className="admin-banner admin-banner-good" role="status">
           <Icon name="check" size={16} />
@@ -937,7 +980,7 @@ function ProviderCard({
               ? `Stored hint ${provider.api_key_hint ?? "••••"} · paste a new key to replace it`
               : provider.env_key_detected
                 ? `No stored key; ${provider.api_key_env ?? "environment"} is detected and used as fallback`
-                : "Stored locally, never returned by the API"
+                : "Paste the provider API key, not the endpoint URL. Stored locally, never returned."
           }
         >
           <div className="admin-key-row">
@@ -990,6 +1033,15 @@ function ProviderCard({
           onClick={() => void fetchModels()}
         >
           Fetch models
+        </Button>
+        <Button
+          variant="secondary"
+          icon="shield"
+          loading={busy === "test"}
+          disabled={busy !== null || !provider.configured}
+          onClick={() => void testConnection()}
+        >
+          Test connection
         </Button>
         {provider.api_key_set && (
           <Button

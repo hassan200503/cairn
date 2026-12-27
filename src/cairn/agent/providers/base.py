@@ -208,6 +208,11 @@ def _http_post_json(url: str, body: bytes, headers: dict[str, str], timeout: flo
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310
             payload = bytes(response.read(MAX_RESPONSE_BYTES + 1))
+    except urllib.error.HTTPError as exc:
+        # Report the status so the admin connection test can say 401 vs 429
+        # without echoing an untrusted provider body.
+        reason = str(exc.reason or "").strip()[:80]
+        raise ProviderError(f"provider request failed: HTTP {exc.code} {reason}".strip()) from exc
     except (urllib.error.URLError, OSError, TimeoutError) as exc:
         raise ProviderError(f"provider request failed: {type(exc).__name__}") from exc
     if len(payload) > MAX_RESPONSE_BYTES:

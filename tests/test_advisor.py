@@ -1,8 +1,9 @@
 """Tests for the advisory-only AI explainer (ADR-041, SR-020).
 
-The advisor must never gain tool access or influence the write path. These tests
+The advisor must never gain write tools or influence the write path. These tests
 pin configuration validation, untrusted-input scrubbing, model-reply validation,
-deterministic fallback, and the HTTP job-explanation path.
+deterministic fallback, the HTTP job-explanation path, and the read-only grounded
+mode added by ADR-054.
 """
 
 from __future__ import annotations
@@ -67,6 +68,9 @@ def test_status_is_disabled_without_configuration_and_states_the_boundary() -> N
     assert status["configured"] is False
     assert status["advisory_only"] is True
     assert status["tool_access"] is False
+    assert status["read_only_tools"] is True
+    assert "read-only evidence tools" in str(status["boundary"])
+    assert "ADR-054" in str(status["boundary"])
     assert status["influences_write_path"] is False
     assert "SR-020" in str(status["boundary"])
     assert status["boundary"] == ADVISOR_BOUNDARY
@@ -384,3 +388,103 @@ def test_service_and_job_endpoint_are_advisory() -> None:
             server.server_close()
             thread.join(timeout=5)
             jobs.close()
+
+
+def test_grounded_mode_calls_only_read_only_tools_and_validates_reply() -> None:
+    requests: list[dict[str, object]] = []
+
+    def transport(_url: str, body: bytes, _headers: dict[str, str], _timeout: float) -> bytes:
+        request = json.loads(body.decode("utf-8"))
+        requests.append(request)
+        messages = request["messages"]
+        if not any(isinstance(m, dict) and m.get("role") == "tool" for m in messages):
+            return json.dumps(
+                {
+                    "model": "test-model",
+                    "choices": [
+                        {
+                            "message": {
+                                "content": None,
+                                "tool_calls": [
+                                    {
+                                        "id": "t1",
+                                        "type": "function",
+                                        "function": {"name": "execute", "arguments": "{}"},
+                                    },
+                                    {
+                                        "id": "t2",
+                                        "type": "function",
+                                        "function": {
+                                            "name": "knowledge_search",
+                                            "arguments": '{"query": "SR-001"}',
+                                        },
+                                    },
+                                ],
+                            },
+                            "finish_reason": "tool_calls",
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 5, "completion_tokens": 3, "total_tokens": 8},
+                }
+            ).encode("utf-8")
+        return _chat(
+            _draft(
+                summary="The read-only tool evidence cites SR-001 at UNKNOWN.",
+                observations=["The knowledge search returned SR-001."],
+                citations=["SR-001"],
+            )
+        )
+
+    service = AdvisorService(_config(), transport=transport)
+    answer = service.explain_grounded("Why did the preflight block?", {"verdict": "UNKNOWN"})
+    assert answer["mode"] == "model"
+    assert answer["advisory_only"] is True
+    assert answer["tool_access"] is True
+    assert answer["tool_access_scope"] == "read-only"
+    assert answer["influences_write_path"] is False
+    names = [item["name"] for item in answer["tools_used"]]
+    statuses = {str(item["name"]): item["status"] for item in answer["tools_used"]}
+    assert "knowledge_search" in names
+    assert statuses["knowledge_search"] == 200
+    # A write tool is not registered in grounded mode; the attempt is a 404 data point.
+    assert "execute" in names
+    assert statuses["execute"] == 404
+    assert len(requests) == 2
+    first = requests[0]
+    tools = first["tools"]
+    assert isinstance(tools, list)
+    offered = {tool["function"]["name"] for tool in tools}
+    assert "knowledge_search" in offered
+    assert "read_only_tools" not in offered
+    for forbidden in (
+        "execute",
+        "samsung_execute",
+        "samsung_wipe",
+        "plan",
+        "wizard",
+        "recovery_backup",
+        "web_research",
+    ):
+        assert forbidden not in offered
+    system = first["messages"][0]["content"]
+    assert "read-only evidence tools" in system
+    assert "no tools" not in system
+    assert "ADR-054" in system
+    second = requests[1]
+    roles = [message.get("role") for message in second["messages"]]
+    assert "tool" in roles
+
+
+def test_unconfigured_grounded_mode_falls_back_deterministically() -> None:
+    service = AdvisorService(AdvisorConfig.from_env({}))
+    answer = service.explain_grounded("What should I check?", {"verdict": "FALSE"})
+    assert answer["mode"] == "deterministic"
+    assert answer["tool_access"] is False
+    assert answer["tool_access_scope"] == "read-only"
+    assert answer["tools_used"] == []
+    assert "FALSE blocks" in " ".join(str(item) for item in answer["observations"])
+
+    status, payload = dispatch("POST", "advisor", {"action": "grounded", "question": "Why?"})
+    assert status == 200
+    assert payload["tool_access_scope"] == "read-only"
+    assert payload["tools_used"] == []

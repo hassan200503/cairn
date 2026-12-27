@@ -288,79 +288,149 @@ def build_tools(context: Mapping[str, Any] | None = None) -> ToolRegistry:
     add("budget", "Check a Samsung session budget.", "read", samsung_budget)
 
     # Write / gated execution.
+    #
+    # Real writes are possible only when the operator's request puts the flow
+    # in its gated real phase (ADR-053). The model never supplies gate material:
+    # in that phase the tool body is rebuilt from operator-provided flow defaults
+    # only, so model arguments cannot set real=true, confirm, or swap approval,
+    # session, token, key, package, or binary paths. Without that authorization
+    # the tool is forced into the transcript simulator, matching ADR-050.
+    execute_keys = (
+        "simulate",
+        "package",
+        "index",
+        "state",
+        "token",
+        "key",
+        "journal",
+        "staging_dir",
+        "fastboot",
+        "confirmation",
+        "nonce",
+        "device_fingerprint",
+        "timeout_s",
+    )
+    samsung_execute_keys = (
+        "plan",
+        "pit",
+        "consent",
+        "device_model",
+        "device_binary_floor",
+        "already_flashed",
+        "token",
+        "key",
+        "journal",
+        "heimdall",
+        "confirmation",
+        "resume_from",
+        "nonce",
+        "device_fingerprint",
+        "timeout_s",
+    )
+    samsung_wipe_keys = (
+        "plan",
+        "pit",
+        "consent",
+        "device_model",
+        "device_binary_floor",
+        "token",
+        "key",
+        "journal",
+        "heimdall",
+        "confirmation",
+        "nonce",
+        "device_fingerprint",
+        "timeout_s",
+    )
+
     def _simulation_defaults(
         ctx: dict[str, Any], body: dict[str, Any], keys: tuple[str, ...]
     ) -> None:
         defaults = ctx.get("flow_defaults")
         if isinstance(defaults, Mapping):
             for key in keys:
+                if key in {"real", "confirmation"}:
+                    continue
                 if body.get(key) in (None, "") and defaults.get(key) not in (None, ""):
                     body[key] = defaults[key]
 
-    def _force_simulation(
+    def _gate_write(
         ctx: dict[str, Any], body: dict[str, Any], keys: tuple[str, ...]
     ) -> dict[str, Any] | None:
-        if not ctx.get("simulation_only"):
+        if ctx.get("simulation_only") or ctx.get("real_authorized") is not True:
+            body["real"] = False
+            body.pop("confirmation", None)
+            _simulation_defaults(ctx, body, keys)
+            if not body.get("simulate") and not body.get("plan"):
+                return {
+                    "_status": 400,
+                    "error": (
+                        "the simulation phase needs a simulate transcript or a Samsung plan; "
+                        "the model cannot run a real write in this phase"
+                    ),
+                }
             return None
-        body["real"] = False
-        body.pop("confirmation", None)
-        _simulation_defaults(ctx, body, keys)
-        if not body.get("simulate") and not body.get("plan"):
-            return {
-                "_status": 400,
-                "error": (
-                    "the simulation phase needs a simulate transcript or a Samsung plan; "
-                    "the model cannot run a real write in this phase"
-                ),
-            }
+        defaults = ctx.get("flow_defaults")
+        real_body: dict[str, Any] = {}
+        if isinstance(defaults, Mapping):
+            for key in keys:
+                if key in {"real", "simulate"}:
+                    continue
+                if defaults.get(key) not in (None, ""):
+                    real_body[key] = defaults[key]
+        real_body["real"] = True
+        body.clear()
+        body.update(real_body)
         return None
 
     def execute_tool(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
         body = _read_body(args)
-        blocked = _force_simulation(
-            ctx,
-            body,
-            ("simulate", "package", "index", "state", "token", "key", "journal", "staging_dir"),
-        )
+        blocked = _gate_write(ctx, body, execute_keys)
         if blocked is not None:
             return blocked
         return _service(ctx, "POST", "execute", body)
 
     add(
         "execute",
-        "Execute a plan through the simulator or gated real transport. During the simulation "
-        "phase real execution is forced off and simulate inputs are filled from the flow.",
+        "Execute a plan through the simulator or the operator-gated real transport. "
+        "In the simulation phase real execution is forced off and inputs are filled "
+        "from the flow. In an authorized real phase the flow supplies all operator "
+        "inputs and approval material; model arguments are ignored.",
         "write",
         execute_tool,
     )
 
     def samsung_execute(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
         body = _read_body(args)
-        body.setdefault("action", "execute")
-        blocked = _force_simulation(
-            ctx,
-            body,
-            ("plan", "pit", "consent", "device_model", "device_binary_floor", "already_flashed"),
-        )
+        body["action"] = "execute"
+        blocked = _gate_write(ctx, body, samsung_execute_keys)
         if blocked is not None:
             return blocked
+        body["action"] = "execute"
         return _service(ctx, "POST", "samsung", body)
 
-    add("samsung_execute", "Execute a Samsung plan.", "write", samsung_execute)
+    add(
+        "samsung_execute",
+        "Execute a Samsung plan through the operator-gated transport.",
+        "write",
+        samsung_execute,
+    )
 
     def samsung_wipe(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
         body = _read_body(args)
-        body.setdefault("action", "wipe")
-        blocked = _force_simulation(
-            ctx,
-            body,
-            ("plan", "pit", "consent", "device_model", "device_binary_floor"),
-        )
+        body["action"] = "wipe"
+        blocked = _gate_write(ctx, body, samsung_wipe_keys)
         if blocked is not None:
             return blocked
+        body["action"] = "wipe"
         return _service(ctx, "POST", "samsung", body)
 
-    add("samsung_wipe", "Wipe a Samsung device (gated).", "write", samsung_wipe)
+    add(
+        "samsung_wipe",
+        "Wipe a Samsung device through the operator-gated transport (typed wipe consent required).",
+        "write",
+        samsung_wipe,
+    )
 
     # Recovery.
     def recovery_backup(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:

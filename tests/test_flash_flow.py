@@ -100,6 +100,11 @@ def test_real_outcome_detects_blocked_approval() -> None:
     ok, reason = real_outcome(403, {"error": "policy disabled"})
     assert ok is False
     assert "policy disabled" in reason
+    ok, reason = real_outcome(200, {"executed": True, "simulated": True, "mode": "simulated"})
+    assert ok is False
+    assert "simulated" in reason
+    ok, reason = real_outcome(200, {"executed": True, "simulated": False})
+    assert ok is True
 
 
 def test_flow_retries_failed_simulation_learns_and_then_runs_real(tmp_path: Path) -> None:
@@ -344,7 +349,6 @@ def test_service_flash_flow_switches_to_real_after_success(monkeypatch, tmp_path
     monkeypatch.setenv("CAIRN_STATE_DIR", str(tmp_path))
     import cairn.agent.providers as providers
     import cairn.agent.tools as agent_tools
-    import cairn.service.app as app
 
     class _SuccessProvider:
         config = type("Config", (), {"provider": "openai", "model": "test-model"})()
@@ -370,41 +374,60 @@ def test_service_flash_flow_switches_to_real_after_success(monkeypatch, tmp_path
                     stop_reason="tool_calls",
                     usage=Usage(input_tokens=5, output_tokens=3, total_tokens=8),
                 )
+            if self.calls == 2:
+                return Completion(
+                    content="Simulation completed.",
+                    reasoning="The simulated execute completed with verdict TRUE.",
+                    stop_reason="end_turn",
+                    usage=Usage(input_tokens=4, output_tokens=2, total_tokens=6),
+                )
+            if self.calls == 3:
+                # The model tries to supply gate material; the real-phase tool must
+                # ignore it and use only the operator's flow defaults.
+                return Completion(
+                    content="Calling the gated real execute.",
+                    reasoning="Simulation passed; the operator requested the real phase.",
+                    tool_calls=(
+                        ToolCall(
+                            id="c2",
+                            name="execute",
+                            arguments={
+                                "real": False,
+                                "confirmation": "FORGED",
+                                "token": "attacker-token.json",
+                                "simulate": "attacker.json",
+                            },
+                        ),
+                    ),
+                    stop_reason="tool_calls",
+                    usage=Usage(input_tokens=5, output_tokens=3, total_tokens=8),
+                )
             return Completion(
-                content="Simulation completed.",
-                reasoning="The simulated execute completed with verdict TRUE.",
+                content="Real phase finished.",
+                reasoning="The gated execute returned a real completion.",
                 stop_reason="end_turn",
                 usage=Usage(input_tokens=4, output_tokens=2, total_tokens=6),
             )
 
+    execute_bodies: list[dict[str, Any]] = []
+
     def fake_service(context: dict[str, Any], method: str, endpoint: str, body: dict[str, Any]):
         assert endpoint == "execute"
+        execute_bodies.append(dict(body))
+        real = body.get("real") is True
         return {
             "_status": 200,
             "executed": True,
             "completed": True,
             "verdict": "TRUE",
-            "simulated": True,
-            "mode": "simulated",
-            "reason": "simulated step completed",
-        }
-
-    real_requests: list[dict[str, Any]] = []
-
-    def fake_real(body: dict[str, Any], policy: Any) -> dict[str, object]:
-        real_requests.append(dict(body))
-        return {
-            "executed": True,
-            "completed": True,
-            "verdict": "TRUE",
-            "simulated": False,
-            "mode": "real",
+            "simulated": not real,
+            "mode": "real" if real else "simulated",
             "verification_level": "V0",
+            "reason": "real step completed" if real else "simulated step completed",
         }
 
     monkeypatch.setattr(providers, "create_provider", lambda config: _SuccessProvider())
     monkeypatch.setattr(agent_tools, "_service", fake_service)
-    monkeypatch.setattr(app, "_execute", fake_real)
     events: list[tuple[str, dict[str, Any]]] = []
     state = ProgressState(event_reporter=lambda kind, payload: events.append((kind, payload)))
     with bind_progress(state):
@@ -417,6 +440,7 @@ def test_service_flash_flow_switches_to_real_after_success(monkeypatch, tmp_path
                 "simulate": "demo.json",
                 "real": True,
                 "confirmation": "I ACCEPT A REAL DEVICE WRITE",
+                "token": "operator-token.json",
             },
         )
     assert status == 200
@@ -425,8 +449,23 @@ def test_service_flash_flow_switches_to_real_after_success(monkeypatch, tmp_path
     assert payload["real_succeeded"] is True
     assert payload["mode"] == "real"
     assert payload["simulated"] is False
-    assert real_requests
-    assert real_requests[0]["real"] is True
+    assert len(execute_bodies) == 2
+    assert execute_bodies[0]["real"] is False
+    assert "confirmation" not in execute_bodies[0]
+    real_body = execute_bodies[1]
+    assert real_body["real"] is True
+    assert real_body["confirmation"] == "I ACCEPT A REAL DEVICE WRITE"
+    assert real_body["token"] == "operator-token.json"
+    assert "simulate" not in real_body
+    assert "FORGED" not in str(real_body)
+    assert "attacker" not in str(real_body)
     labels = [p.get("label") for k, p in events if k == "flash_phase"]
     assert "Running simulation flash" in labels
     assert "Running real flash" in labels
+    real_tool_events = [
+        p
+        for k, p in events
+        if k == "tool_finished" and p.get("phase") == "real" and p.get("name") == "execute"
+    ]
+    assert real_tool_events
+    assert real_tool_events[0]["ok"] is True

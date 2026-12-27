@@ -10,6 +10,7 @@ export function AdvisorPage() {
   const [jobsError, setJobsError] = useState<string | null>(null);
   const [selectedJob, setSelectedJob] = useState("");
   const [question, setQuestion] = useState("");
+  const [grounded, setGrounded] = useState(false);
   const [answer, setAnswer] = useState<AdvisorAnswer | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -68,7 +69,7 @@ export function AdvisorPage() {
     try {
       setAnswer(
         await apiPost<AdvisorAnswer>("advisor", {
-          action: "explain",
+          action: grounded ? "grounded" : "explain",
           question: question.trim(),
         }),
       );
@@ -82,9 +83,9 @@ export function AdvisorPage() {
   return (
     <div className="page">
       <PageHeader
-        eyebrow="Advisory AI, no tools"
+        eyebrow="Advisory AI, read-only tools only"
         title="Advisor"
-        description="Ask for a plain-language explanation of a job or a question. The model has no tool access, cannot approve or execute writes, and every answer is validated against the supplied facts."
+        description="Ask for a plain-language explanation of a job or a question. Grounded mode can call read-only evidence tools only; the advisor has no write tools, cannot approve or execute writes, and every answer is validated against the supplied facts."
         actions={
           <Pill
             value={status?.configured ? "MODEL READY" : "DETERMINISTIC"}
@@ -130,9 +131,17 @@ export function AdvisorPage() {
               placeholder="Why did the preflight block? What should I check next?"
             />
           </Field>
+          <label className="real-gate-toggle">
+            <input
+              type="checkbox"
+              checked={grounded}
+              onChange={(event) => setGrounded(event.target.checked)}
+            />
+            <span>Use read-only evidence tools (grounded mode)</span>
+          </label>
           <div className="form-actions">
             <Button icon="play" loading={loading} onClick={() => void ask()}>
-              Ask advisor
+              Ask {grounded ? "grounded " : ""}advisor
             </Button>
           </div>
         </Card>
@@ -144,7 +153,11 @@ export function AdvisorPage() {
           <ul className="check-list">
             <li>Configured model: {status.configured ? `${status.model} at ${status.endpoint}` : "none"}</li>
             <li>API key set: {status.api_key_set ? "yes" : "no"}</li>
-            <li>Tool access: {status.tool_access ? "yes" : "no"}</li>
+            <li>
+              Read-only evidence tools:{" "}
+              {status.read_only_tools ? "available in grounded mode" : "no"}
+            </li>
+            <li>Write tools: no</li>
             <li>Influences write path: {status.influences_write_path ? "yes" : "no"}</li>
           </ul>
         )}
@@ -168,7 +181,10 @@ export function AdvisorPage() {
             actions={
               <>
                 <Pill value={answer.mode === "model" ? "MODEL" : "DETERMINISTIC"} tone="info" />
-                <Pill value="NO TOOL ACCESS" tone="neutral" />
+                <Pill
+                  value={answer.tool_access_scope === "read-only" ? "READ-ONLY TOOLS" : "NO TOOLS"}
+                  tone="neutral"
+                />
               </>
             }
           >
@@ -204,6 +220,18 @@ export function AdvisorPage() {
                 <ul className="check-list">
                   {answer.questions_for_operator.map((item, index) => (
                     <li key={`question-${index}`}>{item}</li>
+                  ))}
+                </ul>
+              </>
+            )}
+            {(answer.tools_used ?? []).length > 0 && (
+              <>
+                <h4>Read-only tools used</h4>
+                <ul className="check-list">
+                  {(answer.tools_used ?? []).map((tool, index) => (
+                    <li key={`tool-${index}`}>
+                      <span className="mono">{tool.name}</span> · status {tool.status}
+                    </li>
                   ))}
                 </ul>
               </>

@@ -338,27 +338,33 @@ skew.
 ### SR-020 - Untrusted input
 
 **Condition:** device strings, logs, release notes, and package metadata are treated
-as data; LLM output has no tool access and is validated against structured findings.
+as data; LLM output is validated against structured findings, and every LLM tool
+call is limited to registered tools. The advisor's plain mode has no tools; its
+grounded mode has only the fixed read-only evidence allowlist. No LLM tool call
+can reach the write path.
 
-**FALSE:** any path lets untrusted text alter a plan or invoke a tool. Block; no
-override.
+**FALSE:** any path lets untrusted text alter a plan, invoke an unregistered tool,
+or invoke a write tool from the advisor. Block; no override.
 **UNKNOWN:** provenance of the text is unclear. Block.
 **Source:** security review.
 **Test:** prompt injection in a device string; injected log line; fabricated finding
-in release notes.
+in release notes; grounded advisor attempting `execute` or any write tool.
 
-**Implementation (ADR-041, 2026-12-24, updated by ADR-045):** the agent runs
-Cairn operations only through a registered tool list. Device strings, logs,
-package metadata, web pages, and model output are data; they cannot call an
+**Implementation (ADR-041, 2026-12-24, updated by ADR-045, ADR-053, ADR-054):** the
+agent runs Cairn operations only through a registered tool list. Device strings,
+logs, package metadata, web pages, and model output are data; they cannot call an
 unregistered tool, change a plan, or supply a consent phrase. The advisory
 explainer (`cairn.advisor`) sends only bounded, scrubbed facts to an optional
 OpenAI-compatible endpoint, validates model replies against the exact schema,
-accepts citations only from the supplied facts, rejects unlevelled "verified"
-wording, and falls back to deterministic safety guidance on any failure. Tests
-prove prompt injection in device strings and web pages cannot change a plan or
-supply consent. Every write still passes through the safety engine, approval
-binding, and journal; the agent cannot set a verdict, type an override, enable
-real execution, or bypass a rule.
+accepts citations only from the supplied facts or grounded tool results, rejects
+unlevelled "verified" wording, and falls back to deterministic safety guidance on
+any failure. Grounded mode filters the tool registry by `kind == "read"` and a
+fixed allowlist (`GROUNDED_TOOL_NAMES`); write, plan, wizard, and web-research
+tools are never offered. Tests prove prompt injection in device strings and web
+pages cannot change a plan or supply consent, and that a grounded model calling
+`execute` receives a 404 data result with no write. Every write still passes
+through the safety engine, approval binding, and journal; the agent cannot set a
+verdict, type an override, enable real execution, or bypass a rule.
 
 ### SR-021 - Samsung recovery path
 
