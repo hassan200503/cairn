@@ -1,0 +1,442 @@
+"""Windows driver checks and UAC-gated repair for Samsung Download Mode.
+
+Heimdall needs Microsoft's WinUSB driver bound to the Samsung CDC interface
+(VID 04E8, PID 685D). Windows normally binds Samsung's ``dg_ssudbus`` driver
+instead; ``heimdall detect`` still succeeds under that driver, but any real
+session (``print-pit``, flash, erase) fails with a libusb access error (HF-0005).
+The repair runs in an elevated helper after the operator confirms the Windows
+UAC prompt; it never touches a device write path and rebinds only the hardware
+ID ``USB\\VID_04E8&PID_685D`` to the already-installed WinUSB package.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Final
+
+from cairn.core.errors import CairnError
+
+DRIVER_HARDWARE_ID: Final = "USB\\VID_04E8&PID_685D"
+_CHECK_TIMEOUT_S: Final = 25
+_ELEVATED_TIMEOUT_S: Final = 300
+
+_CHECK_SCRIPT: Final = r"""
+$ErrorActionPreference = 'SilentlyContinue'
+$dev = Get-PnpDevice -PresentOnly | Where-Object {
+    $_.InstanceId -like 'USB\VID_04E8&PID_685D\*'
+} | Select-Object -First 1
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+$principal = [Security.Principal.WindowsPrincipal]$identity
+$admin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not $dev) {
+    [pscustomobject]@{
+        present = $false
+        service = $null
+        inf = $null
+        description = $null
+        is_admin = $admin
+    } | ConvertTo-Json -Compress
+    exit 0
+}
+$svcProp = Get-PnpDeviceProperty -InstanceId $dev.InstanceId `
+    -KeyName 'DEVPKEY_Device_Service'
+$svc = $svcProp.Data
+$infProp = Get-PnpDeviceProperty -InstanceId $dev.InstanceId `
+    -KeyName 'DEVPKEY_Device_DriverInfPath'
+$inf = $infProp.Data
+[pscustomobject]@{
+    present = $true
+    service = $svc
+    inf = $inf
+    description = $dev.FriendlyName
+    is_admin = $admin
+} | ConvertTo-Json -Compress
+"""
+
+_ELEVATED_SCRIPT: Final = r"""
+param([Parameter(Mandatory = $true)][string]$ResultPath)
+$ErrorActionPreference = 'Stop'
+$result = [ordered]@{ ok = $false; detail = ''; inf = $null; service = $null }
+try {
+    Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class CairnWinUsbBinder {
+    [DllImport("newdev.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern bool UpdateDriverForPlugAndPlayDevicesW(
+        IntPtr hwndParent,
+        string HardwareId,
+        string FullInfPath,
+        uint InstallFlags,
+        out bool RebootRequired
+    );
+}
+"@
+    $dev = Get-PnpDevice -PresentOnly | Where-Object {
+        $_.InstanceId -like 'USB\VID_04E8&PID_685D\*'
+    } | Select-Object -First 1
+    if (-not $dev) {
+        throw 'No Samsung Download Mode USB device (04E8:685D) is connected.'
+    }
+    $svcProp = Get-PnpDeviceProperty -InstanceId $dev.InstanceId `
+        -KeyName 'DEVPKEY_Device_Service'
+    $svc = $svcProp.Data
+    $result.service = $svc
+    if ($svc -eq 'WinUSB') {
+        $result.ok = $true
+        $result.detail = 'WinUSB is already bound to the Samsung Download Mode interface.'
+    }
+    else {
+        $inf = $null
+        foreach ($file in Get-ChildItem 'C:\Windows\INF\oem*.inf' -ErrorAction SilentlyContinue) {
+            try {
+                $text = [System.IO.File]::ReadAllText($file.FullName)
+            }
+            catch {
+                continue
+            }
+            if (($text -match 'VID_04E8&PID_685D') -and ($text -match '(?i)winusb|libwdi')) {
+                $inf = $file.FullName
+                break
+            }
+        }
+        if (-not $inf) {
+            $dirs = Get-ChildItem 'C:\Windows\System32\DriverStore\FileRepository' -Directory `
+                -Filter 'samsung_usb.inf_*' -ErrorAction SilentlyContinue
+            foreach ($dir in $dirs) {
+                $candidate = Join-Path $dir.FullName 'samsung_usb.inf'
+                if (-not (Test-Path -LiteralPath $candidate)) { continue }
+                try {
+                    $text = [System.IO.File]::ReadAllText($candidate)
+                }
+                catch {
+                    continue
+                }
+                if (($text -match 'VID_04E8&PID_685D') -and ($text -match '(?i)winusb')) {
+                    $inf = $candidate
+                    break
+                }
+            }
+        }
+        if (-not $inf) {
+            throw 'No WinUSB INF for 04E8:685D is installed. Run Zadig once (WinUSB), then retry.'
+        }
+        $reboot = $false
+        # INSTALLFLAG_FORCE (1) | INSTALLFLAG_NONINTERACTIVE (4). The UAC prompt
+        # is the operator's confirmation; the INF is the already-installed
+        # libwdi WinUSB package, so no new third-party package is introduced.
+        $ok = [CairnWinUsbBinder]::UpdateDriverForPlugAndPlayDevicesW(
+            [IntPtr]::Zero,
+            'USB\VID_04E8&PID_685D',
+            $inf,
+            5,
+            [ref]$reboot
+        )
+        if (-not $ok) {
+            $err = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+            throw "WinUSB rebind failed (Win32 error $err; INF $inf)."
+        }
+        Start-Sleep -Seconds 1
+        $afterProp = Get-PnpDeviceProperty -InstanceId $dev.InstanceId `
+            -KeyName 'DEVPKEY_Device_Service'
+        $svcAfter = $afterProp.Data
+        $result.service = $svcAfter
+        if ($svcAfter -ne 'WinUSB') {
+            throw "Driver update returned success but the bound service is '$svcAfter'."
+        }
+        $result.ok = $true
+        $result.inf = $inf
+        $result.detail = 'WinUSB is now bound to the Samsung Download Mode interface.'
+    }
+}
+catch {
+    $result.ok = $false
+    $result.detail = $_.Exception.Message
+}
+$result | ConvertTo-Json -Compress | Set-Content -LiteralPath $ResultPath -Encoding UTF8
+"""
+
+
+class DriverRepairError(CairnError):
+    code = "SAMSUNG_DRIVER_REPAIR_ERROR"
+
+
+@dataclass(frozen=True, slots=True)
+class DriverStatus:
+    platform: str
+    supported: bool
+    present: bool
+    service: str | None
+    inf: str | None
+    description: str | None
+    is_admin: bool
+    is_winusb: bool
+    detail: str
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "platform": self.platform,
+            "supported": self.supported,
+            "present": self.present,
+            "service": self.service,
+            "inf": self.inf,
+            "description": self.description,
+            "is_admin": self.is_admin,
+            "is_winusb": self.is_winusb,
+            "detail": self.detail,
+        }
+
+
+def _powershell_exe() -> str:
+    root = os.environ.get("SYSTEMROOT", r"C:\Windows")
+    candidate = Path(root) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    if candidate.is_file():
+        return str(candidate)
+    found = shutil.which("powershell.exe")
+    if found:
+        return found
+    raise DriverRepairError("Windows PowerShell was not found on this host")
+
+
+def _run_powershell(script: str, *, timeout_s: int) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # noqa: S603 - fixed PowerShell path and constant script
+        [_powershell_exe(), "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout_s,
+        check=False,
+    )
+
+
+def _parse_check_output(text: str, *, admin: bool) -> DriverStatus:
+    raw = text.strip()
+    if not raw:
+        raise DriverRepairError("Windows driver check returned no output")
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise DriverRepairError(f"Windows driver check returned invalid JSON: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise DriverRepairError("Windows driver check returned a non-object payload")
+    present = payload.get("present") is True
+    service_raw = payload.get("service")
+    service = service_raw.strip() if isinstance(service_raw, str) and service_raw.strip() else None
+    inf_raw = payload.get("inf")
+    inf = inf_raw.strip() if isinstance(inf_raw, str) and inf_raw.strip() else None
+    desc_raw = payload.get("description")
+    description = desc_raw.strip() if isinstance(desc_raw, str) and desc_raw.strip() else None
+    is_admin = payload.get("is_admin") is True
+    is_winusb = present and (service or "").lower() == "winusb"
+    if not present:
+        detail = "No Samsung Download Mode USB device (04E8:685D) is present."
+    elif is_winusb:
+        detail = "WinUSB is bound to the Samsung Download Mode interface."
+    else:
+        detail = (
+            f"Samsung Download Mode is bound to {service or 'an unknown driver'}; "
+            "WinUSB is required for Heimdall sessions (HF-0005)."
+        )
+    return DriverStatus(
+        platform="win32",
+        supported=True,
+        present=present,
+        service=service,
+        inf=inf,
+        description=description,
+        is_admin=is_admin or admin,
+        is_winusb=is_winusb,
+        detail=detail,
+    )
+
+
+def check_download_driver() -> DriverStatus:
+    """Read-only Windows PnP check for the Samsung Download Mode interface."""
+    if sys.platform != "win32":
+        return DriverStatus(
+            platform=sys.platform,
+            supported=False,
+            present=False,
+            service=None,
+            inf=None,
+            description=None,
+            is_admin=False,
+            is_winusb=False,
+            detail="Automatic driver repair is implemented for Windows only.",
+        )
+    try:
+        completed = _run_powershell(_CHECK_SCRIPT, timeout_s=_CHECK_TIMEOUT_S)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise DriverRepairError(f"Windows driver check failed: {exc}") from exc
+    if completed.returncode != 0:
+        detail = completed.stderr.strip() or completed.stdout.strip() or "unknown error"
+        raise DriverRepairError(f"Windows driver check failed: {detail}")
+    return _parse_check_output(completed.stdout, admin=False)
+
+
+def _atomic_write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temp_name = tempfile.mkstemp(prefix=path.name + ".", dir=path.parent)
+    temp = Path(temp_name)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp, path)
+    finally:
+        if temp.exists():
+            temp.unlink(missing_ok=True)
+
+
+def _ps_quote(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+def repair_download_driver(
+    state_dir: Path, *, timeout_s: int = _ELEVATED_TIMEOUT_S
+) -> dict[str, object]:
+    """Bind WinUSB to the Samsung Download Mode interface through a UAC prompt.
+
+    The helper is written under the state directory, launched with
+    ``Start-Process -Verb RunAs``, and writes one JSON result. The operator's
+    only action is confirming the Windows elevation prompt. On success the
+    caller gets the verified post-repair driver status; nothing is reported as
+    repaired unless the bound service is WinUSB afterwards.
+    """
+    if sys.platform != "win32":
+        raise DriverRepairError("Automatic driver repair is implemented for Windows only.")
+    before = check_download_driver()
+    if before.is_winusb:
+        return {
+            "ok": True,
+            "already_winusb": True,
+            "detail": before.detail,
+            "driver": before.to_dict(),
+        }
+    if not before.present:
+        return {
+            "ok": False,
+            "already_winusb": False,
+            "detail": before.detail,
+            "driver": before.to_dict(),
+        }
+    repair_dir = Path(state_dir) / "flash"
+    script_path = repair_dir / "repair_download_driver.ps1"
+    _atomic_write(script_path, _ELEVATED_SCRIPT)
+    powershell = _powershell_exe()
+    with tempfile.TemporaryDirectory(prefix="cairn-driver-") as temp_dir:
+        result_path = Path(temp_dir) / "result.json"
+        if before.is_admin:
+            completed = subprocess.run(  # noqa: S603 - fixed path, state-dir script
+                [
+                    powershell,
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    str(script_path),
+                    "-ResultPath",
+                    str(result_path),
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout_s,
+                check=False,
+            )
+            if completed.returncode != 0 and not result_path.exists():
+                detail = completed.stderr.strip() or completed.stdout.strip() or "helper failed"
+                raise DriverRepairError(f"elevated driver helper failed: {detail}")
+        else:
+            args = " ".join(
+                [
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    _ps_quote(str(script_path)),
+                    "-ResultPath",
+                    _ps_quote(str(result_path)),
+                ]
+            )
+            elevate = (
+                "Start-Process -FilePath 'powershell.exe' "
+                f"-ArgumentList @({args}) -Verb RunAs -Wait -WindowStyle Hidden"
+            )
+            try:
+                completed = subprocess.run(  # noqa: S603 - fixed PowerShell, constant args
+                    [
+                        powershell,
+                        "-NoProfile",
+                        "-ExecutionPolicy",
+                        "Bypass",
+                        "-Command",
+                        elevate,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=timeout_s,
+                    check=False,
+                )
+            except subprocess.TimeoutExpired as exc:
+                raise DriverRepairError(
+                    "elevated driver repair timed out waiting for the UAC prompt or helper"
+                ) from exc
+            if completed.returncode != 0 and not result_path.exists():
+                detail = (
+                    completed.stderr.strip() or completed.stdout.strip() or "UAC denied or failed"
+                )
+                return {
+                    "ok": False,
+                    "already_winusb": False,
+                    "detail": f"Windows elevation was not completed: {detail}",
+                    "driver": before.to_dict(),
+                }
+        helper_payload: dict[str, object] | None = None
+        if result_path.is_file():
+            try:
+                raw = json.loads(result_path.read_text(encoding="utf-8-sig"))
+            except (OSError, json.JSONDecodeError):
+                raw = None
+            if isinstance(raw, dict):
+                helper_payload = raw
+        if helper_payload is None:
+            raise DriverRepairError("elevated driver helper returned no result")
+        helper_ok = helper_payload.get("ok") is True
+        helper_detail = str(helper_payload.get("detail") or "").strip()
+    # Re-check independently. A helper claim alone is not proof of the binding.
+    after = before
+    for _ in range(5):
+        after = check_download_driver()
+        if after.is_winusb:
+            break
+        time.sleep(0.5)
+    if helper_ok and after.is_winusb:
+        return {
+            "ok": True,
+            "already_winusb": False,
+            "detail": helper_detail or after.detail,
+            "driver": after.to_dict(),
+        }
+    detail = helper_detail or "WinUSB did not bind to the Samsung Download Mode interface."
+    if after.is_winusb:
+        detail = "WinUSB bound, but the helper reported an error; re-check required."
+    return {
+        "ok": False,
+        "already_winusb": False,
+        "detail": detail,
+        "driver": after.to_dict(),
+    }

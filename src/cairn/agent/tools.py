@@ -287,6 +287,45 @@ def build_tools(context: Mapping[str, Any] | None = None) -> ToolRegistry:
 
     add("budget", "Check a Samsung session budget.", "read", samsung_budget)
 
+    def samsung_driver_check(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+        body = _read_body(args)
+        body["action"] = "driver_check"
+        return _service(ctx, "POST", "samsung", body)
+
+    add(
+        "samsung_driver_check",
+        "Check whether the Samsung Download Mode USB interface is bound to the "
+        "WinUSB driver. Heimdall needs WinUSB; the Samsung dg_ssudbus driver lets "
+        "detect succeed but makes every real session fail (HF-0005).",
+        "read",
+        samsung_driver_check,
+    )
+
+    def samsung_driver_repair(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+        if ctx.get("simulation_only") or ctx.get("real_authorized") is not True:
+            return {
+                "_status": 403,
+                "error": (
+                    "driver repair is a host system change and is allowed only in the "
+                    "operator-approved real phase"
+                ),
+            }
+        return _service(
+            ctx,
+            "POST",
+            "samsung",
+            {"action": "driver_repair", "real": True},
+        )
+
+    add(
+        "samsung_driver_repair",
+        "Bind WinUSB to the Samsung Download Mode USB interface through a Windows "
+        "UAC prompt. The operator confirms the elevation prompt; the tool verifies "
+        "the resulting driver binding before it reports success.",
+        "write",
+        samsung_driver_repair,
+    )
+
     # Write / gated execution.
     #
     # Real writes are possible only when the operator's request puts the flow

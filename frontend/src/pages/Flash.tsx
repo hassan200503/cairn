@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { apiPost, fetchPolicy, streamJob } from "../api";
 import { Button, ErrorBox, Pill, ProgressBar, Spinner, formatTime, safeText } from "../components";
 import { Icon } from "../icons";
@@ -597,6 +598,16 @@ export function FlashPage() {
       })
       .catch(() => undefined);
   }, [job]);
+
+  // Lock page scroll while the real-write confirmation dialog is open.
+  useEffect(() => {
+    if (!confirmOpen) return;
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = previous;
+    };
+  }, [confirmOpen]);
 
   // A passed simulation opens the confirmation dialog for the real phase.
   useEffect(() => {
@@ -1461,7 +1472,9 @@ export function FlashPage() {
         </section>
       )}
 
-      {confirmOpen && simulationId && (
+      {confirmOpen &&
+        simulationId &&
+        createPortal(
         <div
           className="flash-modal-backdrop"
           role="presentation"
@@ -1567,7 +1580,8 @@ export function FlashPage() {
               </Button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );

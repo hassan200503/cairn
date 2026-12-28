@@ -1,0 +1,172 @@
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from cairn.agent.tools import build_tools
+from cairn.samsung.driver import (
+    DriverRepairError,
+    DriverStatus,
+    _parse_check_output,
+    check_download_driver,
+    repair_download_driver,
+)
+from cairn.service.app import dispatch
+from cairn.service.policy import RealExecutionPolicy
+
+
+def _status(*, present: bool, service: str | None) -> DriverStatus:
+    return DriverStatus(
+        platform="win32",
+        supported=True,
+        present=present,
+        service=service,
+        inf="oem243.inf",
+        description="SAMSUNG USB",
+        is_admin=False,
+        is_winusb=present and (service or "").lower() == "winusb",
+        detail="fixture",
+    )
+
+
+def test_check_output_marks_dg_ssudbus_as_not_winusb() -> None:
+    payload = {
+        "present": True,
+        "service": "dg_ssudbus",
+        "inf": "oem6.inf",
+        "description": "SAMSUNG Mobile USB CDC Composite Device",
+        "is_admin": False,
+    }
+    status = _parse_check_output(json.dumps(payload), admin=False)
+    assert status.is_winusb is False
+    assert status.service == "dg_ssudbus"
+    assert "HF-0005" in status.detail
+
+
+def test_check_output_marks_winusb_ready() -> None:
+    status = _parse_check_output(
+        json.dumps({"present": True, "service": "WinUSB", "is_admin": True}),
+        admin=False,
+    )
+    assert status.is_winusb is True
+    assert status.is_admin is True
+
+
+def test_check_output_rejects_invalid_json() -> None:
+    with pytest.raises(DriverRepairError):
+        _parse_check_output("not json", admin=False)
+
+
+def test_check_download_driver_uses_powershell(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("cairn.samsung.driver.sys.platform", "win32")
+    monkeypatch.setattr(
+        "cairn.samsung.driver._run_powershell",
+        lambda script, timeout_s: subprocess.CompletedProcess(
+            ["powershell.exe"], 0, stdout='{"present":true,"service":"WinUSB"}', stderr=""
+        ),
+    )
+    status = check_download_driver()
+    assert status.is_winusb is True
+
+
+def test_check_download_driver_is_unsupported_off_windows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("cairn.samsung.driver.sys.platform", "linux")
+    status = check_download_driver()
+    assert status.supported is False
+    assert status.is_winusb is False
+
+
+def test_repair_returns_ok_when_already_winusb(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr("cairn.samsung.driver.sys.platform", "win32")
+    monkeypatch.setattr(
+        "cairn.samsung.driver.check_download_driver",
+        lambda: _status(present=True, service="WinUSB"),
+    )
+    result = repair_download_driver(tmp_path)
+    assert result["ok"] is True
+    assert result["already_winusb"] is True
+
+
+def test_repair_returns_no_device_without_elevation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr("cairn.samsung.driver.sys.platform", "win32")
+    monkeypatch.setattr(
+        "cairn.samsung.driver.check_download_driver",
+        lambda: _status(present=False, service=None),
+    )
+    result = repair_download_driver(tmp_path)
+    assert result["ok"] is False
+    assert result["already_winusb"] is False
+
+
+def test_samsung_driver_check_dispatch(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "cairn.service.app.check_download_driver",
+        lambda: _status(present=True, service="WinUSB"),
+    )
+    status, payload = dispatch("POST", "samsung", {"action": "driver_check"})
+    assert status == 200
+    assert payload["is_winusb"] is True
+
+
+def test_driver_repair_requires_policy_and_real_phase(monkeypatch: pytest.MonkeyPatch) -> None:
+    status, payload = dispatch(
+        "POST",
+        "samsung",
+        {"action": "driver_repair"},
+        policy=RealExecutionPolicy(enabled=True),
+    )
+    assert status == 403
+    assert "real phase" in str(payload["error"])
+
+    status, payload = dispatch(
+        "POST",
+        "samsung",
+        {"action": "driver_repair", "real": True},
+        policy=RealExecutionPolicy(enabled=False),
+    )
+    assert status == 403
+    assert "policy" in str(payload["error"])
+
+
+def test_driver_repair_tool_is_blocked_in_simulation() -> None:
+    tools = build_tools()
+    result = tools.call("samsung_driver_repair", {}, {"simulation_only": True})
+    assert result["_status"] == 403
+    assert "real phase" in str(result["error"])
+    result = tools.call("samsung_driver_repair", {}, {"real_authorized": False})
+    assert result["_status"] == 403
+
+
+def test_driver_repair_tool_invokes_service_in_real_phase(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    called: dict[str, Any] = {}
+
+    def fake_dispatch(
+        method: str,
+        endpoint: str,
+        body: dict[str, Any],
+        **kwargs: Any,
+    ) -> tuple[int, dict[str, Any]]:
+        called.update(body)
+        return 200, {"ok": True, "detail": "WinUSB bound"}
+
+    monkeypatch.setattr("cairn.agent.tools.dispatch", fake_dispatch)
+    tools = build_tools()
+    result = tools.call(
+        "samsung_driver_repair",
+        {"real": False},
+        {"real_authorized": True, "policy": RealExecutionPolicy(enabled=True)},
+    )
+    assert result["ok"] is True
+    assert called == {"action": "driver_repair", "real": True}

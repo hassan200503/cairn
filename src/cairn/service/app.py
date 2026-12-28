@@ -70,6 +70,7 @@ from cairn.flash import (
     FlashProfileStore,
     SimulationGrantError,
     SimulationGrantStore,
+    clear_detection_cache,
     discover_heimdall,
     evaluate_profile,
     probe_download_mode,
@@ -106,6 +107,11 @@ from cairn.samsung.approval import (
     samsung_approval_inputs,
     validate_samsung_issue_context,
     verify_samsung_approval,
+)
+from cairn.samsung.driver import (
+    DriverRepairError,
+    check_download_driver,
+    repair_download_driver,
 )
 from cairn.samsung.execute import (
     SamsungRefused,
@@ -1985,12 +1991,43 @@ def _samsung_wipe(
     }
 
 
+def _samsung_driver(
+    body: dict[str, Any],
+    artifacts: ArtifactStore | None,
+    policy: RealExecutionPolicy | None,
+) -> dict[str, object]:
+    try:
+        if body.get("action") == "driver_check":
+            return check_download_driver().to_dict()
+        active = policy if policy is not None else RealExecutionPolicy.from_env()
+        if body.get("real") is not True:
+            raise ServiceError(
+                "driver repair is a host system change; it is allowed only in the "
+                "operator-approved real phase",
+                status=403,
+            )
+        if not active.enabled:
+            raise ServiceError(
+                "driver repair needs the real-execution policy; start cairn ui with "
+                "--enable-real-execution",
+                status=403,
+            )
+        result = repair_download_driver(_state_dir_for(artifacts))
+        if result.get("ok") is True:
+            clear_detection_cache()
+        return result
+    except DriverRepairError as exc:
+        raise ServiceError(str(exc), status=409) from exc
+
+
 def _samsung(
     body: dict[str, Any],
     artifacts: ArtifactStore | None,
     policy: RealExecutionPolicy | None,
 ) -> dict[str, object]:
     action = str(_require(body, "action"))
+    if action in {"driver_check", "driver_repair"}:
+        return _samsung_driver(body, artifacts, policy)
     if action == "detect":
         if body.get("simulated") is True or body.get("simulate") is True:
             return {
@@ -2568,9 +2605,17 @@ def _flash_flow(
             on_event=on_real_activity,
         )
         if required_tool == "samsung_wipe":
-            tool_instruction = "Call samsung_wipe once with empty arguments (erase userdata)."
+            tool_instruction = (
+                "First call samsung_driver_check. If WinUSB is not bound, call "
+                "samsung_driver_repair once; the operator confirms the Windows UAC prompt. "
+                "Then call samsung_wipe once with empty arguments (erase userdata)."
+            )
         elif required_tool == "samsung_execute":
-            tool_instruction = "Call samsung_execute once with empty arguments."
+            tool_instruction = (
+                "First call samsung_driver_check. If WinUSB is not bound, call "
+                "samsung_driver_repair once; the operator confirms the Windows UAC prompt. "
+                "Then call samsung_execute once with empty arguments."
+            )
         else:
             tool_instruction = "Call execute once with empty arguments."
         prompt = (
@@ -2610,20 +2655,24 @@ def _flash_flow(
             "approve the real phase. Work like a careful engineer: inspect state and "
             "evidence, then call samsung_wipe once with empty arguments. The flow supplies "
             "the operator's plan, PIT, device readings, typed wipe consent (simulation "
-            "default), and approval paths and forces real execution off. If a tool fails, "
-            "treat the error as evidence, reason about the cause, and choose a different "
-            "safe action so the simulation completes. Do not attempt any real write. "
-            "State a verification level with every claim."
+            "default), and approval paths and forces real execution off. In this simulation "
+            "phase do not call samsung_driver_repair; host driver repair belongs only to "
+            "the approved real phase. If a tool fails, treat the error as evidence, reason "
+            "about the cause, and choose a different safe action so the simulation "
+            "completes. Do not attempt any real write. State a verification level with "
+            "every claim."
         )
     elif required_tool == "samsung_execute":
         prompt = (
             "Complete a simulated Samsung flash end to end so the operator can approve "
             "the real phase. Inspect state and evidence, then call samsung_execute once "
             "with empty arguments. The flow supplies the operator's plan, PIT, device "
-            "readings, and approval paths and forces real execution off. If a tool fails, "
-            "treat the error as evidence, reason about the cause, and choose a different "
-            "safe action so the simulation completes. Do not attempt any real write. "
-            "State a verification level with every claim."
+            "readings, and approval paths and forces real execution off. In this simulation "
+            "phase do not call samsung_driver_repair; host driver repair belongs only to "
+            "the approved real phase. If a tool fails, treat the error as evidence, reason "
+            "about the cause, and choose a different safe action so the simulation "
+            "completes. Do not attempt any real write. State a verification level with "
+            "every claim."
         )
     else:
         prompt = (

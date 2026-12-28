@@ -6,6 +6,28 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.8] - 2026-12-28
+
+### Added
+
+- Model-callable Samsung driver tools (ADR-056): `samsung_driver_check` reads
+  the Windows PnP binding of the Download Mode USB interface, and
+  `samsung_driver_repair` (real phase only, policy required) binds the
+  installed WinUSB INF after the operator confirms a Windows UAC prompt. The
+  real-phase prompt calls the check, optional repair, then the required write
+  tool.
+
+### Fixed
+
+- The AI Flash confirmation dialog now portals to `document.body` and locks
+  page scroll, so a long live event feed no longer opens it off-screen and
+  leaves a blank dimmed page.
+
+### Tests
+
+- Added 11 tests in `tests/test_samsung_driver.py`; full suite: 925 passed,
+  7 skipped. Ruff, format, mypy, frontend build, and browser E2E pass.
+
 ## [0.3.7] - 2026-12-28
 
 ### Added

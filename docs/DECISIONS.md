@@ -1408,3 +1408,39 @@ the HF-0003/HF-0005/HF-0006 hardware blockers still apply. On this host,
 (HF-0006); the real phase reports those failures and does not claim
 screen-lock removal. Screen-lock removal remains a legitimate factory reset,
 never an FRP bypass.
+
+## ADR-056 - Model-called Windows driver repair behind UAC, and portaled confirmation dialog
+
+Date: 2026-12-28
+
+**Context.** HF-0005 makes real Heimdall sessions fail while Windows binds the
+Samsung `dg_ssudbus` driver to the Download Mode interface (`heimdall detect`
+still succeeds, but `print-pit` and writes fail with libusb access errors).
+The manual remediation was a Zadig swap, so the model could not complete it in
+the gated flow. Separately, the AI Flash confirmation dialog opened as a
+fixed-position child of `.page`; the page's retained `fadeUp` transform made
+`fixed` relative to the long page rather than the viewport, so the dialog could
+open off-screen and the page appeared blank.
+
+**Decision.** Add `cairn.samsung.driver` with a read-only PnP check and a
+UAC-gated repair. The read-only check selects only
+`USB\VID_04E8&PID_685D\*` (the composite interface, not the modem) and reports
+the bound service. Repair is allowed only with `real: true` and local policy
+enabled, and only from the operator-approved real phase through
+`samsung_driver_repair`. It launches a fixed PowerShell helper with
+`Start-Process -Verb RunAs -Wait` so the operator confirms one Windows UAC
+prompt; the helper binds the already-installed WinUSB INF for the hardware ID
+with `UpdateDriverForPlugAndPlayDevicesW` (no new driver package is
+introduced), and Cairn independently re-checks the resulting service before
+reporting success. The real-phase prompt asks the model to call
+`samsung_driver_check`, then `samsung_driver_repair` when needed, then the
+required write tool. Simulation rejects repair with 403.
+
+Render the confirmation modal through `createPortal(..., document.body)` and
+lock body scroll while it is open, so it always centers in the viewport.
+
+**Consequences.** The model can now diagnose and repair HF-0005 as a tool call
+with only a UAC confirmation from the operator. The helper does not prove the
+device supports Download Mode factory reset: HF-0006 still blocks the erase on
+A06 firmware, and a recovery-menu reset still needs physical key presses.
+Cairn does not claim screen-lock removal on that firmware.

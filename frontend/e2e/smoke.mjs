@@ -426,6 +426,23 @@ try {
   await page.getByRole("button", { name: "AI Flash", exact: true }).click();
   await page.getByRole("heading", { name: /Plug in a device/ }).waitFor();
   await page.getByRole("dialog").waitFor({ timeout: 15000 });
+  const portalParent = await page
+    .locator(".flash-modal-backdrop")
+    .evaluate((element) => element.parentElement?.tagName ?? "");
+  if (portalParent !== "BODY") {
+    throw new Error(`Confirmation dialog is not portaled to body: ${portalParent}`);
+  }
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  const dialogBox = await page.getByRole("dialog").boundingBox();
+  const viewport = page.viewportSize();
+  if (
+    !dialogBox ||
+    !viewport ||
+    dialogBox.y < 0 ||
+    dialogBox.y + dialogBox.height > viewport.height
+  ) {
+    throw new Error(`Confirmation dialog is outside the viewport after scroll: ${JSON.stringify(dialogBox)}`);
+  }
   if (!autoSimRequest || autoSimRequest.use_profile !== true || autoSimRequest.real === true) {
     throw new Error(`Samsung auto-flow did not auto-start the simulation: ${JSON.stringify(autoSimRequest)}`);
   }
