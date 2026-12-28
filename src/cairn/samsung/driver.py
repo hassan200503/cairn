@@ -259,9 +259,13 @@ def _parse_check_output(text: str, *, admin: bool) -> DriverStatus:
     )
 
 
+def _is_windows() -> bool:
+    return sys.platform == "win32"
+
+
 def check_download_driver() -> DriverStatus:
     """Read-only Windows PnP check for the Samsung Download Mode interface."""
-    if sys.platform != "win32":
+    if not _is_windows():
         return DriverStatus(
             platform=sys.platform,
             supported=False,
@@ -313,7 +317,7 @@ def repair_download_driver(
     caller gets the verified post-repair driver status; nothing is reported as
     repaired unless the bound service is WinUSB afterwards.
     """
-    if sys.platform != "win32":
+    if not _is_windows():
         raise DriverRepairError("Automatic driver repair is implemented for Windows only.")
     before = check_download_driver()
     if before.is_winusb:
