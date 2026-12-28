@@ -584,18 +584,26 @@ class AdminService:
             api_key=api_key,
             base_url=state.base_url,
             timeout_s=30.0,
-            max_tokens=32,
+            max_tokens=64,
             retries=0,
         )
         try:
             client = create_provider(config)
             completion = client.complete(
                 [Message(role="user", content="Reply with the single word: ready")],
-                max_tokens=16,
+                # Reasoning models spend tokens on reasoning_content before the reply,
+                # so 16 tokens can yield an empty message even on a healthy model.
+                max_tokens=64,
                 timeout_s=30.0,
             )
         except ProviderError as exc:
-            raise AdminError(f"connection test failed: {exc}", status=502) from exc
+            detail = str(exc)
+            if "timed out" in detail:
+                detail += (
+                    f"; model {model[:200]} did not answer within 30 s, "
+                    "try another chat model from the list"
+                )
+            raise AdminError(f"connection test failed: {detail}", status=502) from exc
         except Exception as exc:
             raise AdminError(f"connection test failed: {type(exc).__name__}", status=502) from exc
         return 200, {

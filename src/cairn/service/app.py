@@ -11,6 +11,7 @@ separately (ADR-032).
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import platform
 import secrets
@@ -65,6 +66,15 @@ from cairn.executor.executor import (
 )
 from cairn.executor.journal import JournalCorruptError, JournalWriteError
 from cairn.executor.real_transport import RealFastbootTransport
+from cairn.flash import (
+    FlashProfileStore,
+    SimulationGrantError,
+    SimulationGrantStore,
+    discover_heimdall,
+    evaluate_profile,
+    probe_download_mode,
+)
+from cairn.flash.profile import FlashProfile, FlashProfileError, profile_from_mapping
 from cairn.host.doctor import HostDoctor
 from cairn.jobs import Job, JobError, JobManager
 from cairn.knowledge import (
@@ -1208,49 +1218,105 @@ def _sessions(body: dict[str, Any]) -> dict[str, object]:
     return session.to_dict() | {"exit_code": session_exit_code(session)}
 
 
-def _devices(body: dict[str, Any]) -> dict[str, object]:
+def _state_profile(
+    artifacts: ArtifactStore | None,
+) -> tuple[FlashProfileStore, FlashProfile | None]:
+    store = FlashProfileStore(_state_dir_for(artifacts))
     try:
-        client, tool, simulated = _prepared_client(body)
+        return store, store.load()
+    except FlashProfileError as exc:
+        raise ServiceError(str(exc), status=400) from exc
+
+
+def _samsung_detection(body: dict[str, Any], artifacts: ArtifactStore | None) -> dict[str, object]:
+    profile: FlashProfile | None = None
+    profile_error = ""
+    try:
+        _, profile = _state_profile(artifacts)
+    except ServiceError as exc:
+        profile_error = str(exc)
+    binary = discover_heimdall(body.get("heimdall"), profile=profile)
+    if binary is None:
+        return {
+            "configured": False,
+            "available": False,
+            "detected": False,
+            "version": None,
+            "detail": profile_error
+            or "no Heimdall binary configured; save a Samsung flash profile or set CAIRN_HEIMDALL",
+        }
+    probe = probe_download_mode(binary)
+    return {"configured": True, **probe.to_dict()}
+
+
+def _devices(body: dict[str, Any], artifacts: ArtifactStore | None = None) -> dict[str, object]:
+    devices: list[dict[str, object]] = []
+    fastboot_tool: dict[str, object] | None = None
+    fastboot_ok = False
+    fastboot_detail = ""
+    simulated = body.get("simulate") not in (None, "")
+    try:
+        client, fastboot_tool, simulated = _prepared_client(body)
     except ServiceError as exc:
         # The workbench polls device presence; a missing tool is an ordinary
         # "no device seen yet" state, not a failed request.
         if exc.status != 400:
             raise
-        return {
-            "simulated": body.get("simulate") not in (None, ""),
-            "tool": None,
-            "ok": False,
-            "detail": str(exc),
-            "devices": [],
-            "raw_serials_returned": False,
-        }
-    result = client.devices()
-    devices: list[dict[str, object]] = []
-    if result.ok:
-        for line in result.stdout.splitlines():
-            parts = line.strip().split()
-            if len(parts) < 2:
-                continue
-            serial = parts[0]
-            digest = hashlib.sha256(serial.encode("utf-8")).hexdigest()
+        fastboot_detail = str(exc)
+    else:
+        result = client.devices()
+        fastboot_ok = result.ok
+        if result.ok:
+            for line in result.stdout.splitlines():
+                parts = line.strip().split()
+                if len(parts) < 2:
+                    continue
+                serial = parts[0]
+                digest = hashlib.sha256(serial.encode("utf-8")).hexdigest()
+                devices.append(
+                    {
+                        "id": f"fastboot:{digest[:16]}",
+                        "serial_sha256": digest,
+                        "state": parts[1],
+                        "transport": "fastboot",
+                    }
+                )
+        else:
+            fastboot_detail = (
+                result.stderr.strip() or result.stdout.strip() or "fastboot devices failed"
+            )
+    samsung_payload: dict[str, object] | None = None
+    if body.get("detect_samsung") is True:
+        samsung_payload = _samsung_detection(body, artifacts)
+        if samsung_payload.get("detected") is True:
             devices.append(
                 {
-                    "id": f"fastboot:{digest[:16]}",
-                    "serial_sha256": digest,
-                    "state": parts[1],
-                    "transport": "fastboot",
+                    "id": "samsung:download-mode",
+                    "serial_sha256": None,
+                    "state": "download",
+                    "transport": "samsung-download",
+                    "platform": "samsung",
                 }
             )
-    return {
+    samsung_detected = bool(samsung_payload and samsung_payload.get("detected") is True)
+    ok = fastboot_ok or samsung_detected
+    detail = ""
+    if not ok:
+        parts_detail = [fastboot_detail] if fastboot_detail else []
+        if samsung_payload is not None and samsung_payload.get("detail"):
+            parts_detail.append(str(samsung_payload["detail"]))
+        detail = "; ".join(parts_detail) or "no device detected"
+    response: dict[str, object] = {
         "simulated": simulated,
-        "tool": tool,
-        "ok": result.ok,
-        "detail": ""
-        if result.ok
-        else (result.stderr.strip() or result.stdout.strip() or "fastboot devices failed"),
+        "tool": fastboot_tool,
+        "ok": ok,
+        "detail": detail,
         "devices": devices,
         "raw_serials_returned": False,
     }
+    if samsung_payload is not None:
+        response["samsung"] = samsung_payload
+    return response
 
 
 # ---------------------------------------------------------------- samsung
@@ -2082,8 +2148,200 @@ def _learning_paths(artifacts: ArtifactStore | None) -> tuple[Path, Path]:
     return root / "experiences.sqlite3", root / "model.json"
 
 
-def _flash_flow(
+_FLASH_PROFILE_KEYS: tuple[str, ...] = (
+    "schema_version",
+    "enabled",
+    "platform",
+    "operation",
+    "heimdall",
+    "plan",
+    "pit",
+    "device_model",
+    "device_binary_floor",
+    "token",
+    "key",
+    "updated_at",
+)
+
+_FLASH_FINGERPRINT_KEYS: tuple[str, ...] = (
+    "platform",
+    "operation",
+    "heimdall",
+    "plan",
+    "pit",
+    "device_model",
+    "device_binary_floor",
+    "token",
+    "key",
+    "package",
+    "index",
+    "state",
+    "simulate",
+    "fastboot",
+    "journal",
+    "staging_dir",
+)
+
+
+def _flash_auto(
     body: dict[str, Any],
+    artifacts: ArtifactStore | None,
+    policy: RealExecutionPolicy | None,
+) -> dict[str, object]:
+    action = str(body.get("action") or "get").strip().lower()
+    store = FlashProfileStore(_state_dir_for(artifacts))
+    profile: FlashProfile | None
+    if action == "get":
+        try:
+            profile = store.load()
+        except FlashProfileError as exc:
+            raise ServiceError(str(exc), status=400) from exc
+    elif action == "clear":
+        store.clear()
+        profile = None
+    elif action == "save":
+        raw = {key: body.get(key) for key in _FLASH_PROFILE_KEYS if key in body}
+        floor = raw.get("device_binary_floor")
+        if isinstance(floor, str) and floor.strip().isdigit():
+            raw["device_binary_floor"] = int(floor.strip())
+        raw.setdefault("enabled", True)
+        if raw.get("enabled") is None:
+            raw["enabled"] = True
+        try:
+            profile = store.save(profile_from_mapping(raw))
+        except FlashProfileError as exc:
+            raise ServiceError(str(exc), status=400) from exc
+    else:
+        raise ServiceError("unknown flash_auto action; use get, save, or clear", status=400)
+
+    active = policy if policy is not None else RealExecutionPolicy.from_env()
+    preflight: dict[str, object] | None = None
+    if profile is not None:
+        preflight = evaluate_profile(profile)
+        preflight["policy_enabled"] = active.enabled
+        preflight["confirmation_phrase"] = active.confirmation_phrase
+        preflight["real_ready"] = bool(preflight.get("real_ready")) and active.enabled
+        if not active.enabled:
+            raw_blocking = preflight.get("blocking")
+            blocking: list[object] = list(raw_blocking) if isinstance(raw_blocking, list) else []
+            blocking.append(
+                "real_execution: real-device execution is disabled by local policy; "
+                "start cairn ui with --enable-real-execution"
+            )
+            preflight["blocking"] = blocking
+    return {
+        "configured": profile is not None,
+        "profile": profile.to_dict() if profile is not None else None,
+        "policy": active.to_dict(),
+        "preflight": preflight,
+    }
+
+
+def _merge_flash_profile(body: dict[str, Any], artifacts: ArtifactStore | None) -> dict[str, Any]:
+    merged = dict(body)
+    if merged.get("use_profile") is not True:
+        return merged
+    _, profile = _state_profile(artifacts)
+    if profile is None:
+        raise ServiceError("Samsung auto-flash profile is not configured", status=400)
+    if not profile.enabled:
+        raise ServiceError("Samsung auto-flash profile is disabled", status=400)
+    for key, value in profile.request_fields().items():
+        if merged.get(key) in (None, ""):
+            merged[key] = value
+    return merged
+
+
+def _flash_fingerprint(body: Mapping[str, Any]) -> str:
+    material: dict[str, object] = {}
+    for key in _FLASH_FINGERPRINT_KEYS:
+        value = body.get(key)
+        if value not in (None, ""):
+            material[key] = value
+    encoded = json.dumps(material, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _flash_platform(body: Mapping[str, Any]) -> str:
+    platform = str(body.get("platform") or "").strip().lower()
+    if not platform:
+        platform = "samsung" if body.get("plan") and not body.get("package") else "fastboot"
+    if platform not in {"samsung", "fastboot"}:
+        raise ServiceError("platform must be samsung or fastboot", status=400)
+    return platform
+
+
+def _flash_operation(body: Mapping[str, Any]) -> str:
+    operation = str(body.get("operation") or "flash").strip().lower()
+    if operation not in {"wipe", "flash"}:
+        raise ServiceError("operation must be wipe or flash", status=400)
+    return operation
+
+
+def _flash_required_tool(platform: str, operation: str) -> str:
+    if platform == "samsung":
+        return "samsung_wipe" if operation == "wipe" else "samsung_execute"
+    if operation != "flash":
+        raise ServiceError("the wipe operation requires the samsung platform", status=400)
+    return "execute"
+
+
+def _flash_consent_sentence(body: Mapping[str, Any]) -> str:
+    plan_value = body.get("plan")
+    if not isinstance(plan_value, str) or not plan_value.strip():
+        raise ServiceError("a Samsung wipe flow requires a plan", status=400)
+    try:
+        plan = load_plan(Path(plan_value))
+        return wipe_consent_sentence(plan.model, plan.csc_version)
+    except Exception as exc:
+        raise ServiceError(f"cannot load the Samsung plan: {exc}", status=400) from exc
+
+
+def _validate_real_grant_request(
+    body: Mapping[str, Any], active: RealExecutionPolicy
+) -> tuple[str, str, str, str]:
+    """Validate the operator inputs for a grant-based real phase without writing."""
+    if not active.enabled:
+        raise ServiceError(
+            "real-device execution is disabled by local policy; set "
+            "CAIRN_ENABLE_REAL_EXECUTION=1 or start cairn ui with "
+            "--enable-real-execution, and remember the KU-032 reviews remain open",
+            status=403,
+        )
+    confirmation = body.get("confirmation")
+    if not isinstance(confirmation, str) or confirmation.strip() != active.confirmation_phrase:
+        raise ServiceError(
+            "real-device execution requires the exact confirmation phrase: "
+            f"{active.confirmation_phrase}",
+            status=400,
+        )
+    platform = _flash_platform(body)
+    operation = _flash_operation(body)
+    required_tool = _flash_required_tool(platform, operation)
+    simulation_id = body.get("simulation_id")
+    if not isinstance(simulation_id, str) or not simulation_id.strip():
+        raise ServiceError(
+            "the real phase needs the simulation_id from a passed simulation phase",
+            status=400,
+        )
+    if platform == "samsung":
+        try:
+            plan = load_plan(Path(str(body.get("plan") or "")))
+        except Exception as exc:
+            raise ServiceError(f"cannot load the Samsung plan: {exc}", status=400) from exc
+        if operation == "wipe" or plan.wipe:
+            expected = _flash_consent_sentence(body)
+            actual = body.get("consent")
+            if not isinstance(actual, str) or actual.strip() != expected.strip():
+                raise ServiceError(
+                    f"the real Samsung wipe requires the exact wipe consent sentence: {expected}",
+                    status=400,
+                )
+    return platform, operation, required_tool, simulation_id.strip()
+
+
+def _flash_flow(
+    body_in: dict[str, Any],
     artifacts: ArtifactStore | None,
     policy: RealExecutionPolicy | None,
 ) -> dict[str, object]:
@@ -2094,6 +2352,8 @@ def _flash_flow(
     from cairn.agent.loop import AgentLimits, AgentLoop
     from cairn.agent.providers import create_provider
     from cairn.agent.tools import build_tools
+
+    body = _merge_flash_profile(dict(body_in), artifacts)
 
     config = ai_runtime.resolve_agent_config(_state_dir_for(artifacts))
     if not config.enabled:
@@ -2116,6 +2376,38 @@ def _flash_flow(
     max_time_s = float(body.get("max_time_s", 300) or 300)
     if max_time_s <= 0:
         max_time_s = 300.0
+
+    platform_label = _flash_platform(body)
+    operation = _flash_operation(body)
+    required_tool = _flash_required_tool(platform_label, operation)
+    real_requested = bool(body.get("real"))
+    profile_flow = body.get("use_profile") is True
+    raw_simulation_id = body.get("simulation_id")
+    simulation_id_in = raw_simulation_id.strip() if isinstance(raw_simulation_id, str) else ""
+    grant_mode = profile_flow or bool(simulation_id_in)
+
+    active_policy = policy if policy is not None else RealExecutionPolicy.from_env()
+    consumed_simulation_id: str | None = None
+    if real_requested and grant_mode:
+        _, _, _, simulation_id_in = _validate_real_grant_request(body, active_policy)
+        fingerprint = _flash_fingerprint(body)
+        grants = SimulationGrantStore(_state_dir_for(artifacts))
+        try:
+            grant = grants.consume(simulation_id_in, fingerprint)
+        except SimulationGrantError as exc:
+            raise ServiceError(str(exc), status=400) from exc
+        if (
+            grant.metadata.get("platform") != platform_label
+            or grant.metadata.get("operation") != operation
+            or grant.metadata.get("required_tool") != required_tool
+        ):
+            raise ServiceError(
+                "this simulation grant was issued for a different operation; run the "
+                "simulation phase again",
+                status=400,
+            )
+        consumed_simulation_id = grant.simulation_id
+    prior_simulation = real_requested and grant_mode
 
     store: ExperienceStore | None = None
     engine: LearningEngine | None = None
@@ -2152,11 +2444,19 @@ def _flash_flow(
         "timeout_s",
     )
     flow_defaults = {key: body[key] for key in defs_keys if body.get(key) not in (None, "")}
+    simulation_defaults = dict(flow_defaults)
+    if platform_label == "samsung" and body.get("plan"):
+        # The simulation runs with the sentence the operator will have to type
+        # for the real wipe; the real phase still requires the typed value.
+        simulation_defaults["consent"] = _flash_consent_sentence(body)
     simulation_context = dict(body)
+    simulation_context.pop("confirmation", None)
     simulation_context.update(
         {
             "simulation_only": True,
-            "flow_defaults": flow_defaults,
+            "real_authorized": False,
+            "required_write_tool": required_tool,
+            "flow_defaults": simulation_defaults,
             "experience_store": store,
             "learning_engine": engine,
             "artifacts": artifacts,
@@ -2212,12 +2512,13 @@ def _flash_flow(
         )
         return loop.run(prompt, context=context)
 
-    real_requested = bool(body.get("real"))
     real_context = dict(body)
+    real_context.pop("simulate", None)
     real_context.update(
         {
             "simulation_only": False,
             "real_authorized": bool(body.get("real")),
+            "required_write_tool": required_tool,
             "flow_defaults": flow_defaults,
             "artifacts": artifacts,
             "policy": policy,
@@ -2225,20 +2526,15 @@ def _flash_flow(
     )
 
     def run_real(real_body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
-        platform_name = str(body.get("platform") or "").strip().lower()
-        if not platform_name:
-            platform_name = (
-                "samsung" if body.get("plan") and not body.get("package") else "fastboot"
-            )
         context = dict(real_context)
-        context["platform"] = platform_name
+        context["platform"] = platform_label
         tools = build_tools(context)
 
         def on_real_activity(event: dict[str, Any]) -> None:
             activity = str(event.get("type", "activity"))
             step = int(event.get("step", 0) or 0)
             enriched = dict(event)
-            enriched["attempt"] = max_attempts
+            enriched["attempt"] = 1 if prior_simulation else max_attempts
             enriched["phase"] = "real"
             enriched["mode"] = "real"
             if activity == "agent_started":
@@ -2271,46 +2567,74 @@ def _flash_flow(
             cancel_check=cancel_requested,
             on_event=on_real_activity,
         )
+        if required_tool == "samsung_wipe":
+            tool_instruction = "Call samsung_wipe once with empty arguments (erase userdata)."
+        elif required_tool == "samsung_execute":
+            tool_instruction = "Call samsung_execute once with empty arguments."
+        else:
+            tool_instruction = "Call execute once with empty arguments."
         prompt = (
-            "The simulation succeeded. The operator requested the gated real flash. "
-            "Call the platform write tool once with empty arguments: execute for fastboot, "
-            "samsung_execute for a Samsung plan, or samsung_wipe only when the operator "
-            "supplied wipe consent. The flow supplies the operator's inputs and approval "
-            "material; never invent, request, or supply a confirmation phrase, token, key, "
-            "session, package, or binary path. Deterministic gates decide. If a gate refuses, "
-            "report its exact reason and stop. State a verification level with every claim."
+            "The simulation succeeded and the operator approved this gated real phase. "
+            f"{tool_instruction} The flow supplies the operator's inputs and approval "
+            "material; never invent, request, or supply a confirmation phrase, consent "
+            "sentence, token, key, session, package, or binary path. Deterministic gates "
+            "decide. If a gate refuses, report its exact reason and stop. State a "
+            "verification level with every claim."
         )
         result = loop.run(prompt, context=context)
-        return real_tool_evidence(result)
+        return real_tool_evidence(result, required_tool=required_tool)
 
     safe_simulate = body.get("simulate")
     simulate_name = Path(str(safe_simulate)).name if safe_simulate not in (None, "") else None
-    platform_label = str(body.get("platform") or "fastboot").lower()
     device_facts: dict[str, Any] = {
         "platform": platform_label,
         "strategy": "samsung" if platform_label == "samsung" else "fastboot",
+        "operation": operation,
+        "required_tool": required_tool,
         "simulate_file": simulate_name,
         "has_simulate": bool(safe_simulate),
         "has_package": bool(body.get("package")),
         "has_session": bool(body.get("state")),
         "has_approval_material": bool(body.get("token") and body.get("key")),
         "has_samsung_plan": bool(body.get("plan")),
+        "has_samsung_pit": bool(body.get("pit")),
         "max_attempts": max_attempts,
     }
     for key in ("product", "device_class", "device_model"):
         if isinstance(body.get(key), str) and body[key].strip():
             device_facts[key] = body[key].strip().lower()
 
-    prompt = (
-        "Complete a simulated Android flash end to end. Work like a careful engineer: "
-        "inspect state and evidence, then call execute (or samsung_execute for a "
-        "Samsung plan) to run the simulation. You may call execute with empty "
-        "arguments during simulation; the flow supplies the configured transcript, "
-        "package, index, session, and approval paths and forces real execution off. "
-        "If a tool fails, treat the error as evidence, reason about the cause, and "
-        "choose a different safe action so the simulation completes. Do not attempt "
-        "any real write. State a verification level with every claim."
-    )
+    if required_tool == "samsung_wipe":
+        prompt = (
+            "Complete a simulated Samsung factory reset end to end so the operator can "
+            "approve the real phase. Work like a careful engineer: inspect state and "
+            "evidence, then call samsung_wipe once with empty arguments. The flow supplies "
+            "the operator's plan, PIT, device readings, typed wipe consent (simulation "
+            "default), and approval paths and forces real execution off. If a tool fails, "
+            "treat the error as evidence, reason about the cause, and choose a different "
+            "safe action so the simulation completes. Do not attempt any real write. "
+            "State a verification level with every claim."
+        )
+    elif required_tool == "samsung_execute":
+        prompt = (
+            "Complete a simulated Samsung flash end to end so the operator can approve "
+            "the real phase. Inspect state and evidence, then call samsung_execute once "
+            "with empty arguments. The flow supplies the operator's plan, PIT, device "
+            "readings, and approval paths and forces real execution off. If a tool fails, "
+            "treat the error as evidence, reason about the cause, and choose a different "
+            "safe action so the simulation completes. Do not attempt any real write. "
+            "State a verification level with every claim."
+        )
+    else:
+        prompt = (
+            "Complete a simulated Android flash end to end so the operator can approve "
+            "the real phase. Inspect state and evidence, then call execute once with "
+            "empty arguments. The flow supplies the configured transcript, package, "
+            "index, session, and approval paths and forces real execution off. If a tool "
+            "fails, treat the error as evidence, reason about the cause, and choose a "
+            "different safe action so the simulation completes. Do not attempt any real "
+            "write. State a verification level with every claim."
+        )
 
     flow = FlashFlow(
         run_agent=run_agent,
@@ -2329,6 +2653,7 @@ def _flash_flow(
             or device_facts.get("device_model")
             or device_facts.get("product")
         ),
+        required_tool=required_tool,
     )
     try:
         result = flow.run(
@@ -2337,25 +2662,62 @@ def _flash_flow(
             device_facts=device_facts,
             real_requested=real_requested,
             real_context=body,
+            prior_simulation=prior_simulation,
         )
     finally:
         if store is not None:
             store.close()
 
-    mode = (
-        "real"
-        if result.real_succeeded
-        else ("simulation" if result.simulated_succeeded else "blocked")
-    )
-    return result.to_dict() | {
+    issued_simulation_id: str | None = None
+    issued_expires_at: str | None = None
+    if not real_requested and result.simulated_succeeded and platform_label == "samsung":
+        grants = SimulationGrantStore(_state_dir_for(artifacts))
+        try:
+            grant = grants.issue(
+                _flash_fingerprint(body),
+                {
+                    "platform": platform_label,
+                    "operation": operation,
+                    "required_tool": required_tool,
+                },
+            )
+        except SimulationGrantError as exc:
+            raise ServiceError(str(exc), status=500) from exc
+        issued_simulation_id = grant.simulation_id
+        issued_expires_at = grant.expires_at
+
+    if result.real_succeeded:
+        mode = "real"
+    elif result.real_attempted:
+        mode = "blocked"
+    elif result.simulated_succeeded:
+        mode = "simulation"
+    else:
+        mode = "blocked"
+    final_text = result.final
+    if not final_text:
+        if result.real_succeeded:
+            final_text = "Real phase completed through the gated transport (V0)."
+        elif result.real_attempted and result.real_error:
+            final_text = f"Real phase blocked: {result.real_error}"
+    payload = result.to_dict() | {
         "mode": mode,
+        "final": final_text,
         "model": config.model,
         "provider": config.provider,
         "advisory_only": True,
         "verification_level": "V0",
         "simulated": not result.real_succeeded,
         "learning_model_path": str(model_path) if model_path is not None else None,
+        "operation": operation,
+        "required_tool": required_tool,
     }
+    if issued_simulation_id is not None:
+        payload["simulation_id"] = issued_simulation_id
+        payload["simulation_expires_at"] = issued_expires_at
+    if consumed_simulation_id is not None:
+        payload["consumed_simulation_id"] = consumed_simulation_id
+    return payload
 
 
 # ---------------------------------------------------------------- dispatch
@@ -2366,7 +2728,6 @@ _ENDPOINTS: dict[tuple[str, str], Callable[[dict[str, Any]], dict[str, object]]]
     ("POST", "probe"): _probe,
     ("POST", "plan"): _plan,
     ("POST", "sessions"): _sessions,
-    ("POST", "devices"): _devices,
     ("POST", "avb"): _avb,
     ("POST", "rollback"): _rollback,
     ("POST", "vab"): _vab,
@@ -2390,6 +2751,16 @@ def dispatch(
 
         def handler(_body: dict[str, Any]) -> dict[str, object]:
             return _approval(_body, artifacts)
+
+    elif (method, name) == ("POST", "devices"):
+
+        def handler(_body: dict[str, Any]) -> dict[str, object]:
+            return _devices(_body, artifacts)
+
+    elif (method, name) == ("POST", "flash_auto"):
+
+        def handler(_body: dict[str, Any]) -> dict[str, object]:
+            return _flash_auto(_body, artifacts, policy)
 
     elif (method, name) == ("POST", "wizard"):
 
@@ -2510,6 +2881,10 @@ def submit_job(
         artifacts,
     )
     _validate_queued_real_policy(kind, request, policy)
+    if kind == "flash_flow" and request.get("real") is True and request.get("use_profile") is True:
+        active = policy if policy is not None else RealExecutionPolicy.from_env()
+        merged = _merge_flash_profile(dict(request), artifacts)
+        _validate_real_grant_request(merged, active)
     try:
         return manager.submit(kind, request, device_key=job_device_key(request))
     except JobError as exc:

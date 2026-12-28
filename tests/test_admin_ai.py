@@ -517,6 +517,7 @@ def test_admin_provider_connection_test_uses_stored_key_and_hides_it(
     assert config.provider == "nvidia"
     assert config.api_key == "nvapi-connection-test-1234"
     assert config.base_url is None
+    assert captured[1][1]["max_tokens"] == 64
 
     class FailingProvider:
         def complete(self, messages: Any, **kwargs: Any) -> Completion:
@@ -530,6 +531,23 @@ def test_admin_provider_connection_test_uses_stored_key_and_hides_it(
     )
     assert code == 502
     assert "HTTP 401" in str(payload["error"])
+    assert "nvapi-connection-test-1234" not in json.dumps(payload)
+
+    class TimingOutProvider:
+        def complete(self, messages: Any, **kwargs: Any) -> Completion:
+            raise ProviderError("provider request timed out after 30 s")
+
+    monkeypatch.setattr(providers, "create_provider", lambda config: TimingOutProvider())
+    code, payload = service.handle_post(
+        "providers/test",
+        {"provider": "nvidia", "model": "moonshotai/kimi-k3.1-pro"},
+        session_token=session,
+    )
+    assert code == 502
+    error = str(payload["error"])
+    assert "timed out after 30 s" in error
+    assert "try another chat model" in error
+    assert "moonshotai/kimi-k3.1-pro" in error
     assert "nvapi-connection-test-1234" not in json.dumps(payload)
 
 

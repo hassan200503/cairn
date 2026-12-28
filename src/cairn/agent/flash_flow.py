@@ -26,7 +26,7 @@ Emit = Callable[[str, dict[str, Any]], None]
 Progress = Callable[[int, str], None]
 CancelCheck = Callable[[], bool]
 
-_SIMULATION_TOOLS = frozenset({"execute", "samsung_execute"})
+_SIMULATION_TOOLS = frozenset({"execute", "samsung_execute", "samsung_wipe"})
 _REAL_WRITE_TOOLS = frozenset({"execute", "samsung_execute", "samsung_wipe"})
 
 
@@ -89,13 +89,18 @@ class FlashFlowResult:
         }
 
 
-def simulation_outcome(result: AgentResult) -> SimulationOutcome:
+def simulation_outcome(
+    result: AgentResult, *, required_tool: str | None = None
+) -> SimulationOutcome:
     """Decide simulation success from deterministic tool evidence only.
 
     The model's final text is never trusted as proof. A success exists only
-    when an ``execute`` or ``samsung_execute`` tool result reports a completed
-    simulated run with a success verdict.
+    when an ``execute``, ``samsung_execute``, or ``samsung_wipe`` tool result
+    reports a completed simulated run with a success verdict. When the flow
+    knows the one operation it rehearses, ``required_tool`` refuses evidence
+    from any other write tool.
     """
+    allowed = frozenset({required_tool}) if required_tool else _SIMULATION_TOOLS
     saw_simulation_tool = False
     last_error = ""
     for entry in result.trace:
@@ -103,7 +108,12 @@ def simulation_outcome(result: AgentResult) -> SimulationOutcome:
             continue
         payload = entry.payload
         name = str(payload.get("name", ""))
-        if name not in _SIMULATION_TOOLS:
+        if name not in allowed:
+            if name in _SIMULATION_TOOLS and required_tool:
+                last_error = (
+                    f"the flow expected {required_tool} but the model called {name}; "
+                    "the rehearsal did not cover the requested operation"
+                )
             continue
         saw_simulation_tool = True
         status = int(payload.get("status", 0) or 0)
@@ -127,40 +137,47 @@ def simulation_outcome(result: AgentResult) -> SimulationOutcome:
             )
             continue
         if body.get("ok") is True:
-            return SimulationOutcome(True, "simulated Samsung execution completed")
+            label = "Samsung factory reset" if name == "samsung_wipe" else "Samsung execution"
+            return SimulationOutcome(True, f"simulated {label} completed")
         last_error = (
-            f"samsung_execute did not complete: "
+            f"{name} did not complete: "
             f"{body.get('reason') or body.get('error') or 'unknown reason'}"
         )
     if not saw_simulation_tool:
+        expected = required_tool or "execute, samsung_execute, or samsung_wipe"
         return SimulationOutcome(
             False,
-            "the model did not run a simulated execute tool; end-to-end simulation "
-            "requires a completed simulated execute or samsung_execute call",
+            f"the model did not run a simulated {expected} tool; end-to-end simulation "
+            "requires a completed simulated write-tool call",
         )
     return SimulationOutcome(False, last_error or "the simulated execution did not complete")
 
 
-def real_tool_evidence(result: AgentResult) -> tuple[int, dict[str, Any]]:
+def real_tool_evidence(
+    result: AgentResult, *, required_tool: str | None = None
+) -> tuple[int, dict[str, Any]]:
     """Return the last real-write tool result from the agent trace.
 
     The model's final text is never proof of a real write. When it never calls
-    a write tool, the caller sees a refusal status and no write happened.
+    a write tool (or, when the flow pins one operation, calls a different one),
+    the caller sees a refusal status and no write happened for this phase.
     """
+    allowed = frozenset({required_tool}) if required_tool else _REAL_WRITE_TOOLS
     chosen: tuple[int, dict[str, Any]] | None = None
     for entry in result.trace:
         if entry.kind != "tool":
             continue
         payload = entry.payload
         name = str(payload.get("name", ""))
-        if name not in _REAL_WRITE_TOOLS:
+        if name not in allowed:
             continue
         status = int(payload.get("status", 0) or 0)
         raw = payload.get("result")
         body: dict[str, Any] = dict(raw) if isinstance(raw, Mapping) else {}
         chosen = (status, body)
     if chosen is None:
-        return 409, {"error": "the model did not call a real write tool; no real write ran"}
+        expected = required_tool or "a write tool"
+        return 409, {"error": f"the model did not call {expected}; no real write ran"}
     return chosen
 
 
@@ -201,6 +218,7 @@ class FlashFlow:
         cancel_check: CancelCheck | None = None,
         strategy: str = "flash_flow",
         device_class: str | None = None,
+        required_tool: str | None = None,
     ) -> None:
         self.run_agent = run_agent
         self.real_runner = real_runner
@@ -214,6 +232,7 @@ class FlashFlow:
         self.cancel_check = cancel_check or (lambda: False)
         self.strategy = strategy
         self.device_class = device_class
+        self.required_tool = required_tool
 
     def _event(self, kind: str, payload: dict[str, Any]) -> None:
         try:
@@ -315,6 +334,7 @@ class FlashFlow:
         device_facts: Mapping[str, Any],
         real_requested: bool = False,
         real_context: Mapping[str, Any] | None = None,
+        prior_simulation: bool = False,
     ) -> FlashFlowResult:
         facts = dict(device_facts)
         attempts: list[AttemptRecord] = []
@@ -322,7 +342,7 @@ class FlashFlow:
         previous_failure: str | None = None
         failure_reason: str | None = None
         stopped_reason = "attempt_budget_exhausted"
-        simulated_succeeded = False
+        simulated_succeeded = prior_simulation
         last_final = ""
         last_trace: list[dict[str, Any]] = []
         real_attempted = False
@@ -334,14 +354,15 @@ class FlashFlow:
             "flash_flow_started",
             {
                 "max_attempts": self.max_attempts,
-                "mode": "simulation",
-                "label": "Running simulation flash",
+                "mode": "real" if prior_simulation else "simulation",
+                "label": "Running real flash" if prior_simulation else "Running simulation flash",
+                "prior_simulation": prior_simulation,
                 "verification_level": "V0",
-                "simulated": True,
+                "simulated": not prior_simulation,
             },
         )
 
-        for attempt in range(1, self.max_attempts + 1):
+        for attempt in range(1, (0 if prior_simulation else self.max_attempts) + 1):
             if self.cancel_check():
                 stopped_reason = "cancelled"
                 break
@@ -370,7 +391,7 @@ class FlashFlow:
                 {"step": entry.step, "kind": entry.kind, "payload": entry.payload}
                 for entry in result.trace
             ]
-            outcome = simulation_outcome(result)
+            outcome = simulation_outcome(result, required_tool=self.required_tool)
             record = AttemptRecord(
                 attempt=attempt,
                 success=outcome.success,
@@ -456,13 +477,14 @@ class FlashFlow:
                 else:
                     real_attempted = True
                     self.progress(78, "Running real flash")
+                    display_attempt = len(attempts) or 1
                     self._event(
                         "flash_phase",
                         {
                             "phase": "real",
                             "label": "Running real flash",
                             "state": "running",
-                            "attempt": len(attempts),
+                            "attempt": display_attempt,
                             "mode": "real",
                             "verification_level": "V0",
                         },
@@ -484,7 +506,7 @@ class FlashFlow:
                                 "phase": "real",
                                 "label": "Real flash completed",
                                 "state": "succeeded",
-                                "attempt": len(attempts),
+                                "attempt": display_attempt,
                                 "mode": "real",
                                 "verification_level": str(
                                     real_payload.get("verification_level", "V0")
@@ -505,7 +527,7 @@ class FlashFlow:
                                 "phase": "real",
                                 "label": "Real flash blocked",
                                 "state": "blocked",
-                                "attempt": len(attempts),
+                                "attempt": display_attempt,
                                 "mode": "real",
                                 "reason": reason,
                                 "verification_level": "V0",
@@ -523,7 +545,7 @@ class FlashFlow:
                         "phase": "real",
                         "label": "Ready for real flash",
                         "state": "waiting",
-                        "attempt": len(attempts),
+                        "attempt": len(attempts) or 1,
                         "mode": "real",
                         "reason": (
                             "simulation succeeded; a real write still needs policy, the exact "

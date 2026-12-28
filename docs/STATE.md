@@ -10,16 +10,17 @@ Everything here is verifiable against the repository. If a claim in this file
 cannot be checked from the code, the tests, the fixtures, or a cited source, it
 does not belong here; it belongs in [`KNOWN_UNKNOWNS.md`](KNOWN_UNKNOWNS.md).
 
-**Last updated:** 2026-12-27, after releasing v0.3.6 (gated real-phase model tool calls and provider connection checks, ADR-053; read-only grounded Advisor mode, ADR-054); previous update released the NVIDIA NIM provider and locked AI provider admin slice as v0.3.5 (ADR-052, KU-038); earlier update 2026-12-26 after the simulation-first, self-healing flash flow and the warm-started 128-feature neural network slice (ADR-050, ADR-051), released as v0.3.4; earlier update 2026-12-25 after HF-0006 recorded and failure classifier hardened for the erase-userdata NACK: SM-A065F rejects `0x64/0x07` (NAND_ERASE); cairn cannot auto-remove a lock screen on this firmware via Download Mode
+**Last updated:** 2026-12-28, after releasing v0.3.7 (Samsung Download Mode auto-flash profile, cached read-only detection, single-use simulation grants, typed confirmation dialog, ADR-055; provider connection-test timeout fix); previous release v0.3.6 covered gated real-phase model tool calls and provider connection checks, ADR-053, and read-only grounded Advisor mode, ADR-054; previous update released the NVIDIA NIM provider and locked AI provider admin slice as v0.3.5 (ADR-052, KU-038); earlier update 2026-12-26 after the simulation-first, self-healing flash flow and the warm-started 128-feature neural network slice (ADR-050, ADR-051), released as v0.3.4; earlier update 2026-12-25 after HF-0006 recorded and failure classifier hardened for the erase-userdata NACK: SM-A065F rejects `0x64/0x07` (NAND_ERASE); cairn cannot auto-remove a lock screen on this firmware via Download Mode
 (ADR-041), the Samsung transfer-budget / failure-classifier slice (ADR-042),
 the source-cited knowledge-base slice (ADR-043), and the Samsung factory-reset
 (erase-userdata) slice (ADR-044, KU-037).
-The latest release is now v0.3.6 (gated real-phase model tool calls, provider
-connection checks and key-shape validation, read-only grounded Advisor mode,
-NVIDIA NIM provider, locked AI provider admin page with passcode + PC passkey,
-AI Flash simulation-first flow, AI agent layer, warm-started neural learning,
-Workbench 2.0, approvals, default-off real policy, tag-triggered release
-workflow, 66/66 mutants killed). The ADR-053 slice adds real-phase model tool
+The latest release is now v0.3.7 (Samsung Download Mode auto-flash profile,
+cached read-only detection, single-use simulation grants, typed confirmation
+dialog with wipe consent, provider connection-test timeout fix, plus all v0.3.6
+and earlier capabilities: gated real-phase model tool calls, read-only grounded
+Advisor mode, NVIDIA NIM provider, locked AI provider admin page, AI Flash
+simulation-first flow, warm-started neural learning, Workbench 2.0, approvals,
+default-off real policy, tag-triggered release workflow). The ADR-053 slice adds real-phase model tool
 calls with operator-only gate material, `POST /api/admin/providers/test`, URL-key
 rejection and legacy warnings. The ADR-054 slice adds the grounded Advisor with
 a fixed read-only evidence allowlist. The ADR-052 slice adds `cairn.ai` (provider
@@ -40,9 +41,9 @@ service/job layer ADR-035, React workbench ADR-036, artifacts ADR-038, Samsung
 approval ADR-039, local real-execution policy ADR-040) remains as recorded below.
 The KU-032 external crypto/safety reviews remain open; real-device use before them
 is the operator's explicit risk decision, not a supported configuration. All
-checks are green after the v0.3.6 slice: 899 passed / 7 skipped,
-ruff/mypy/format clean, frontend build and browser E2E pass, and the mutation
-harness reports 66/66 killed. KU-038 tracks unencrypted at-rest provider keys
+checks are green after the v0.3.7 slice: 914 passed / 7 skipped, ruff/mypy/format
+clean, frontend build and browser E2E pass, and the mutation harness reports
+66/66 killed. KU-038 tracks unencrypted at-rest provider keys
 and the lack of an external security review of the admin auth/WebAuthn module.
 
 **How to maintain it:** update this file in the *same commit* as the code change
@@ -56,7 +57,7 @@ If it gets stale, the next model will trust it and be wrong.
 1. [`STATE.md`](STATE.md) — this file.
 2. [`SPEC_V2.md`](SPEC_V2.md) — the reviewed v2 specification.
 3. [`SAFETY_RULES.md`](SAFETY_RULES.md) — rule IDs, defaults, provenance requirements.
-4. [`DECISIONS.md`](DECISIONS.md) — architecture decision records (ADR-001 … ADR-052).
+4. [`DECISIONS.md`](DECISIONS.md) — architecture decision records (ADR-001 … ADR-055).
 5. [`KNOWN_UNKNOWNS.md`](KNOWN_UNKNOWNS.md) — everything not yet known.
 6. [`EXECUTION_PLAN.md`](EXECUTION_PLAN.md) — workstreams T01…T33.
 7. [`ROADMAP.md`](ROADMAP.md) — milestones M0…M12.
@@ -1206,6 +1207,110 @@ real-flashing configuration while those remain open.
   mutants killed. No live NVIDIA chat or real-device flash was run because the
   stored NVIDIA key is still the URL-shaped value; the Admin Test connection
   path now reports that explicitly.
+
+## 11m. Provider connection-test follow-up: timeout reporting and reasoning-model reply budget
+
+- **Live check result after the operator replaced the NVIDIA key.** The stored
+  `nvidia` key is now a real `nvapi-...` value (70 characters).
+  `GET /models` returned 33 models as before. A minimal chat completion for the
+  active model `moonshotai/kimi-k3.1-pro` did not answer within 120 s on
+  `https://integrate.api.nvidia.com/v1/chat/completions` and ended in a socket
+  timeout; a 60 s retry with a 64-token budget also timed out. Other chat models
+  answered quickly with the same key: `qwen/qwen4-35b-a3b` (~1.5 s),
+  `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning` (~1.2 s),
+  `nvidia/nemotron-3.5-lightning-30b-a3b` (~1.3 s), and
+  `thinkingmachines/inkling-2-mini` (~1.2 s). Some catalog entries fail fast:
+  `meta/llama-3.1-8b-instruct` returned HTTP 410 Gone and
+  `google/gemma-3-4b-it` returned HTTP 404 Not Found. So the Test connection
+  button failed because the active model hangs on NVIDIA, not because the key
+  was rejected.
+- **Code fix.** `_http_post_json` reports a socket timeout as
+  `provider request timed out after <n> s` instead of a bare `TimeoutError`
+  (urllib raises either `TimeoutError` or `URLError(reason=TimeoutError)`).
+  The admin connection test keeps its 30 s cap, raises the completion budget
+  from 16 to 64 tokens so reasoning models can emit visible content after
+  `reasoning_content`, and appends the model id plus a "try another chat model"
+  hint when the request times out. Tests: `test_http_timeout_reports_the_duration`
+  (both timeout shapes) and the timeout-message and 64-token assertions in
+  `test_admin_provider_connection_test_uses_stored_key_and_hides_it`.
+- **Operator action.** On the AI Providers page, activate a responding chat
+  model (for example `qwen/qwen4-35b-a3b`), restart the local server to load the
+  fix, then run **Test connection** again. No live tool-call loop was run here.
+- **Test isolation.** `test_service_and_job_endpoint_are_advisory` and
+  `test_unconfigured_grounded_mode_falls_back_deterministically` now point
+  `CAIRN_STATE_DIR` at a temp directory and clear the AI env vars. Previously
+  they read the operator's `~/.cairn`; once the real NVIDIA key was stored,
+  `dispatch()` made a live advisor call and the test failed. Local full suite:
+  901 passed, 7 skipped.
+
+## 11n. Samsung Download Mode auto-flash profile, detection, and simulation grant (2026-12-28, ADR-055)
+
+- **New package (`cairn.flash`).** `profile.py` holds the owner-only atomic
+  profile store at `<state-dir>/flash/profile.json`, strict mapping validation,
+  and read-only `evaluate_profile` (pinned Heimdall version, plan load, PIT
+  parse/digest match, model match, SR-022 binary floor, Samsung approval token
+  binding, consent sentence, blockers). `grant.py` holds single-use 15-minute
+  simulation grants under `<state-dir>/flash/simulations/` bound to a sha256
+  fingerprint of the real-relevant inputs. `device.py` resolves Heimdall from
+  request, `CAIRN_HEIMDALL`, profile, or `PATH`, and runs a cached read-only
+  `heimdall version` + `detect` probe. No file stores consent or the
+  confirmation phrase.
+- **Service.** `POST /api/flash_auto` (`get|save|clear`) returns profile,
+  policy, and preflight; policy disabled adds a blocker and forces
+  `real_ready: false`. `POST /api/devices` accepts `detect_samsung` and appends
+  opaque `samsung:download-mode` (`serial_sha256: null`) when detected. A
+  `flash_flow` with `use_profile: true` merges profile defaults; a simulation
+  success for Samsung issues a grant and returns `simulation_id` plus
+  `simulation_expires_at`; a real request with `real: true` and
+  `simulation_id` validates local policy, exact confirmation phrase, exact
+  wipe consent (when wipe or plan.wipe), and consumes the grant exactly once
+  before running the real phase with `prior_simulation=True`. A failed real
+  phase returns `mode: blocked` and an explicit final blocker. `submit_job`
+  pre-validates auto real requests. Job workers now receive the server's
+  `ArtifactStore` (fixes profile/AI-config lookup for non-default
+  `--state-dir`).
+- **Agent flow/tools.** `samsung_wipe` is valid simulation evidence;
+  `simulation_outcome` and `real_tool_evidence` accept a `required_tool` so a
+  wipe flow cannot be satisfied by `samsung_execute` or `execute` and vice
+  versa. `_gate_write` refuses any write tool other than `required_write_tool`.
+  Simulation phase now overrides model arguments with operator flow defaults,
+  as the real phase already did. `FlashFlow.run(prior_simulation=True)` skips
+  simulation and runs only the gated real phase.
+- **UI.** `Flash.tsx` loads/saves/clears the profile, polls devices every 1.5 s
+  with Samsung detection, auto-starts a simulation-only profile flow when one
+  Download Mode device and a ready profile are present (ref resets on unplug),
+  fetches the finished job result, opens a confirmation dialog with plan/model/
+  operation/checks/blockers and typed phrase + consent fields, and submits the
+  grant-bound real job on Approve. Approve stays disabled until exact matches
+  and local policy enabled. Modal states the V0 level and that FRP is never
+  bypassed. Static frontend assets were rebuilt; committed e2e covers auto
+  simulation start, dialog gating, and the bound real request.
+- **Tests and checks.** Added `tests/test_flash_auto.py` (13 tests: profile
+  validation/store/preflight, grant single-use/binding/expiry, Heimdall
+  discovery/probe, service auto simulation + grant + real phase, forged model
+  arguments rejected, wrong phrase/consent, disabled policy, blocked real
+  result, server job-handler artifacts, required-tool evidence). Full suite:
+  914 passed, 7 skipped; ruff check/format and mypy clean; frontend build and
+  `npm run e2e` pass (e2e now also covers automatic simulation start, the
+  confirmation dialog, and the bound real request).
+- **Live check (2026-12-28).** With a copied state dir and the verified A06
+  inputs (extended Heimdall v2.1.0, `plan_csc_wipe.json`, raw PIT
+  `pit_raw.txt`, model A065F, binary floor 7, `approval_token_wipe.json` +
+  `approval.key`), `/api/flash_auto save` returned `simulation_ready: true`,
+  `approval_state: TRUE`, and the expected consent sentence. A live
+  `qwen/qwen4-35b-a3b` simulation job with `use_profile: true` ran the model
+  tool loop, called `samsung_wipe`, succeeded with deterministic simulation
+  evidence, and issued a grant. With the test copy server started
+  `--enable-real-execution`, the grant-bound real job consumed the grant and
+  ran the real agent loop; `samsung_wipe` failed at the hardware transport
+  because no Samsung device was present at that time (`heimdall detect` exit 1,
+  no `VID_04E8` PnP device; the earlier connected A06 was gone). The job
+  reported `mode: blocked`, `real_succeeded: false`, and the exact Heimdall
+  error. So the software path is proven to the hardware boundary, but live
+  plug-in detection, real erase-userdata, and screen-lock removal were NOT
+  observed in this run. The phone must be reconnected and remain in Download
+  Mode; then HF-0005 (`dg_ssudbus` vs WinUSB) and HF-0006 (erase-userdata NACK
+  on this firmware) are the next exact blockers to re-check.
 
 ## 12. Working agreements
 

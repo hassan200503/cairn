@@ -1349,3 +1349,62 @@ the local tool and device state allow them, and a failed model reply still
 falls back to deterministic guidance. The mutation harness covers this rule:
 changing the allowlist or adding a tool to the grounded path must keep the
 suite green.
+
+## ADR-055 - Samsung Download Mode auto-flash profile and simulation grant
+
+Date: 2026-12-28
+
+**Context.** The operator wants the common lab case to need only one human
+action: plug in a Samsung phone in Download Mode. The workbench already had a
+simulation-first `flash_flow`, Samsung plan/PIT/approval gates, and a gated
+`samsung_wipe`, but it did not detect Download Mode, remember the repeatable
+inputs, start the simulation automatically, or bind a passed simulation to the
+next real approval.
+
+**Decision.** Add `POST /api/flash_auto` with `get`, `save`, and `clear`. The
+profile (`<state-dir>/flash/profile.json`, owner-only atomic JSON) stores
+`enabled`, `platform: samsung`, `operation` (`wipe` or `flash`), the pinned
+Heimdall path, plan, PIT, device model, binary floor, approval token, and key.
+It never stores the confirmation phrase, wipe consent, or approval state.
+`evaluate_profile` validates those inputs read-only: pinned Heimdall version,
+plan load, PIT parse and digest match, model match, SR-022 binary floor, and
+Samsung approval token binding. `POST /api/devices` with
+`detect_samsung: true` resolves Heimdall from the request, `CAIRN_HEIMDALL`,
+the saved profile, or `PATH`, then runs a cached read-only
+`heimdall version` + `detect` probe and returns an opaque
+`samsung:download-mode` device entry (`serial_sha256: null`) without raw
+serials.
+
+The AI Flash page polls detection every 1.5 s. When exactly one Samsung
+Download Mode device is present and the profile preflight is ready, it posts a
+simulation-only `flash_flow` with `use_profile: true` without a click. The
+flow runs the same agent loop and deterministic simulation evidence, but
+restricts write tools to the one expected operation (`samsung_wipe`,
+`samsung_execute`, or `execute`) and overrides model write arguments with
+operator defaults. On deterministic simulated success for a Samsung flow,
+Cairn issues a single-use grant under `<state-dir>/flash/simulations/` (15 min
+TTL) whose fingerprint covers the real-relevant inputs. The UI then shows a
+confirmation dialog with the plan/model/operation, preflight checks, blockers,
+and fields for the exact policy confirmation phrase and (for a wipe or wiping
+plan) the exact wipe consent sentence. Approve is disabled until both match.
+
+Approve submits a real-only `flash_flow` with `real: true`, the grant
+`simulation_id`, and the typed values. The service validates policy, phrase,
+consent, and grant, consumes the grant exactly once, and runs the real phase
+with `prior_simulation=True` (no second simulation). The real agent loop is
+still restricted to the expected write tool; the tool rebuilds the write body
+only from operator flow defaults. All existing deterministic gates remain
+unchanged. If the real phase fails, the result mode is `blocked`, not
+`simulation`, and the final text states the real blocker.
+
+**Consequences.** A lab operator can configure a profile once, then plug in a
+Download Mode phone and follow live simulation, approve with typed gates, and
+watch the real phase run. The grant prevents approving a rehearsal with
+different inputs or reusing one approval; it is not an authorization. Real
+writes remain off by default (`--enable-real-execution`), and KU-032, M6, and
+the HF-0003/HF-0005/HF-0006 hardware blockers still apply. On this host,
+`heimdall detect` can succeed while `print-pit` fails on `dg_ssudbus`
+(HF-0005), and `0x64/0x07` erase-userdata is NACKed on the A06 firmware
+(HF-0006); the real phase reports those failures and does not claim
+screen-lock removal. Screen-lock removal remains a legitimate factory reset,
+never an FRP bypass.

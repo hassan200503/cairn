@@ -313,7 +313,23 @@ def test_explain_job_scrubs_paths_and_keeps_only_job_facts() -> None:
     assert user["facts"]["verdict"] == "UNKNOWN"
 
 
-def test_service_and_job_endpoint_are_advisory() -> None:
+def _isolate_ai_state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Keep dispatch() off the operator's real ~/.cairn state and AI env vars."""
+    monkeypatch.setenv("CAIRN_STATE_DIR", str(tmp_path / "isolated-state"))
+    for name in (
+        ENV_BASE_URL,
+        ENV_MODEL,
+        ENV_API_KEY,
+        "CAIRN_AGENT_PROVIDER",
+        "CAIRN_AGENT_MODEL",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_service_and_job_endpoint_are_advisory(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _isolate_ai_state(monkeypatch, tmp_path)
     status, payload = dispatch("POST", "advisor", {"action": "status"})
     assert status == 200
     assert payload["advisory_only"] is True
@@ -475,7 +491,10 @@ def test_grounded_mode_calls_only_read_only_tools_and_validates_reply() -> None:
     assert "tool" in roles
 
 
-def test_unconfigured_grounded_mode_falls_back_deterministically() -> None:
+def test_unconfigured_grounded_mode_falls_back_deterministically(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _isolate_ai_state(monkeypatch, tmp_path)
     service = AdvisorService(AdvisorConfig.from_env({}))
     answer = service.explain_grounded("What should I check?", {"verdict": "FALSE"})
     assert answer["mode"] == "deterministic"

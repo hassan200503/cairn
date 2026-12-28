@@ -214,6 +214,11 @@ def _http_post_json(url: str, body: bytes, headers: dict[str, str], timeout: flo
         reason = str(exc.reason or "").strip()[:80]
         raise ProviderError(f"provider request failed: HTTP {exc.code} {reason}".strip()) from exc
     except (urllib.error.URLError, OSError, TimeoutError) as exc:
+        # A socket timeout wraps differently across platforms: urllib may raise
+        # TimeoutError directly or wrap it as URLError(reason=TimeoutError).
+        cause = getattr(exc, "reason", None)
+        if isinstance(exc, TimeoutError) or isinstance(cause, TimeoutError):
+            raise ProviderError(f"provider request timed out after {timeout:g} s") from exc
         raise ProviderError(f"provider request failed: {type(exc).__name__}") from exc
     if len(payload) > MAX_RESPONSE_BYTES:
         raise ProviderError("provider reply is above the response size limit")

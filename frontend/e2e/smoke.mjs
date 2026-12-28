@@ -116,8 +116,8 @@ try {
   if (!token) throw new Error("the dashboard did not receive an API token");
 
   await page.getByRole("button", { name: "Run demo preflight" }).click();
-  await page.locator(".demo-card").waitFor();
-  await page.locator(".demo-stage-grid").waitFor();
+  await page.locator(".demo-card").waitFor({ timeout: 60000 });
+  await page.locator(".demo-stage-grid").waitFor({ timeout: 60000 });
   const demoText = await page.locator(".demo-card").innerText();
   if (!demoText.includes("Blocking rules") || !demoText.includes("UNKNOWN")) {
     throw new Error(`demo preflight did not report its fail-closed verdict: ${demoText}`);
@@ -246,6 +246,205 @@ try {
   const flashText = await page.locator(".flash-page").innerText();
   for (const expected of ["Running simulation flash", "Running real flash", "Neural network", "Running simulation flash"])
     if (!flashText.includes(expected)) throw new Error(`AI Flash page is missing ${expected}: ${flashText}`);
+
+  // Samsung Download Mode auto-flow: a ready profile plus one Download Mode
+  // device starts the simulation without a click; the confirmation dialog then
+  // sends the typed approval with the single-use simulation grant.
+  await page.getByRole("button", { name: "Overview", exact: true }).click();
+  await page.unroute("**/api/jobs");
+  await page.unroute("**/api/jobs/flowtest1/events*");
+  await page.unroute("**/api/jobs/flowtest1");
+  const consentSentence = "I ACCEPT THE FULL WIPE OF DEVICE A065F WITH CSC A065FOJM7BYJ1";
+  const confirmPhrase = "I ACCEPT A REAL DEVICE WRITE";
+  const simResult = {
+    simulated_succeeded: true,
+    mode: "simulation",
+    simulation_id: "sim-grant-1234567890",
+    simulation_expires_at: new Date(Date.now() + 900000).toISOString(),
+    verification_level: "V0",
+    final: "Simulated Samsung factory reset completed.",
+  };
+  const realResult = {
+    simulated_succeeded: true,
+    real_attempted: true,
+    real_succeeded: true,
+    mode: "real",
+    verification_level: "V0",
+    final: "Real phase completed through the gated transport (V0).",
+  };
+  const makeJob = (id, request) => ({
+    id,
+    kind: "flash_flow",
+    device_key: null,
+    state: "running",
+    created_at: new Date().toISOString(),
+    started_at: new Date().toISOString(),
+    finished_at: null,
+    progress: 20,
+    message: "queued",
+    result: null,
+    error: null,
+    request,
+  });
+  const simJob = makeJob("simjob1", { use_profile: true });
+  const realJob = makeJob("realjob1", { use_profile: true, real: true });
+  let autoSimRequest = null;
+  let autoRealRequest = null;
+  await page.route("**/api/policy", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        real_execution: {
+          enabled: true,
+          default: "disabled",
+          env_var: "CAIRN_ENABLE_REAL_EXECUTION",
+          confirmation_phrase: confirmPhrase,
+          gate: "ADR-032",
+          support_note: "test policy",
+        },
+      }),
+    }),
+  );
+  await page.route("**/api/flash_auto", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        configured: true,
+        profile: {
+          enabled: true,
+          platform: "samsung",
+          operation: "wipe",
+          heimdall: "C:/tools/heimdall.exe",
+          plan: "C:/tools/plan.json",
+          pit: "C:/tools/pit.txt",
+          device_model: "A065F",
+          device_binary_floor: 7,
+          token: "C:/tools/token.json",
+          key: "C:/tools/key.hex",
+        },
+        policy: { enabled: true, confirmation_phrase: confirmPhrase },
+        preflight: {
+          simulation_ready: true,
+          real_ready: true,
+          operation: "wipe",
+          plan_model: "A065F",
+          csc_version: "A065FOJM7BYJ1",
+          plan_wipe: true,
+          approval_state: "TRUE",
+          consent_sentence: consentSentence,
+          confirmation_phrase: confirmPhrase,
+          checks: [{ name: "approval", ok: true, detail: "approval binding matches" }],
+          blocking: [],
+        },
+      }),
+    }),
+  );
+  await page.route("**/api/devices", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        simulated: false,
+        ok: true,
+        detail: "",
+        raw_serials_returned: false,
+        devices: [
+          {
+            id: "samsung:download-mode",
+            serial_sha256: null,
+            state: "download",
+            transport: "samsung-download",
+            platform: "samsung",
+          },
+        ],
+        samsung: {
+          configured: true,
+          available: true,
+          detected: true,
+          version: "v2.1.0",
+          detail: "Samsung Download Mode detected (Heimdall v2.1.0)",
+        },
+      }),
+    }),
+  );
+  await page.route("**/api/jobs", (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    const body = route.request().postDataJSON();
+    if (body?.kind === "flash_flow") {
+      if (body.request?.real === true) {
+        autoRealRequest = body.request;
+        return route.fulfill({ status: 202, contentType: "application/json", body: JSON.stringify({ job: realJob }) });
+      }
+      autoSimRequest = body.request;
+      return route.fulfill({ status: 202, contentType: "application/json", body: JSON.stringify({ job: simJob }) });
+    }
+    return route.fallback();
+  });
+  await page.route("**/api/jobs/simjob1/events*", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "text/event-stream",
+      body: [
+        ["flash_flow_started", { max_attempts: 2, mode: "simulation", label: "Running simulation flash", verification_level: "V0", simulated: true }],
+        ["flash_phase", { phase: "simulate", label: "Simulation flash succeeded", state: "succeeded", attempt: 1, max_attempts: 2, mode: "simulation", verification_level: "V0" }],
+        ["finished", { state: "succeeded" }],
+      ]
+        .map(([kind, data]) => `event: ${kind}\ndata: ${JSON.stringify(data)}\n\n`)
+        .join(""),
+    }),
+  );
+  await page.route("**/api/jobs/simjob1", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ job: { ...simJob, state: "succeeded", progress: 100, result: simResult } }),
+    }),
+  );
+  await page.route("**/api/jobs/realjob1/events*", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "text/event-stream",
+      body: [
+        ["flash_flow_started", { max_attempts: 1, mode: "real", label: "Running real flash", verification_level: "V0", simulated: false }],
+        ["flash_phase", { phase: "real", label: "Real flash completed", state: "succeeded", attempt: 1, max_attempts: 1, mode: "real", verification_level: "V0" }],
+        ["flash_real_result", { ok: true, verification_level: "V0" }],
+        ["finished", { state: "succeeded" }],
+      ]
+        .map(([kind, data]) => `event: ${kind}\ndata: ${JSON.stringify(data)}\n\n`)
+        .join(""),
+    }),
+  );
+  await page.route("**/api/jobs/realjob1", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ job: { ...realJob, state: "succeeded", progress: 100, result: realResult } }),
+    }),
+  );
+  await page.getByRole("button", { name: "AI Flash", exact: true }).click();
+  await page.getByRole("heading", { name: /Plug in a device/ }).waitFor();
+  await page.getByRole("dialog").waitFor({ timeout: 15000 });
+  if (!autoSimRequest || autoSimRequest.use_profile !== true || autoSimRequest.real === true) {
+    throw new Error(`Samsung auto-flow did not auto-start the simulation: ${JSON.stringify(autoSimRequest)}`);
+  }
+  const approve = page.getByRole("button", { name: "Approve real flash" });
+  if (!(await approve.isDisabled())) throw new Error("Approve was enabled before the typed phrases");
+  await page.getByPlaceholder(confirmPhrase).fill(confirmPhrase);
+  await page.getByPlaceholder(consentSentence).fill(consentSentence);
+  await approve.click();
+  await page.getByText("Real flash completed", { exact: true }).waitFor({ timeout: 15000 });
+  if (
+    !autoRealRequest ||
+    autoRealRequest.real !== true ||
+    autoRealRequest.use_profile !== true ||
+    autoRealRequest.simulation_id !== "sim-grant-1234567890" ||
+    autoRealRequest.confirmation !== confirmPhrase ||
+    autoRealRequest.consent !== consentSentence
+  ) {
+    throw new Error(`Approve did not send the bound real request: ${JSON.stringify(autoRealRequest)}`);
+  }
 
   await page.getByRole("button", { name: "About", exact: true }).click();
   await page.getByRole("heading", { name: "About Cairn", exact: true }).waitFor();

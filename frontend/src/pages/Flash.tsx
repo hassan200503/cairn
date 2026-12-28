@@ -2,7 +2,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiPost, fetchPolicy, streamJob } from "../api";
 import { Button, ErrorBox, Pill, ProgressBar, Spinner, formatTime, safeText } from "../components";
 import { Icon } from "../icons";
-import type { DeviceEntry, DeviceListResult, Job, JobStreamEvent, PolicyInfo } from "../types";
+import type {
+  DeviceEntry,
+  DeviceListResult,
+  FlashAutoProfile,
+  FlashAutoResult,
+  Job,
+  JobStreamEvent,
+  PolicyInfo,
+  SamsungDetection,
+} from "../types";
 
 type Phase = "detect" | "simulate" | "learn" | "realgate" | "real" | "done" | "blocked";
 
@@ -286,7 +295,7 @@ function bannerFor(
         return {
           label: "Real flash completed",
           tone: "real",
-          sub: "Fastboot exited OKAY. Verification stays at the reported level (V0).",
+          sub: "The gated write completed. Verification stays at the reported level (V0); FRP is never bypassed.",
         };
       }
       if (phaseInfo.state === "waiting") {
@@ -345,7 +354,31 @@ export function FlashPage() {
   const [confirmation, setConfirmation] = useState("");
   const [runReal, setRunReal] = useState(false);
   const [policy, setPolicy] = useState<PolicyInfo | null>(null);
+  const [autoInfo, setAutoInfo] = useState<FlashAutoResult | null>(null);
+  const [autoError, setAutoError] = useState<string | null>(null);
+  const [autoSaving, setAutoSaving] = useState(false);
+  const [samsungProbe, setSamsungProbe] = useState<SamsungDetection | null>(null);
+  const [profileForm, setProfileForm] = useState<FlashAutoProfile>({
+    enabled: true,
+    platform: "samsung",
+    operation: "wipe",
+    heimdall: "",
+    plan: "",
+    pit: "",
+    device_model: "",
+    device_binary_floor: 0,
+    token: "",
+    key: "",
+  });
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [simulationId, setSimulationId] = useState<string | null>(null);
+  const [simulationExpiry, setSimulationExpiry] = useState<string | null>(null);
+  const [approvedPhrase, setApprovedPhrase] = useState("");
+  const [approvedConsent, setApprovedConsent] = useState("");
+  const [approving, setApproving] = useState(false);
   const seqRef = useRef(0);
+  const autoStartedRef = useRef<string | null>(null);
+  const resultFetchedRef = useRef<string | null>(null);
 
   useEffect(() => {
     void fetchPolicy()
@@ -353,13 +386,39 @@ export function FlashPage() {
       .catch(() => setPolicy(null));
   }, []);
 
+  const loadAuto = useCallback(async () => {
+    setAutoError(null);
+    try {
+      const payload = await apiPost<FlashAutoResult>("flash_auto", { action: "get" });
+      setAutoInfo(payload);
+      if (payload.profile) {
+        setProfileForm((current) => ({
+          ...current,
+          ...payload.profile,
+          platform: payload.profile?.platform ?? "samsung",
+          operation: payload.profile?.operation ?? "wipe",
+          device_binary_floor: payload.profile?.device_binary_floor ?? 0,
+        }));
+      }
+    } catch (error) {
+      setAutoError(error instanceof Error ? error.message : "Cannot load the auto-flash profile");
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadAuto();
+  }, [loadAuto]);
+
   const scan = useCallback(async () => {
     setDetectError(null);
     try {
+      const usingTranscript = simulatedRail.trim().length > 0;
       const payload = await apiPost<DeviceListResult>("devices", {
         simulate: simulatedRail.trim() || null,
+        detect_samsung: !usingTranscript,
       });
       setDevices(payload.devices ?? []);
+      setSamsungProbe(payload.samsung ?? null);
       setLastScan(new Date().toISOString());
       if (payload.error) setDetectError(payload.error);
     } catch (error) {
@@ -372,7 +431,7 @@ export function FlashPage() {
 
   useEffect(() => {
     void scan();
-    const timer = window.setInterval(() => void scan(), 3000);
+    const timer = window.setInterval(() => void scan(), 1500);
     return () => window.clearInterval(timer);
   }, [scan]);
 
@@ -385,6 +444,69 @@ export function FlashPage() {
   const detected = devices.length > 0;
   const single = devices.length === 1;
   const primaryDevice = devices[0];
+  const samsungDownload =
+    devices.find((device) => device.transport === "samsung-download") ?? null;
+  const autoPreflight = autoInfo?.preflight ?? null;
+  const profileReady =
+    autoInfo?.configured === true &&
+    autoInfo.profile?.enabled === true &&
+    autoPreflight?.simulation_ready === true;
+  const usingProfileFlow =
+    samsungDownload !== null && profileReady && simulatedRail.trim().length === 0;
+  const realAllowed = policy?.enabled === true;
+  const needsConsent = autoPreflight?.operation === "wipe" || autoPreflight?.plan_wipe === true;
+  const expectedPhrase =
+    autoPreflight?.confirmation_phrase ?? policy?.confirmation_phrase ?? "I ACCEPT A REAL DEVICE WRITE";
+  const expectedConsent = autoPreflight?.consent_sentence ?? "";
+  const phraseMatches = approvedPhrase.trim() === expectedPhrase;
+  const consentMatches = !needsConsent || approvedConsent.trim() === expectedConsent;
+
+  useEffect(() => {
+    if (!samsungDownload) {
+      autoStartedRef.current = null;
+      return;
+    }
+    if (simulatedRail.trim()) return;
+    if (!usingProfileFlow || devices.length !== 1) return;
+    if (busy || starting || confirmOpen || approving) return;
+    if (autoStartedRef.current === samsungDownload.id) return;
+    autoStartedRef.current = samsungDownload.id;
+    setStartError(null);
+    setEvents([]);
+    setJob(null);
+    setSimulationId(null);
+    setConfirmOpen(false);
+    setStarting(true);
+    void (async () => {
+      try {
+        const payload = await apiPost<{ job: Job }>("jobs", {
+          kind: "flash_flow",
+          request: {
+            use_profile: true,
+            max_steps: Number(maxSteps) || 30,
+            max_attempts: Number(maxAttempts) || 3,
+          },
+        });
+        seqRef.current = 0;
+        setJob(payload.job);
+      } catch (error) {
+        setStartError(error instanceof Error ? error.message : "Cannot start the simulation flash");
+      } finally {
+        setStarting(false);
+      }
+    })();
+  }, [
+    samsungDownload,
+    usingProfileFlow,
+    devices.length,
+    simulatedRail,
+    busy,
+    starting,
+    confirmOpen,
+    approving,
+    maxSteps,
+    maxAttempts,
+  ]);
 
   useEffect(() => {
     if (!job) return;
@@ -454,6 +576,48 @@ export function FlashPage() {
     return () => window.clearInterval(timer);
   }, [job, busy]);
 
+  // Once the stream reports a terminal state, fetch the job once for its result.
+  useEffect(() => {
+    if (!job || job.kind !== "flash_flow") return;
+    if (job.state !== "succeeded" && job.state !== "failed" && job.state !== "cancelled") return;
+    if (job.result) return;
+    if (resultFetchedRef.current === job.id) return;
+    resultFetchedRef.current = job.id;
+    void fetch(`/api/jobs/${encodeURIComponent(job.id)}`, {
+      headers: {
+        "X-Cairn-Token":
+          document.querySelector<HTMLMetaElement>('meta[name="cairn-token"]')?.content ?? "",
+      },
+    })
+      .then((response) => (response.ok ? response.json() : null))
+      .then((payload: { job?: Job } | null) => {
+        if (payload?.job) {
+          setJob((current) => (current && current.id === payload.job?.id ? payload.job : current));
+        }
+      })
+      .catch(() => undefined);
+  }, [job]);
+
+  // A passed simulation opens the confirmation dialog for the real phase.
+  useEffect(() => {
+    if (!job || job.kind !== "flash_flow" || !job.result) return;
+    const result = job.result;
+    if (
+      job.state === "succeeded" &&
+      result.mode === "simulation" &&
+      typeof result.simulation_id === "string" &&
+      simulationId !== result.simulation_id
+    ) {
+      setSimulationId(result.simulation_id);
+      setSimulationExpiry(
+        typeof result.simulation_expires_at === "string" ? result.simulation_expires_at : null,
+      );
+      setApprovedPhrase("");
+      setApprovedConsent("");
+      setConfirmOpen(true);
+    }
+  }, [job, simulationId]);
+
   const phaseInfo = useMemo(() => lastPhase(events), [events]);
   const phase = useMemo(
     () => derivePhase(phaseInfo, events, job?.state ?? "queued"),
@@ -479,28 +643,32 @@ export function FlashPage() {
     [events],
   );
 
-  const realAllowed = policy?.enabled === true;
-
   async function startFlash() {
     if (!detected || !single) return;
     setStartError(null);
     setEvents([]);
     setJob(null);
     setStarting(true);
+    setSimulationId(null);
+    setConfirmOpen(false);
     const request: Record<string, unknown> = {
-      simulate: simulatedRail.trim() || null,
       max_steps: Number(maxSteps) || 30,
       max_attempts: Number(maxAttempts) || 3,
     };
-    if (packagePath.trim()) request.package = packagePath.trim();
-    if (indexPath.trim()) request.index = indexPath.trim();
-    if (statePath.trim()) request.state = statePath.trim();
-    if (tokenPath.trim()) request.token = tokenPath.trim();
-    if (keyPath.trim()) request.key = keyPath.trim();
-    if (fastbootPath.trim()) request.fastboot = fastbootPath.trim();
-    if (runReal && realAllowed) {
-      request.real = true;
-      request.confirmation = confirmation;
+    if (usingProfileFlow) {
+      request.use_profile = true;
+    } else {
+      request.simulate = simulatedRail.trim() || null;
+      if (packagePath.trim()) request.package = packagePath.trim();
+      if (indexPath.trim()) request.index = indexPath.trim();
+      if (statePath.trim()) request.state = statePath.trim();
+      if (tokenPath.trim()) request.token = tokenPath.trim();
+      if (keyPath.trim()) request.key = keyPath.trim();
+      if (fastbootPath.trim()) request.fastboot = fastbootPath.trim();
+      if (runReal && realAllowed) {
+        request.real = true;
+        request.confirmation = confirmation;
+      }
     }
     try {
       const payload = await apiPost<{ job: Job }>("jobs", {
@@ -513,6 +681,68 @@ export function FlashPage() {
       setStartError(error instanceof Error ? error.message : "Cannot start AI flash");
     } finally {
       setStarting(false);
+    }
+  }
+
+  async function approveReal() {
+    if (!simulationId || !usingProfileFlow) return;
+    if (!phraseMatches || !consentMatches || !realAllowed) return;
+    setStartError(null);
+    setApproving(true);
+    try {
+      const request: Record<string, unknown> = {
+        use_profile: true,
+        real: true,
+        simulation_id: simulationId,
+        confirmation: approvedPhrase.trim(),
+        max_steps: Number(maxSteps) || 30,
+        max_attempts: Number(maxAttempts) || 3,
+      };
+      if (needsConsent) request.consent = approvedConsent.trim();
+      const payload = await apiPost<{ job: Job }>("jobs", {
+        kind: "flash_flow",
+        request,
+      });
+      setEvents([]);
+      seqRef.current = 0;
+      resultFetchedRef.current = null;
+      setJob(payload.job);
+      setConfirmOpen(false);
+    } catch (error) {
+      setStartError(error instanceof Error ? error.message : "Cannot start the real flash");
+    } finally {
+      setApproving(false);
+    }
+  }
+
+  async function saveProfile() {
+    setAutoError(null);
+    setAutoSaving(true);
+    try {
+      const payload = await apiPost<FlashAutoResult>("flash_auto", {
+        action: "save",
+        ...profileForm,
+        device_binary_floor: Number(profileForm.device_binary_floor) || 0,
+      });
+      setAutoInfo(payload);
+      setAutoError(null);
+    } catch (error) {
+      setAutoError(error instanceof Error ? error.message : "Cannot save the auto-flash profile");
+    } finally {
+      setAutoSaving(false);
+    }
+  }
+
+  async function clearProfile() {
+    setAutoError(null);
+    setAutoSaving(true);
+    try {
+      const payload = await apiPost<FlashAutoResult>("flash_auto", { action: "clear" });
+      setAutoInfo(payload);
+    } catch (error) {
+      setAutoError(error instanceof Error ? error.message : "Cannot clear the auto-flash profile");
+    } finally {
+      setAutoSaving(false);
     }
   }
 
@@ -544,10 +774,11 @@ export function FlashPage() {
             <span className="gradient-text">Cairn thinks, simulates, learns, and gates the flash.</span>
           </h1>
           <p className="lede">
-            Cairn runs the simulation first, end to end. If it fails, the model reasons about the
-            error and retries until it succeeds. After success it learns from the attempt, then
-            real flashing starts only through the deterministic gates. Real writes still need the
-            local policy, exact confirmation, a TRUE verdict, and an approval token.
+            For a configured Samsung phone in Download Mode, plugging it in is enough: Cairn
+            detects it, starts the simulation flash with live model reasoning, then asks for your
+            approval. After approval the gated real phase runs end to end. Real writes still need
+            the local policy, exact confirmation, typed wipe consent, a TRUE verdict, and an
+            approval token. Screen-lock removal is a factory reset, never an FRP bypass.
           </p>
           <div className="flash-config-row">
             <label className="field flash-rail-field">
@@ -587,7 +818,181 @@ export function FlashPage() {
           </div>
 
           <details className="flash-advanced">
-            <summary>Simulation inputs and real-write gate</summary>
+            <summary>Samsung auto-flash profile, simulation inputs and real-write gate</summary>
+            <div className={`real-gate-card${profileReady ? " enabled" : ""}`}>
+              <div className="real-gate-head">
+                <div>
+                  <strong>Samsung Download Mode auto-flash profile</strong>
+                  <p>
+                    Save the pinned Heimdall, plan, PIT, device readings, approval token and key.
+                    When exactly one Samsung Download Mode device is present and this profile is
+                    ready, Cairn detects it and starts the simulation flash automatically.
+                  </p>
+                </div>
+                <Pill
+                  value={
+                    profileReady
+                      ? "PROFILE READY"
+                      : autoInfo?.configured
+                        ? "PROFILE BLOCKED"
+                        : "NO PROFILE"
+                  }
+                />
+              </div>
+              {autoError && <ErrorBox message={autoError} />}
+              <div className="flash-advanced-grid">
+                <label className="field">
+                  <span className="field-label">Operation</span>
+                  <select
+                    className="input"
+                    value={profileForm.operation}
+                    onChange={(event) =>
+                      setProfileForm((current) => ({ ...current, operation: event.target.value }))
+                    }
+                  >
+                    <option value="wipe">wipe (erase userdata)</option>
+                    <option value="flash">flash (Samsung plan)</option>
+                  </select>
+                </label>
+                <label className="field">
+                  <span className="field-label">Device model</span>
+                  <input
+                    className="input mono"
+                    value={profileForm.device_model}
+                    onChange={(event) =>
+                      setProfileForm((current) => ({ ...current, device_model: event.target.value }))
+                    }
+                    placeholder="A065F"
+                  />
+                </label>
+                <label className="field">
+                  <span className="field-label">Heimdall binary</span>
+                  <input
+                    className="input mono"
+                    value={profileForm.heimdall}
+                    onChange={(event) =>
+                      setProfileForm((current) => ({ ...current, heimdall: event.target.value }))
+                    }
+                    placeholder="C:/tools/heimdall-v2/heimdall.exe"
+                  />
+                </label>
+                <label className="field">
+                  <span className="field-label">Device binary floor (SR-022)</span>
+                  <input
+                    className="input mono"
+                    type="number"
+                    min={1}
+                    value={profileForm.device_binary_floor}
+                    onChange={(event) =>
+                      setProfileForm((current) => ({
+                        ...current,
+                        device_binary_floor: Number(event.target.value) || 0,
+                      }))
+                    }
+                  />
+                </label>
+                <label className="field">
+                  <span className="field-label">Samsung plan path</span>
+                  <input
+                    className="input mono"
+                    value={profileForm.plan}
+                    onChange={(event) =>
+                      setProfileForm((current) => ({ ...current, plan: event.target.value }))
+                    }
+                    placeholder="C:/tools/plan.json"
+                  />
+                </label>
+                <label className="field">
+                  <span className="field-label">PIT dump path</span>
+                  <input
+                    className="input mono"
+                    value={profileForm.pit}
+                    onChange={(event) =>
+                      setProfileForm((current) => ({ ...current, pit: event.target.value }))
+                    }
+                    placeholder="C:/tools/pit.txt"
+                  />
+                </label>
+                <label className="field">
+                  <span className="field-label">Approval token path</span>
+                  <input
+                    className="input mono"
+                    value={profileForm.token}
+                    onChange={(event) =>
+                      setProfileForm((current) => ({ ...current, token: event.target.value }))
+                    }
+                    placeholder="C:/tools/approval_token.json"
+                  />
+                </label>
+                <label className="field">
+                  <span className="field-label">Approval key path</span>
+                  <input
+                    className="input mono"
+                    value={profileForm.key}
+                    onChange={(event) =>
+                      setProfileForm((current) => ({ ...current, key: event.target.value }))
+                    }
+                    placeholder="C:/tools/approval.key"
+                  />
+                </label>
+              </div>
+              <label className="real-gate-toggle">
+                <input
+                  type="checkbox"
+                  checked={profileForm.enabled}
+                  onChange={(event) =>
+                    setProfileForm((current) => ({ ...current, enabled: event.target.checked }))
+                  }
+                />
+                <span>Enable automatic detection and simulation for this profile</span>
+              </label>
+              <div className="flash-config-row">
+                <Button
+                  variant="secondary"
+                  icon="shield"
+                  loading={autoSaving}
+                  onClick={() => void saveProfile()}
+                >
+                  Save profile
+                </Button>
+                <Button
+                  variant="secondary"
+                  icon="refresh"
+                  loading={autoSaving}
+                  onClick={() => void loadAuto()}
+                >
+                  Recheck profile
+                </Button>
+                <Button
+                  variant="secondary"
+                  icon="close"
+                  loading={autoSaving}
+                  onClick={() => void clearProfile()}
+                >
+                  Clear profile
+                </Button>
+              </div>
+              {samsungProbe && (
+                <p className="real-gate-note">
+                  Samsung detection: {samsungProbe.detail ?? "unknown"}
+                </p>
+              )}
+              {autoPreflight && (
+                <div className="auto-preflight">
+                  {autoPreflight.checks?.map((check) => (
+                    <div className={`auto-check${check.ok ? " ok" : " bad"}`} key={check.name}>
+                      <span>{check.name}</span>
+                      <p>{check.detail}</p>
+                    </div>
+                  ))}
+                  {autoPreflight.blocking && autoPreflight.blocking.length > 0 && (
+                    <p className="real-gate-note">
+                      Blocking: {autoPreflight.blocking.join(" | ")}
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
             <div className="flash-advanced-grid">
               <label className="field">
                 <span className="field-label">Package path (optional)</span>
@@ -722,8 +1127,19 @@ export function FlashPage() {
             </div>
           ) : (
             <p className="muted">
-              Use USB with Fastboot enabled, or enter a transcript path for a synthetic demo.
+              {samsungProbe?.detail ??
+                "Use USB with Fastboot or Samsung Download Mode enabled, or enter a transcript path for a synthetic demo."}
             </p>
+          )}
+          {samsungDownload && (
+            <div className="device-slot-body">
+              <span className="mono">Samsung Download Mode</span>
+              <span className="muted">
+                {usingProfileFlow
+                  ? "Profile ready · simulation starts automatically"
+                  : "Save a ready auto-flash profile to start automatically"}
+              </span>
+            </div>
           )}
         </div>
 
@@ -1043,6 +1459,115 @@ export function FlashPage() {
             </aside>
           </div>
         </section>
+      )}
+
+      {confirmOpen && simulationId && (
+        <div
+          className="flash-modal-backdrop"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget && !approving) setConfirmOpen(false);
+          }}
+        >
+          <div
+            className="flash-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="flash-confirm-title"
+          >
+            <div className="flash-modal-head">
+              <div>
+                <div className="eyebrow">Simulation passed · V0</div>
+                <h2 id="flash-confirm-title">Approve the real Samsung {autoPreflight?.operation ?? "wipe"}?</h2>
+              </div>
+              <Pill value="AWAITING APPROVAL" />
+            </div>
+            <p className="real-gate-note">
+              The simulated rehearsal passed and issued a single-use grant. The real phase runs
+              only after the deterministic gates accept the local policy, approval token, TRUE
+              verdict, exact confirmation phrase, and typed wipe consent. The model stays
+              advisory and cannot supply gate material.
+            </p>
+            <dl className="ai-stats">
+              <div>
+                <dt>Operation</dt>
+                <dd>{autoPreflight?.operation ?? "—"} · {autoPreflight?.required_tool ?? "samsung"}</dd>
+              </div>
+              <div>
+                <dt>Device model</dt>
+                <dd>{profileForm.device_model || "—"}</dd>
+              </div>
+              <div>
+                <dt>Plan</dt>
+                <dd>
+                  {autoPreflight?.plan_model ?? "—"} / {autoPreflight?.csc_version ?? "—"}
+                </dd>
+              </div>
+              <div>
+                <dt>Approval binding</dt>
+                <dd>{autoPreflight?.approval_state ?? "NOT_CHECKED"}</dd>
+              </div>
+              <div>
+                <dt>Grant</dt>
+                <dd className="mono">{simulationId.slice(0, 12)}…</dd>
+              </div>
+              <div>
+                <dt>Expires</dt>
+                <dd>{simulationExpiry ? formatTime(simulationExpiry) : "15 minutes"}</dd>
+              </div>
+            </dl>
+            {autoPreflight?.blocking && autoPreflight.blocking.length > 0 && (
+              <ErrorBox message={`Preflight blockers: ${autoPreflight.blocking.join(" | ")}`} />
+            )}
+            {!realAllowed && (
+              <ErrorBox message="Real execution is disabled by local policy. Restart Cairn with --enable-real-execution, then rerun the simulation to get a fresh grant." />
+            )}
+            <label className="field">
+              <span className="field-label">Exact confirmation phrase</span>
+              <input
+                className="input mono"
+                value={approvedPhrase}
+                onChange={(event) => setApprovedPhrase(event.target.value)}
+                placeholder={expectedPhrase}
+                autoComplete="off"
+              />
+            </label>
+            {needsConsent && (
+              <label className="field">
+                <span className="field-label">Exact wipe consent sentence</span>
+                <input
+                  className="input mono"
+                  value={approvedConsent}
+                  onChange={(event) => setApprovedConsent(event.target.value)}
+                  placeholder={expectedConsent}
+                  autoComplete="off"
+                />
+              </label>
+            )}
+            <p className="real-gate-note">
+              Screen-lock removal is a factory reset of userdata. FRP and account checks are
+              never bypassed. Keep the phone in Download Mode until the real phase reports its
+              result.
+            </p>
+            <div className="flash-modal-actions">
+              <Button
+                variant="secondary"
+                onClick={() => setConfirmOpen(false)}
+                disabled={approving}
+              >
+                Cancel
+              </Button>
+              <Button
+                icon="flash"
+                loading={approving}
+                disabled={!realAllowed || !phraseMatches || !consentMatches}
+                onClick={() => void approveReal()}
+              >
+                Approve real flash
+              </Button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

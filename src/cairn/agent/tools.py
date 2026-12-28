@@ -346,17 +346,30 @@ def build_tools(context: Mapping[str, Any] | None = None) -> ToolRegistry:
     def _simulation_defaults(
         ctx: dict[str, Any], body: dict[str, Any], keys: tuple[str, ...]
     ) -> None:
+        # The flow's operator inputs override model arguments in both phases so
+        # the rehearsal covers exactly the inputs the real gates would receive.
         defaults = ctx.get("flow_defaults")
         if isinstance(defaults, Mapping):
             for key in keys:
                 if key in {"real", "confirmation"}:
                     continue
-                if body.get(key) in (None, "") and defaults.get(key) not in (None, ""):
+                if defaults.get(key) not in (None, ""):
                     body[key] = defaults[key]
 
     def _gate_write(
-        ctx: dict[str, Any], body: dict[str, Any], keys: tuple[str, ...]
+        ctx: dict[str, Any],
+        body: dict[str, Any],
+        keys: tuple[str, ...],
+        tool_name: str,
     ) -> dict[str, Any] | None:
+        required = ctx.get("required_write_tool")
+        if isinstance(required, str) and required and required != tool_name:
+            return {
+                "_status": 403,
+                "error": (
+                    f"this flow phase only authorizes the {required} tool; {tool_name} is refused"
+                ),
+            }
         if ctx.get("simulation_only") or ctx.get("real_authorized") is not True:
             body["real"] = False
             body.pop("confirmation", None)
@@ -385,7 +398,7 @@ def build_tools(context: Mapping[str, Any] | None = None) -> ToolRegistry:
 
     def execute_tool(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
         body = _read_body(args)
-        blocked = _gate_write(ctx, body, execute_keys)
+        blocked = _gate_write(ctx, body, execute_keys, "execute")
         if blocked is not None:
             return blocked
         return _service(ctx, "POST", "execute", body)
@@ -403,7 +416,7 @@ def build_tools(context: Mapping[str, Any] | None = None) -> ToolRegistry:
     def samsung_execute(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
         body = _read_body(args)
         body["action"] = "execute"
-        blocked = _gate_write(ctx, body, samsung_execute_keys)
+        blocked = _gate_write(ctx, body, samsung_execute_keys, "samsung_execute")
         if blocked is not None:
             return blocked
         body["action"] = "execute"
@@ -419,7 +432,7 @@ def build_tools(context: Mapping[str, Any] | None = None) -> ToolRegistry:
     def samsung_wipe(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
         body = _read_body(args)
         body["action"] = "wipe"
-        blocked = _gate_write(ctx, body, samsung_wipe_keys)
+        blocked = _gate_write(ctx, body, samsung_wipe_keys, "samsung_wipe")
         if blocked is not None:
             return blocked
         body["action"] = "wipe"

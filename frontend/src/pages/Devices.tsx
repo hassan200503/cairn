@@ -147,7 +147,11 @@ export function DevicesPage() {
                         <td>
                           <Pill value={device.state} tone="neutral" />
                         </td>
-                        <td className="mono">{device.serial_sha256.slice(0, 24)}…</td>
+                        <td className="mono">
+                          {device.serial_sha256
+                            ? `${device.serial_sha256.slice(0, 24)}…`
+                            : "not exposed"}
+                        </td>
                       </tr>
                     ))}
                   </tbody>

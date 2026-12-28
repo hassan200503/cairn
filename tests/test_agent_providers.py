@@ -1,8 +1,10 @@
 import json
+import urllib.error
 
 import pytest
 
 from cairn.agent.providers import ProviderConfig, ProviderError, create_provider
+from cairn.agent.providers.base import _http_post_json
 
 
 def test_openai_tool_round_trip() -> None:
@@ -113,3 +115,19 @@ def test_transport_error_propagates() -> None:
     )
     with pytest.raises(ProviderError, match="boom"):
         provider.complete([{"role": "user", "content": "q"}])
+
+
+@pytest.mark.parametrize(
+    "raised",
+    [
+        TimeoutError("timed out"),
+        urllib.error.URLError(TimeoutError("timed out")),
+    ],
+)
+def test_http_timeout_reports_the_duration(monkeypatch, raised: Exception) -> None:
+    def fake_urlopen(request, timeout):
+        raise raised
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    with pytest.raises(ProviderError, match=r"provider request timed out after 45 s"):
+        _http_post_json("https://example.test/v1", b"{}", {}, 45.0)

@@ -231,9 +231,18 @@ export interface PolicyResult {
 
 export interface DeviceEntry {
   id: string;
-  serial_sha256: string;
+  serial_sha256: string | null;
   state: string;
   transport: string;
+  platform?: string;
+}
+
+export interface SamsungDetection {
+  configured?: boolean;
+  available?: boolean;
+  detected?: boolean;
+  version?: string | null;
+  detail?: string;
 }
 
 export interface DeviceListResult {
@@ -242,6 +251,58 @@ export interface DeviceListResult {
   detail?: string;
   devices?: DeviceEntry[];
   raw_serials_returned?: boolean;
+  samsung?: SamsungDetection;
+  error?: string;
+}
+
+export interface FlashAutoProfile {
+  schema_version?: number;
+  enabled: boolean;
+  platform: string;
+  operation: string;
+  heimdall: string;
+  plan: string;
+  pit: string;
+  device_model: string;
+  device_binary_floor: number;
+  token: string;
+  key: string;
+  updated_at?: string | null;
+}
+
+export interface FlashPreflightCheck {
+  name: string;
+  ok: boolean;
+  detail: string;
+}
+
+export interface FlashAutoPreflight {
+  simulation_ready?: boolean;
+  required_tool?: string;
+  real_ready?: boolean;
+  operation?: string;
+  platform?: string;
+  plan_model?: string | null;
+  pda_version?: string | null;
+  csc_version?: string | null;
+  plan_wipe?: boolean | null;
+  plan_sha256?: string | null;
+  pit_sha256?: string | null;
+  heimdall_version?: string | null;
+  consent_sentence?: string | null;
+  approval_state?: string;
+  approval_reasons?: string[];
+  checks?: FlashPreflightCheck[];
+  blocking?: string[];
+  policy_enabled?: boolean;
+  confirmation_phrase?: string;
+}
+
+export interface FlashAutoResult {
+  configured?: boolean;
+  profile?: FlashAutoProfile | null;
+  policy?: PolicyInfo;
+  preflight?: FlashAutoPreflight | null;
   error?: string;
 }
 

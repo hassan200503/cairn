@@ -6,6 +6,45 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.7] - 2026-12-28
+
+### Added
+
+- Samsung Download Mode auto-flash flow (ADR-055): a saved operator profile
+  (`POST /api/flash_auto`) holds the pinned Heimdall, plan, PIT, device model,
+  binary floor, approval token, and key. `POST /api/devices` with
+  `detect_samsung: true` reports a cached read-only Heimdall `detect` probe as
+  an opaque `samsung-download` entry. When one Download Mode device and a ready
+  profile are present, the AI Flash page detects it and starts a simulation-only
+  `flash_flow` job automatically. After deterministic simulated success, Cairn
+  issues a single-use, 15-minute simulation grant bound to the inputs and opens
+  a confirmation dialog. The operator must type the exact confirmation phrase
+  and the exact wipe consent sentence; Approve then submits a grant-bound real
+  job. The real phase skips simulation, restricts write tools to the expected
+  operation, and uses the same deterministic gates.
+- `samsung_wipe` simulation now counts as deterministic simulation evidence,
+  and simulation inputs come from operator flow defaults instead of model
+  arguments.
+
+### Fixed
+
+- Job workers now receive the server's `ArtifactStore`/state directory, so a
+  `flash_flow` job submitted to `cairn ui --state-dir <dir>` finds the profile,
+  AI config, and learning files in that directory instead of `~/.cairn`.
+- Provider connection test now reports a socket timeout as
+  `provider request timed out after 30 s` with the model id and a hint to try
+  another chat model, instead of a bare `TimeoutError`. The test also asks for
+  64 tokens so reasoning models can return visible text after reasoning.
+
+### Tests
+
+- Added 13 tests in `tests/test_flash_auto.py` for the profile store and
+  preflight, grant binding/expiry/single use, Heimdall detection, the auto
+  simulation and real phases, forged model arguments, policy/consent refusals,
+  blocked real results, server job-handler artifacts, and required-tool
+  evidence. Full suite: 914 passed, 7 skipped. Ruff, format, mypy, frontend
+  build, and browser E2E pass.
+
 ## [0.3.6] - 2026-12-27
 
 ### Added

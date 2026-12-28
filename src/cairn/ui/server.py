@@ -685,9 +685,10 @@ def _job_handler(kind: str, request: dict[str, object]) -> tuple[int, dict[str, 
 
 def _serve_job_handler(
     policy: RealExecutionPolicy,
+    artifacts: ArtifactStore | None = None,
 ) -> Callable[[str, dict[str, object]], tuple[int, dict[str, object]]]:
     def handler(kind: str, request: dict[str, object]) -> tuple[int, dict[str, object]]:
-        return dispatch("POST", kind, dict(request), policy=policy)
+        return dispatch("POST", kind, dict(request), artifacts=artifacts, policy=policy)
 
     return handler
 
@@ -713,7 +714,7 @@ def serve(
     artifacts = ArtifactStore(directory)
     try:
         store = JobStore(directory / "jobs.sqlite3")
-        manager = JobManager(store, _serve_job_handler(policy), workers=2)
+        manager = JobManager(store, _serve_job_handler(policy, artifacts), workers=2)
         try:
             manager.start()
         except Exception:

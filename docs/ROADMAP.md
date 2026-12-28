@@ -112,7 +112,9 @@ NVIDIA NIM provider and the locked AI Providers admin page with passcode + PC
 passkey auth, model-list fetch, free-tier flags, and active model selection
 (ADR-052, KU-038). v0.3.6 (2026-12-27) adds gated real-phase model tool calls,
 provider connection checks and URL-key validation (ADR-053), and read-only
-grounded Advisor mode (ADR-054). v0.3.2 (2026-12-23) adds
+grounded Advisor mode (ADR-054). v0.3.7 (2026-12-28) adds the Samsung Download
+Mode auto-flash profile, cached read-only detection, single-use simulation
+grants, and the typed confirmation dialog with wipe consent (ADR-055). v0.3.2 (2026-12-23) adds
 Workbench 2.0 with browser uploads and artifact
 references, fastboot and Samsung approval pages, device discovery, the Samsung
 Download-Mode flow, job progress/cancel, an About page, a default-off real
