@@ -61,8 +61,11 @@ def test_check_output_rejects_invalid_json() -> None:
         _parse_check_output("not json", admin=False)
 
 
-def test_check_download_driver_uses_powershell(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_check_download_driver_uses_powershell_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr("cairn.samsung.driver.sys.platform", "win32")
+    monkeypatch.setattr("cairn.samsung.driver._fast_driver_probe", lambda: None)
     monkeypatch.setattr(
         "cairn.samsung.driver._run_powershell",
         lambda script, timeout_s: subprocess.CompletedProcess(
@@ -71,6 +74,54 @@ def test_check_download_driver_uses_powershell(monkeypatch: pytest.MonkeyPatch) 
     )
     status = check_download_driver()
     assert status.is_winusb is True
+
+
+def test_check_download_driver_uses_fast_probe_without_shell(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("cairn.samsung.driver.sys.platform", "win32")
+    monkeypatch.setattr(
+        "cairn.samsung.driver._fast_driver_probe",
+        lambda: {
+            "present": True,
+            "service": "dg_ssudbus",
+            "inf": None,
+            "description": "SAMSUNG Mobile USB CDC Composite Device",
+            "is_admin": False,
+            "probe": "setupapi",
+        },
+    )
+
+    def fail_shell(script: str, timeout_s: int) -> subprocess.CompletedProcess[str]:
+        raise AssertionError("the fast SetupAPI probe must not launch PowerShell")
+
+    monkeypatch.setattr("cairn.samsung.driver._run_powershell", fail_shell)
+    status = check_download_driver()
+    assert status.present is True
+    assert status.service == "dg_ssudbus"
+    assert status.is_winusb is False
+    assert "HF-0005" in status.detail
+
+
+def test_check_download_driver_retries_one_transient_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("cairn.samsung.driver.sys.platform", "win32")
+    monkeypatch.setattr("cairn.samsung.driver._fast_driver_probe", lambda: None)
+    calls = {"count": 0}
+
+    def flaky(script: str, timeout_s: int) -> subprocess.CompletedProcess[str]:
+        calls["count"] += 1
+        if calls["count"] == 1:
+            raise subprocess.TimeoutExpired(["powershell.exe"], timeout_s)
+        return subprocess.CompletedProcess(
+            ["powershell.exe"], 0, stdout='{"present":true,"service":"WinUSB"}', stderr=""
+        )
+
+    monkeypatch.setattr("cairn.samsung.driver._run_powershell", flaky)
+    status = check_download_driver()
+    assert status.is_winusb is True
+    assert calls["count"] == 2
 
 
 def test_check_download_driver_is_unsupported_off_windows(

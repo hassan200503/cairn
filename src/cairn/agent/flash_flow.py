@@ -309,9 +309,11 @@ class FlashFlow:
         if cases:
             lines.append("Similar past attempts (scrubbed, advisory):")
             for case in cases[:5]:
+                blocker = case.get("blocker")
                 lines.append(
                     f"- experience:{case.get('id')} outcome={case.get('outcome')} "
                     f"simulated={case.get('simulated')} fix={case.get('fix')}"
+                    + (f" blocker={blocker}" if blocker else "")
                 )
         assessment = memory.get("assessment") or {}
         if assessment.get("model_loaded"):

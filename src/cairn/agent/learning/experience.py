@@ -145,6 +145,22 @@ class ExperienceStore:
         scored.sort(key=lambda item: (-item[0], -item[1]["created_at"]))
         result: list[dict[str, Any]] = []
         for score, row in scored[:limit]:
+            blocker = ""
+            raw_errors = row["errors"]
+            if isinstance(raw_errors, str) and raw_errors:
+                try:
+                    parsed_errors = json.loads(raw_errors)
+                except (TypeError, json.JSONDecodeError):
+                    parsed_errors = None
+                if isinstance(parsed_errors, dict):
+                    reason = parsed_errors.get("reason")
+                    if isinstance(reason, str):
+                        blocker = reason
+                    detail = parsed_errors.get("error")
+                    if isinstance(detail, str) and not blocker:
+                        blocker = detail
+                elif isinstance(parsed_errors, str):
+                    blocker = parsed_errors
             result.append(
                 {
                     "id": row["id"],
@@ -156,6 +172,7 @@ class ExperienceStore:
                     "strategy": row["strategy"],
                     "device_class": row["device_class"],
                     "fix": row["fix"],
+                    "blocker": scrub_value(" ".join(blocker.split()))[:240],
                     "similarity": score,
                     "provenance": f"experience:{row['id']}",
                 }
@@ -175,6 +192,13 @@ class ExperienceStore:
                 facts = json.loads(row["device_facts"])
             except (TypeError, json.JSONDecodeError):
                 facts = {}
+            raw_errors = row["errors"]
+            errors: Any = None
+            if isinstance(raw_errors, str) and raw_errors:
+                try:
+                    errors = json.loads(raw_errors)
+                except (TypeError, json.JSONDecodeError):
+                    errors = None
             result.append(
                 {
                     "id": row["id"],
@@ -183,6 +207,8 @@ class ExperienceStore:
                     "device_class": row["device_class"],
                     "outcome": row["outcome"],
                     "simulated": bool(row["simulated"]),
+                    "fix": row["fix"],
+                    "errors": errors,
                 }
             )
         return result

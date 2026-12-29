@@ -289,6 +289,10 @@ def test_service_auto_wipe_simulation_then_grant_real_phase(monkeypatch, tmp_pat
     artifacts = ArtifactStore(tmp_path)
     policy = RealExecutionPolicy(enabled=True)
     monkeypatch.setattr(providers, "create_provider", lambda config: _WipeProvider())
+    monkeypatch.setattr(
+        "cairn.service.app._prepare_samsung_host_driver",
+        lambda state_dir: {"ok": True, "already_winusb": True, "detail": "WinUSB bound"},
+    )
 
     calls: list[dict[str, Any]] = []
 
@@ -539,6 +543,10 @@ def test_auto_real_failure_is_reported_as_blocked(monkeypatch, tmp_path: Path) -
     artifacts = ArtifactStore(tmp_path)
     policy = RealExecutionPolicy(enabled=True)
     monkeypatch.setattr(providers, "create_provider", lambda config: _WipeProvider())
+    monkeypatch.setattr(
+        "cairn.service.app._prepare_samsung_host_driver",
+        lambda state_dir: {"ok": True, "already_winusb": True, "detail": "WinUSB bound"},
+    )
     calls = {"count": 0}
 
     def fake_service(context: dict[str, Any], method: str, endpoint: str, body: dict[str, Any]):
@@ -590,6 +598,156 @@ def test_auto_real_failure_is_reported_as_blocked(monkeypatch, tmp_path: Path) -
     assert real_payload["mode"] == "blocked"  # type: ignore[index]
     assert "Real phase blocked" in str(real_payload.get("final"))
     assert calls["count"] == 2
+
+
+def test_real_profile_phase_skips_model_and_emits_stage_progress(
+    monkeypatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("CAIRN_AGENT_PROVIDER", "openai")
+    monkeypatch.setenv("CAIRN_AGENT_MODEL", "test-model")
+    monkeypatch.setenv("CAIRN_AGENT_API_KEY", "test-key")
+    monkeypatch.setenv("CAIRN_STATE_DIR", str(tmp_path))
+    import cairn.agent.providers as providers
+    import cairn.agent.tools as agent_tools
+    from cairn.workspace.artifacts import ArtifactStore
+
+    artifacts = ArtifactStore(tmp_path)
+    policy = RealExecutionPolicy(enabled=True)
+    provider = _WipeProvider()
+    monkeypatch.setattr(providers, "create_provider", lambda config: provider)
+    monkeypatch.setattr(
+        "cairn.service.app._prepare_samsung_host_driver",
+        lambda state_dir: {"ok": True, "already_winusb": True, "detail": "WinUSB bound"},
+    )
+
+    def fake_service(context: dict[str, Any], method: str, endpoint: str, body: dict[str, Any]):
+        real = body.get("real") is True
+        return {
+            "_status": 200,
+            "ok": True,
+            "simulated": not real,
+            "verification_level": "V0",
+            "operation": "erase-userdata",
+        }
+
+    monkeypatch.setattr(agent_tools, "_service", fake_service)
+    events: list[tuple[str, dict[str, Any]]] = []
+    state = ProgressState(event_reporter=lambda kind, payload: events.append((kind, payload)))
+    with bind_progress(state):
+        assert (
+            dispatch(
+                "POST",
+                "flash_auto",
+                {"action": "save", **_profile_payload(tmp_path)},
+                artifacts=artifacts,
+                policy=policy,
+            )[0]
+            == 200
+        )
+        status, sim = dispatch(
+            "POST",
+            "flash_flow",
+            {"use_profile": True, "max_attempts": 1, "max_steps": 4},
+            artifacts=artifacts,
+            policy=policy,
+        )
+        assert status == 200
+        calls_before_real = provider.calls
+        status, real = dispatch(
+            "POST",
+            "flash_flow",
+            {
+                "use_profile": True,
+                "real": True,
+                "simulation_id": str(sim["simulation_id"]),  # type: ignore[index]
+                "confirmation": CONFIRM,
+                "consent": CONSENT,
+                "max_attempts": 1,
+                "max_steps": 4,
+            },
+            artifacts=artifacts,
+            policy=policy,
+        )
+    assert status == 200
+    assert real["real_succeeded"] is True  # type: ignore[index]
+    assert provider.calls == calls_before_real
+    progress_events = [payload for kind, payload in events if kind == "flash_progress"]
+    assert any(payload.get("percent") == 100 for payload in progress_events)
+    assert all(payload.get("mode") == "real" for payload in progress_events)
+    labels = [payload.get("label") for kind, payload in events if kind == "flash_phase"]
+    assert "Checking Samsung USB driver" in labels
+
+
+def test_real_profile_phase_blocks_before_transport_when_driver_fails(
+    monkeypatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("CAIRN_AGENT_PROVIDER", "openai")
+    monkeypatch.setenv("CAIRN_AGENT_MODEL", "test-model")
+    monkeypatch.setenv("CAIRN_AGENT_API_KEY", "test-key")
+    monkeypatch.setenv("CAIRN_STATE_DIR", str(tmp_path))
+    import cairn.agent.providers as providers
+    import cairn.agent.tools as agent_tools
+    from cairn.workspace.artifacts import ArtifactStore
+
+    artifacts = ArtifactStore(tmp_path)
+    policy = RealExecutionPolicy(enabled=True)
+    monkeypatch.setattr(providers, "create_provider", lambda config: _WipeProvider())
+    monkeypatch.setattr(
+        "cairn.service.app._prepare_samsung_host_driver",
+        lambda state_dir: {
+            "ok": False,
+            "stage": "check",
+            "detail": "No Samsung Download Mode USB device (04E8:685D) is present.",
+        },
+    )
+    real_calls: list[dict[str, Any]] = []
+
+    def fake_service(context: dict[str, Any], method: str, endpoint: str, body: dict[str, Any]):
+        if body.get("real") is True:
+            real_calls.append(dict(body))
+        return {"_status": 200, "ok": True, "simulated": True, "verification_level": "V0"}
+
+    monkeypatch.setattr(agent_tools, "_service", fake_service)
+    state = ProgressState(event_reporter=lambda kind, payload: None)
+    with bind_progress(state):
+        assert (
+            dispatch(
+                "POST",
+                "flash_auto",
+                {"action": "save", **_profile_payload(tmp_path)},
+                artifacts=artifacts,
+                policy=policy,
+            )[0]
+            == 200
+        )
+        status, sim = dispatch(
+            "POST",
+            "flash_flow",
+            {"use_profile": True, "max_attempts": 1, "max_steps": 4},
+            artifacts=artifacts,
+            policy=policy,
+        )
+        assert status == 200
+        status, real = dispatch(
+            "POST",
+            "flash_flow",
+            {
+                "use_profile": True,
+                "real": True,
+                "simulation_id": str(sim["simulation_id"]),  # type: ignore[index]
+                "confirmation": CONFIRM,
+                "consent": CONSENT,
+                "max_attempts": 1,
+                "max_steps": 4,
+            },
+            artifacts=artifacts,
+            policy=policy,
+        )
+    assert status == 200
+    assert real["real_succeeded"] is False  # type: ignore[index]
+    assert real["mode"] == "blocked"  # type: ignore[index]
+    assert "Samsung USB driver precondition failed" in str(real.get("final"))
+    assert real_calls == []
 
 
 def test_job_handler_passes_the_server_artifacts_to_dispatch(monkeypatch, tmp_path: Path) -> None:

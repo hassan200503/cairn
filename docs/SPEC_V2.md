@@ -824,7 +824,13 @@ Commercial shape:
   the exact confirmation phrase and wipe consent in the dialog and records them
   on the single Approve click, then still requires a valid single-use simulation
   grant bound to the same inputs and every existing deterministic gate (ADR-055,
-  ADR-057). The Windows installer shortcut and post-install launch start the
+  ADR-057). After approval, a deterministic real runner prepares the host USB
+  driver with a fast SetupAPI probe (with one transient retry and one UAC-gated
+  repair attempt when needed) and calls the same gated Samsung write tool with the
+  operator's flow defaults, without a model round-trip; it re-validates every
+  gate (ADR-058). The workbench streams `flash_progress` events and shows a
+  three-stage board (Detected, Simulation flash, Real flash) with per-stage
+  percentages. The Windows installer shortcut and post-install launch start the
   installed workbench with `--enable-real-execution`; direct `cairn ui` launches
   remain simulator-only by default.
 - Every result states its mode and verification level (`SIMULATED` or `V0`); the

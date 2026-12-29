@@ -2354,6 +2354,89 @@ select.input {
   }
 }
 
+.flash-stage-board {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin: 0 0 16px;
+}
+
+.flash-stage-card {
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: rgba(10, 16, 28, 0.78);
+  transition: border-color 0.25s ease, box-shadow 0.25s ease, background 0.25s ease;
+}
+
+.flash-stage-card.active {
+  border-color: rgba(56, 189, 248, 0.65);
+  box-shadow: 0 0 26px rgba(56, 189, 248, 0.12);
+}
+
+.flash-stage-card.ready {
+  border-color: rgba(251, 191, 36, 0.4);
+}
+
+.flash-stage-card.done {
+  border-color: rgba(74, 222, 128, 0.65);
+  background: rgba(13, 32, 24, 0.72);
+}
+
+.flash-stage-card.blocked {
+  border-color: rgba(248, 113, 113, 0.65);
+  background: rgba(40, 16, 20, 0.72);
+}
+
+.flash-stage-card.idle {
+  opacity: 0.78;
+}
+
+.flash-stage-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 9px;
+}
+
+.flash-stage-index {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 1px solid var(--line-strong);
+  border-radius: 50%;
+  color: var(--muted);
+  font: 10px/1 var(--font-mono);
+}
+
+.flash-stage-card.done .flash-stage-index {
+  border-color: rgba(74, 222, 128, 0.65);
+  color: var(--good);
+}
+
+.flash-stage-card.active .flash-stage-index {
+  border-color: rgba(56, 189, 248, 0.65);
+  color: #38bdf8;
+}
+
+.flash-stage-head strong {
+  flex: 1;
+  font-size: 13px;
+}
+
+.flash-stage-percent {
+  color: var(--text);
+  font: 600 13px/1 var(--font-mono);
+}
+
+.flash-stage-card p {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
 .flash-device-row {
   display: grid;
   grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
@@ -3229,6 +3312,10 @@ select.input {
 
   .detect-orb {
     width: min(100%, 220px);
+  }
+
+  .flash-stage-board {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .phase-rail {

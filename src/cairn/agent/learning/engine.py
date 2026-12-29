@@ -112,6 +112,19 @@ def rows_to_dataset(
             enriched["strategy"] = row["strategy"]
         if row.get("device_class"):
             enriched["device_class"] = row["device_class"]
+        fix = row.get("fix")
+        if isinstance(fix, str) and fix.strip():
+            enriched["fix"] = " ".join(fix.lower().split())[:120]
+        errors = row.get("errors")
+        blocker = ""
+        if isinstance(errors, dict):
+            reason = errors.get("reason") or errors.get("error")
+            if isinstance(reason, str):
+                blocker = reason
+        elif isinstance(errors, str):
+            blocker = errors
+        if blocker.strip():
+            enriched["blocker"] = " ".join(blocker.lower().split())[:120]
         if not enriched:
             continue
         xs.append(extract_features(enriched))

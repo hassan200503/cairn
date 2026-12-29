@@ -1481,3 +1481,51 @@ remain open, HF-0005 driver repair still needs the operator's UAC confirmation,
 and HF-0006 still blocks Download-Mode erase-userdata on A06 firmware, so
 screen-lock removal is not claimed on that hardware. FRP and account checks are
 never bypassed.
+
+## ADR-058 - Instant deterministic real start, fast driver probe, and stage progress
+
+Date: 2026-12-29
+
+**Context.** After the Approve click, the real Samsung phase still waited for
+several model round-trips and a PowerShell `Get-PnpDevice` scan that took 25 s
+and timed out on the operator host (`samsung_driver_check` returned 409). The
+model then stopped instead of calling the wipe, so no write started. The
+`DEVICE DETECTED` area also showed only the detection state, with progress
+hidden in the side panel.
+
+**Decision.** The approved Samsung real phase is now a deterministic runner in
+`cairn.service.app`: it prepares the Windows USB driver and then calls the same
+registered `samsung_wipe`/`samsung_execute` tool with the operator's flow
+defaults, without a model round-trip. The model already ran in the simulation
+phase; the operator click is the approval, and the deterministic service gates
+still validate policy, exact phrase, exact consent sentence, single-use grant,
+approval token binding, TRUE safety verdict, PIT digest, and every executor
+gate. No gate material comes from the model or the runner.
+
+The Windows driver check now uses a direct SetupAPI probe of present USB nodes
+(milliseconds, prefering a present WinUSB node when Windows keeps both driver
+nodes), falls back to a bounded PowerShell probe with one retry on a transient
+timeout, and repairs an unbound interface once through the existing UAC helper
+before continuing to the wipe. A failed driver check or repair stops the real
+phase before the device transport with a typed blocker and retry guidance.
+Read-only agent tools retry once on a transient failure; write tools are never
+retried. The agent prompt and learning memory now carry blocker/fix signatures
+from expired experience, and `web_research` remains a read-only untrusted source
+for cited documentation. Cairn does not create arbitrary tools or run
+unregistered code; hard rule 8 and the fixed tool registry still bound the
+model.
+
+The AI Flash page now shows a three-stage board (Detected, Simulation flash,
+Real flash) with per-stage percentages and status next to DEVICE DETECTED, and
+shows "Starting real flash" immediately on the Approve click. Real-phase stage
+progress is streamed as `flash_progress` events and mapped to the job progress
+bar.
+
+**Consequences.** The real phase starts as soon as the operator click is
+accepted and the host driver is ready; a repair still needs the operator's UAC
+confirmation. The write transport, journal, and approval token are unchanged.
+The hardware boundary remains: HF-0005 is handled by the fast host preflight and
+UAC repair, while HF-0006 still NACKs Download-Mode erase-userdata on A06
+firmware, so Cairn reports the cited remediation instead of claiming a
+screen-lock removal. KU-032 and M6 remain open. No new bypass, web-driven write
+logic, or autonomous tool creation is introduced.

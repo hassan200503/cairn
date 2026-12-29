@@ -11,6 +11,7 @@ ID ``USB\\VID_04E8&PID_685D`` to the already-installed WinUSB package.
 
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import shutil
@@ -26,11 +27,12 @@ from cairn.core.errors import CairnError
 
 DRIVER_HARDWARE_ID: Final = "USB\\VID_04E8&PID_685D"
 _CHECK_TIMEOUT_S: Final = 25
+_CHECK_ATTEMPTS: Final = 2
 _ELEVATED_TIMEOUT_S: Final = 300
 
 _CHECK_SCRIPT: Final = r"""
 $ErrorActionPreference = 'SilentlyContinue'
-$dev = Get-PnpDevice -PresentOnly | Where-Object {
+$dev = Get-PnpDevice -PresentOnly -Class USB | Where-Object {
     $_.InstanceId -like 'USB\VID_04E8&PID_685D\*'
 } | Select-Object -First 1
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -80,7 +82,7 @@ public static class CairnWinUsbBinder {
     );
 }
 "@
-    $dev = Get-PnpDevice -PresentOnly | Where-Object {
+    $dev = Get-PnpDevice -PresentOnly -Class USB | Where-Object {
         $_.InstanceId -like 'USB\VID_04E8&PID_685D\*'
     } | Select-Object -First 1
     if (-not $dev) {
@@ -263,8 +265,175 @@ def _is_windows() -> bool:
     return sys.platform == "win32"
 
 
+def _is_admin_windows() -> bool:
+    if not _is_windows():
+        return False
+    try:
+        import ctypes
+
+        windll = getattr(ctypes, "windll", None)
+        if windll is None:
+            return False
+        return bool(windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
+class _Guid(ctypes.Structure):
+    _fields_ = [
+        ("Data1", ctypes.c_uint32),
+        ("Data2", ctypes.c_uint16),
+        ("Data3", ctypes.c_uint16),
+        ("Data4", ctypes.c_ubyte * 8),
+    ]
+
+
+class _SpDevInfoData(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", ctypes.c_uint32),
+        ("ClassGuid", _Guid),
+        ("DevInst", ctypes.c_uint32),
+        ("Reserved", ctypes.c_void_p),
+    ]
+
+
+def _fast_driver_probe() -> dict[str, object] | None:
+    """Enumerate present USB nodes through SetupAPI (milliseconds, no shell).
+
+    The PowerShell PnP scan can take seconds and can time out while the phone is
+    entering Download Mode, which delayed or stopped the approved real phase.
+    SetupAPI returns only connected devices and the bound service directly.
+    """
+    if not _is_windows():
+        return None
+    try:
+        import ctypes
+
+        dll_factory = getattr(ctypes, "WinDLL", None)
+        if dll_factory is None:
+            return None
+        setupapi = dll_factory("setupapi", use_last_error=True)
+        setupapi.SetupDiGetClassDevsW.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_wchar_p,
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+        ]
+        setupapi.SetupDiGetClassDevsW.restype = ctypes.c_void_p
+        setupapi.SetupDiEnumDeviceInfo.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+            ctypes.POINTER(_SpDevInfoData),
+        ]
+        setupapi.SetupDiEnumDeviceInfo.restype = ctypes.c_int
+        setupapi.SetupDiGetDeviceInstanceIdW.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(_SpDevInfoData),
+            ctypes.c_wchar_p,
+            ctypes.c_uint32,
+            ctypes.POINTER(ctypes.c_uint32),
+        ]
+        setupapi.SetupDiGetDeviceInstanceIdW.restype = ctypes.c_int
+        setupapi.SetupDiGetDeviceRegistryPropertyW.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(_SpDevInfoData),
+            ctypes.c_uint32,
+            ctypes.POINTER(ctypes.c_uint32),
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+            ctypes.POINTER(ctypes.c_uint32),
+        ]
+        setupapi.SetupDiGetDeviceRegistryPropertyW.restype = ctypes.c_int
+        setupapi.SetupDiDestroyDeviceInfoList.argtypes = [ctypes.c_void_p]
+        setupapi.SetupDiDestroyDeviceInfoList.restype = ctypes.c_int
+        flags = 0x2 | 0x4  # DIGCF_PRESENT | DIGCF_ALLCLASSES
+        handle = setupapi.SetupDiGetClassDevsW(None, "USB", None, flags)
+        if not handle or handle == ctypes.c_void_p(-1).value:
+            return None
+        matches: list[tuple[str, str | None, str | None]] = []
+        try:
+            index = 0
+            while True:
+                info = _SpDevInfoData()
+                info.cbSize = ctypes.sizeof(_SpDevInfoData)
+                if not setupapi.SetupDiEnumDeviceInfo(handle, index, ctypes.byref(info)):
+                    break
+                index += 1
+                id_buffer = ctypes.create_unicode_buffer(512)
+                required = ctypes.c_uint32(0)
+                if not setupapi.SetupDiGetDeviceInstanceIdW(
+                    handle, ctypes.byref(info), id_buffer, 512, ctypes.byref(required)
+                ):
+                    continue
+                instance_id = id_buffer.value
+                if not instance_id.upper().startswith(DRIVER_HARDWARE_ID.upper()):
+                    continue
+                service_buffer = ctypes.create_unicode_buffer(256)
+                prop_type = ctypes.c_uint32(0)
+                service_ok = setupapi.SetupDiGetDeviceRegistryPropertyW(
+                    handle,
+                    ctypes.byref(info),
+                    0x4,  # SPDRP_SERVICE
+                    ctypes.byref(prop_type),
+                    service_buffer,
+                    ctypes.sizeof(service_buffer),
+                    ctypes.byref(required),
+                )
+                desc_buffer = ctypes.create_unicode_buffer(512)
+                desc_ok = setupapi.SetupDiGetDeviceRegistryPropertyW(
+                    handle,
+                    ctypes.byref(info),
+                    0x0,  # SPDRP_DEVICEDESC
+                    ctypes.byref(prop_type),
+                    desc_buffer,
+                    ctypes.sizeof(desc_buffer),
+                    ctypes.byref(required),
+                )
+                matches.append(
+                    (
+                        instance_id,
+                        service_buffer.value if service_ok else None,
+                        desc_buffer.value if desc_ok else None,
+                    )
+                )
+        finally:
+            setupapi.SetupDiDestroyDeviceInfoList(handle)
+        admin = _is_admin_windows()
+        if not matches:
+            return {
+                "present": False,
+                "service": None,
+                "inf": None,
+                "description": None,
+                "is_admin": admin,
+                "probe": "setupapi",
+            }
+        # Prefer a present WinUSB node when Windows keeps both driver nodes.
+        selected = next(
+            (item for item in matches if (item[1] or "").lower() == "winusb"), matches[0]
+        )
+        return {
+            "present": True,
+            "service": selected[1],
+            "inf": None,
+            "description": selected[2],
+            "is_admin": admin,
+            "probe": "setupapi",
+            "present_nodes": len(matches),
+        }
+    except Exception:
+        # Any SetupAPI problem falls back to the PowerShell probe; the caller
+        # never treats a failed fast probe as device evidence.
+        return None
+
+
 def check_download_driver() -> DriverStatus:
-    """Read-only Windows PnP check for the Samsung Download Mode interface."""
+    """Read-only check for the Samsung Download Mode interface.
+
+    Uses the fast SetupAPI probe first; falls back to a bounded PowerShell
+    probe with one retry on a transient timeout so a slow shell does not stop
+    the approved real phase by itself.
+    """
     if not _is_windows():
         return DriverStatus(
             platform=sys.platform,
@@ -277,13 +446,26 @@ def check_download_driver() -> DriverStatus:
             is_winusb=False,
             detail="Automatic driver repair is implemented for Windows only.",
         )
-    try:
-        completed = _run_powershell(_CHECK_SCRIPT, timeout_s=_CHECK_TIMEOUT_S)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise DriverRepairError(f"Windows driver check failed: {exc}") from exc
-    if completed.returncode != 0:
-        detail = completed.stderr.strip() or completed.stdout.strip() or "unknown error"
-        raise DriverRepairError(f"Windows driver check failed: {detail}")
+    probe = _fast_driver_probe()
+    if probe is not None:
+        return _parse_check_output(json.dumps(probe), admin=probe.get("is_admin") is True)
+    last_error: str = ""
+    completed: subprocess.CompletedProcess[str] | None = None
+    for attempt in range(_CHECK_ATTEMPTS):
+        try:
+            completed = _run_powershell(_CHECK_SCRIPT, timeout_s=_CHECK_TIMEOUT_S)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            last_error = str(exc)
+            completed = None
+            if attempt + 1 < _CHECK_ATTEMPTS:
+                time.sleep(0.25)
+                continue
+            break
+        if completed.returncode == 0:
+            break
+        last_error = completed.stderr.strip() or completed.stdout.strip() or "unknown error"
+    if completed is None or completed.returncode != 0:
+        raise DriverRepairError(f"Windows driver check failed: {last_error or 'unknown error'}")
     return _parse_check_output(completed.stdout, admin=False)
 
 

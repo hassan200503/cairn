@@ -12,10 +12,13 @@ The local workbench is simulator-only by default when started directly as
 `--enable-real-execution`; the CLI can also set `CAIRN_ENABLE_REAL_EXECUTION=1`.
 The Samsung AI Flash dialog shows the exact confirmation phrase
 `I ACCEPT A REAL DEVICE WRITE` and wipe consent sentence as read-only statements;
-one Approve click records them and starts the deterministic gates. A
-READY/CLEARED session or Samsung token and a TRUE safety verdict are still
-required (ADR-040, ADR-057). Use the CLI procedure below for any supported flow
-until KU-032 and the M6/M7 gates are complete.
+one Approve click records them and starts the deterministic gates. The approved
+Samsung real phase prepares the Windows USB driver with a fast SetupAPI probe
+and calls the same gated wipe tool directly, without a model round-trip; a
+transient read timeout retries once, and an unbound interface is repaired once
+through the UAC helper (ADR-058). A READY/CLEARED session or Samsung token and a
+TRUE safety verdict are still required (ADR-040, ADR-057). Use the CLI procedure
+below for any supported flow until KU-032 and the M6/M7 gates are complete.
 
 ## 0. Host preparation (done once)
 

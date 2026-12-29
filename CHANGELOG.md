@@ -6,6 +6,34 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.11] - 2026-12-29
+
+### Changed
+
+- The approved Samsung real phase now starts immediately: it no longer waits
+  for model round-trips or a slow PowerShell PnP scan. A deterministic runner
+  prepares the Windows USB driver and then calls the same gated
+  `samsung_wipe`/`samsung_execute` service tool with the operator's flow
+  defaults (ADR-058). All policy, phrase, consent, grant, token, safety verdict,
+  and PIT gates remain enforced.
+- The Windows driver check now uses a direct SetupAPI probe (milliseconds)
+  before falling back to PowerShell, and retries one transient read timeout.
+  An unbound interface is repaired once through the existing UAC helper, then
+  the approved wipe continues automatically.
+- The AI Flash page shows a live three-stage board next to DEVICE DETECTED:
+  Detected, Simulation flash, and Real flash, each with its own percentage and
+  status. The UI shows "Starting real flash" immediately after the Approve
+  click.
+- Read-only tool calls retry once on a transient failure; write tools are never
+  retried. Experience recall and training now carry blocker and fix signatures.
+
+### Tests
+
+- Added driver fast-probe/retry tests, deterministic real-phase tests (no model
+  call during real, driver failure blocks before transport), an agent read-retry
+  test, and browser E2E stage-progress assertions. Full suite: 930 passed,
+  7 skipped.
+
 ## [0.3.10] - 2026-12-29
 
 ### Changed

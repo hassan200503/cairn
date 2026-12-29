@@ -387,7 +387,10 @@ sentence to be typed. The Samsung AI Flash workbench dialog shows the exact
 sentence and the exact confirmation phrase as read-only statements and records
 both on the single Approve click; the service still validates both exact strings,
 the single-use grant, local policy, approval token, and TRUE verdict before any
-real write (ADR-057). The check that satisfies SR-021 carries evidence id
+real write (ADR-057). After approval the deterministic real runner prepares the
+host USB driver and calls the same gated write tool with the operator's flow
+defaults; it never receives gate material from the model and still re-checks
+every gate (ADR-058). The check that satisfies SR-021 carries evidence id
 `consent:wipe` (or `consent:home-csc` when the data-preserving HOME_CSC slot was
 selected). A refusal or paraphrase is a refusal, never a warning.
 

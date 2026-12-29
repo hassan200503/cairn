@@ -408,6 +408,7 @@ try {
       contentType: "text/event-stream",
       body: [
         ["flash_flow_started", { max_attempts: 1, mode: "real", label: "Running real flash", verification_level: "V0", simulated: false }],
+        ["flash_progress", { mode: "real", phase: "real", percent: 40, message: "Samsung USB driver ready", attempt: 1, verification_level: "V0" }],
         ["flash_phase", { phase: "real", label: "Real flash completed", state: "succeeded", attempt: 1, max_attempts: 1, mode: "real", verification_level: "V0" }],
         ["flash_real_result", { ok: true, verification_level: "V0" }],
         ["finished", { state: "succeeded" }],
@@ -446,6 +447,12 @@ try {
   if (!autoSimRequest || autoSimRequest.use_profile !== true || autoSimRequest.real === true) {
     throw new Error(`Samsung auto-flow did not auto-start the simulation: ${JSON.stringify(autoSimRequest)}`);
   }
+  const stageBefore = await page.locator(".flash-stage-board").innerText();
+  for (const expected of ["Detected", "100%", "Simulation flash", "Real flash"]) {
+    if (!stageBefore.includes(expected)) {
+      throw new Error(`Stage progress board is missing ${expected}: ${stageBefore}`);
+    }
+  }
   const approve = page.getByRole("button", { name: "Approve real flash" });
   if (await approve.isDisabled()) {
     throw new Error("Approve was disabled despite a ready preflight and real-enabled policy");
@@ -463,6 +470,13 @@ try {
   }
   await approve.click();
   await page.getByText("Real flash completed", { exact: true }).waitFor({ timeout: 15000 });
+  const realStageAfter = await page
+    .locator(".flash-stage-card")
+    .filter({ hasText: "Real flash" })
+    .innerText();
+  if (!realStageAfter.includes("100%")) {
+    throw new Error(`Real flash stage progress did not reach 100%: ${realStageAfter}`);
+  }
   if (
     !autoRealRequest ||
     autoRealRequest.real !== true ||

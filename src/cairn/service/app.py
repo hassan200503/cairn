@@ -18,6 +18,7 @@ import secrets
 import shutil
 import sys
 import tempfile
+import threading
 from collections.abc import Callable, Mapping
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -54,7 +55,14 @@ from cairn.catalog import (
 )
 from cairn.core.errors import ConfigurationError, ProtocolError, ToolError, VerificationError
 from cairn.core.evidence import EvidenceSource
-from cairn.core.progress import cancel_requested, report_event, report_progress
+from cairn.core.progress import (
+    ProgressState,
+    bind_progress,
+    cancel_requested,
+    current_progress,
+    report_event,
+    report_progress,
+)
 from cairn.core.tristate import Tri
 from cairn.core.verification import VerificationLevel
 from cairn.executor.executor import (
@@ -2377,6 +2385,56 @@ def _validate_real_grant_request(
     return platform, operation, required_tool, simulation_id.strip()
 
 
+def _is_windows_host() -> bool:
+    return sys.platform == "win32"
+
+
+def _prepare_samsung_host_driver(state_dir: Path) -> dict[str, object]:
+    """Prepare the host USB driver for an approved real Samsung write.
+
+    This is a host precondition, not a device write. It uses the fast read-only
+    probe first and, only when the phone is present under a non-WinUSB driver,
+    runs the UAC-gated rebind once. Any failure returns a typed blocker so the
+    flow stops before touching the device transport.
+    """
+    if not _is_windows_host():
+        return {
+            "ok": True,
+            "skipped": True,
+            "detail": "Windows USB driver binding is not required on this host.",
+        }
+    try:
+        before = check_download_driver()
+    except DriverRepairError as exc:
+        return {"ok": False, "stage": "check", "detail": str(exc)}
+    if before.is_winusb:
+        return {
+            "ok": True,
+            "already_winusb": True,
+            "detail": before.detail,
+            "driver": before.to_dict(),
+        }
+    if not before.present:
+        return {
+            "ok": False,
+            "stage": "check",
+            "detail": before.detail,
+            "driver": before.to_dict(),
+        }
+    try:
+        result = repair_download_driver(state_dir)
+    except DriverRepairError as exc:
+        return {
+            "ok": False,
+            "stage": "repair",
+            "detail": str(exc),
+            "driver": before.to_dict(),
+        }
+    if result.get("ok") is True:
+        clear_detection_cache()
+    return result
+
+
 def _flash_flow(
     body_in: dict[str, Any],
     artifacts: ArtifactStore | None,
@@ -2562,7 +2620,141 @@ def _flash_flow(
         }
     )
 
+    direct_samsung_real = real_requested and platform_label == "samsung"
+
+    def real_stage_event(percent: int, message: str) -> None:
+        bounded = max(0, min(int(percent), 100))
+        report_event(
+            "flash_progress",
+            {
+                "mode": "real",
+                "phase": "real",
+                "percent": bounded,
+                "message": message,
+                "attempt": 1,
+                "verification_level": "V0",
+            },
+        )
+        report_progress(80 + int(bounded * 0.16), message)
+
+    def run_real_direct() -> tuple[int, dict[str, Any]]:
+        """Run the approved Samsung real phase without a model round-trip.
+
+        The operator click is the approval. The deterministic service gates
+        still validate policy, phrase, consent, grant, token, safety verdict,
+        and PIT before any device command. The host driver is prepared first;
+        a transient check or missing binding is retried/repaired once through
+        the UAC helper, then the gated write tool runs immediately.
+        """
+        attempt = 1 if prior_simulation else max_attempts
+        display = {
+            "phase": "real",
+            "state": "running",
+            "attempt": attempt,
+            "max_attempts": 1,
+            "mode": "real",
+            "verification_level": "V0",
+        }
+        real_stage_event(1, "Real flash approved; starting the gated write")
+        report_event(
+            "flash_phase",
+            {**display, "label": "Checking Samsung USB driver"},
+        )
+        driver = _prepare_samsung_host_driver(_state_dir_for(artifacts))
+        if driver.get("ok") is not True:
+            detail = str(driver.get("detail") or "Samsung USB driver is not ready")
+            return 409, {
+                "error": (
+                    "Samsung USB driver precondition failed before the wipe: "
+                    f"{detail}. Reconnect the phone in Download Mode and click "
+                    "Approve again; confirm the Windows UAC prompt if it appears."
+                ),
+                "verification_level": "V0",
+                "simulated": False,
+                "stage": "host_driver",
+                "driver": driver,
+            }
+        repaired = driver.get("already_winusb") is not True
+        report_event(
+            "flash_phase",
+            {
+                **display,
+                "label": (
+                    "WinUSB repaired; starting Samsung factory reset"
+                    if repaired
+                    else "Samsung USB driver ready; starting factory reset"
+                ),
+            },
+        )
+        real_stage_event(10, "Samsung USB driver ready")
+        context = dict(real_context)
+        context["platform"] = platform_label
+        tools = build_tools(context)
+        report_event(
+            "tool_started",
+            {
+                "step": 1,
+                "call_id": "real-write-1",
+                "name": required_tool,
+                "arguments": {},
+                "attempt": attempt,
+                "phase": "real",
+                "mode": "real",
+            },
+        )
+        parent = current_progress()
+
+        def mapped_report(inner_percent: int, message: str) -> None:
+            real_percent = 10 + int(max(0, min(int(inner_percent), 100)) * 0.88)
+            real_stage_event(real_percent, message)
+
+        nested_events = parent.report_event if parent is not None else lambda _kind, _payload: None
+        nested_cancel = parent.cancel_event if parent is not None else threading.Event()
+        nested = ProgressState(
+            reporter=mapped_report,
+            event_reporter=nested_events,
+            cancel_event=nested_cancel,
+        )
+        try:
+            with bind_progress(nested):
+                result = tools.call(required_tool, {}, context)
+        except Exception as exc:  # fail closed with a typed error payload
+            result = {
+                "_status": 500,
+                "error": f"{type(exc).__name__}: {exc}",
+                "_tool": required_tool,
+            }
+        status = int(result.get("_status", 200) or 200)
+        summary: dict[str, object] = {}
+        for index, (key, value) in enumerate(result.items()):
+            if index >= 24:
+                summary["_truncated"] = True
+                break
+            if isinstance(value, (str, int, float, bool)) or value is None:
+                summary[str(key)] = value if not isinstance(value, str) else value[:500]
+            else:
+                summary[str(key)] = json.dumps(value, ensure_ascii=False, default=str)[:500]
+        report_event(
+            "tool_finished",
+            {
+                "step": 1,
+                "call_id": "real-write-1",
+                "name": required_tool,
+                "status": status,
+                "ok": status < 400,
+                "result": summary,
+                "attempt": attempt,
+                "phase": "real",
+                "mode": "real",
+            },
+        )
+        if status < 400:
+            real_stage_event(100, "Samsung factory reset completed")
+        return status, dict(result)
+
     def run_real(real_body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        if direct_samsung_real:
+            return run_real_direct()
         context = dict(real_context)
         context["platform"] = platform_label
         tools = build_tools(context)

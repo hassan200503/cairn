@@ -77,6 +77,9 @@ function eventText(event: JobStreamEvent): string {
   if (event.kind === "progress") {
     return `${safeText(data.progress)}% · ${safeText(data.message)}`;
   }
+  if (event.kind === "flash_progress") {
+    return `${safeText(data.message ?? "Flash progress")} (${safeText(data.percent ?? 0)}%)`;
+  }
   if (event.kind === "failed") {
     return safeText(data.error ?? "The job failed.");
   }
@@ -131,6 +134,8 @@ function eventTitle(event: JobStreamEvent): string {
       return "AI conclusion";
     case "progress":
       return "Progress";
+    case "flash_progress":
+      return event.data.mode === "real" ? "Real flash progress" : "Simulation progress";
     case "finished":
       return "Finished";
     case "failed":
@@ -156,6 +161,7 @@ function toneForEvent(event: JobStreamEvent): string {
   if (event.kind === "tool_finished" && event.data.ok === false) return "bad";
   if (event.kind === "failed" || event.kind === "flash_retry") return "bad";
   if (event.kind === "flash_learning") return event.data.ok === false ? "bad" : "learn";
+  if (event.kind === "flash_progress") return "flow";
   if (event.kind === "flash_phase") return event.data.state === "blocked" ? "bad" : "flow";
   if (event.kind === "agent_finished" || event.kind === "finished") return "good";
   if (event.kind === "thinking") return "think";
@@ -218,9 +224,11 @@ function visibleEvents(events: SessionEvent[]): SessionEvent[] {
       event.kind === "agent_finished" ||
       event.kind === "failed" ||
       event.kind === "flash_phase" ||
+      event.kind === "flash_progress" ||
       event.kind === "flash_retry" ||
       event.kind === "flash_learning" ||
-      event.kind === "flash_real_result",
+      event.kind === "flash_real_result" ||
+      event.kind === "tool_retry",
   );
 }
 
@@ -376,6 +384,7 @@ export function FlashPage() {
   const [simulationExpiry, setSimulationExpiry] = useState<string | null>(null);
   const [approveError, setApproveError] = useState<string | null>(null);
   const [approving, setApproving] = useState(false);
+  const [realStarting, setRealStarting] = useState(false);
   const seqRef = useRef(0);
   const autoStartedRef = useRef<string | null>(null);
   const resultFetchedRef = useRef<string | null>(null);
@@ -475,6 +484,7 @@ export function FlashPage() {
     setSimulationId(null);
     setConfirmOpen(false);
     setApproveError(null);
+    setRealStarting(false);
     setStarting(true);
     void (async () => {
       try {
@@ -633,10 +643,70 @@ export function FlashPage() {
   );
   const feed = useMemo(() => visibleEvents(events), [events]);
   const progress = job?.progress ?? 0;
-  const banner = useMemo(
-    () => bannerFor(phaseInfo, starting, busy, job),
-    [phaseInfo, starting, busy, job],
-  );
+  const realStageProgress = useMemo(() => {
+    for (const event of [...events].reverse()) {
+      if (event.kind !== "flash_progress" || event.data.mode !== "real") continue;
+      const percent = Number(event.data.percent);
+      if (!Number.isFinite(percent)) continue;
+      return {
+        percent: Math.max(0, Math.min(100, Math.round(percent))),
+        message: typeof event.data.message === "string" ? event.data.message : "",
+      };
+    }
+    return null;
+  }, [events]);
+  const simulationDone =
+    events.some(
+      (event) =>
+        event.kind === "flash_phase" &&
+        event.data.phase === "simulate" &&
+        event.data.state === "succeeded",
+    ) || job?.result?.simulated_succeeded === true;
+  const simulationBlocked =
+    (phaseInfo?.phase === "simulate" && phaseInfo.state === "blocked") ||
+    phaseInfo?.phase === "blocked";
+  const realDone =
+    job?.result?.real_succeeded === true ||
+    (phaseInfo?.phase === "real" && phaseInfo.state === "succeeded");
+  const realBlocked = phaseInfo?.phase === "real" && phaseInfo.state === "blocked";
+  const realRunning =
+    realStarting ||
+    (phaseInfo?.phase === "real" && phaseInfo.state === "running") ||
+    (phase === "real" && busy);
+  const simulationActive =
+    starting ||
+    phase === "simulate" ||
+    (busy && phase === "detect" && !realStarting);
+  const simulationPercent = simulationDone
+    ? 100
+    : simulationActive || simulationBlocked
+      ? Math.max(1, Math.min(99, Math.round((Math.max(0, progress) / 70) * 100)))
+      : 0;
+  const realPercent = realDone
+    ? 100
+    : realStageProgress
+      ? realStageProgress.percent
+      : realRunning
+        ? Math.max(1, Math.min(99, Math.round(((Math.max(0, progress) - 78) / 22) * 100)))
+        : 0;
+  const detectionPercent = detected ? (single ? 100 : 50) : 0;
+  const banner = useMemo(() => {
+    if (realStarting && !phaseInfo) {
+      return {
+        label: "Starting real flash",
+        tone: "real" as const,
+        sub: "Operator approved. Host driver preflight and the gated wipe are starting now.",
+      };
+    }
+    return bannerFor(phaseInfo, starting, busy, job);
+  }, [realStarting, phaseInfo, starting, busy, job]);
+
+  useEffect(() => {
+    if (!realStarting) return;
+    if (phaseInfo?.phase === "real" || (job !== null && !busy)) {
+      setRealStarting(false);
+    }
+  }, [realStarting, phaseInfo, job, busy]);
   const learning = useMemo(() => {
     for (const event of [...events].reverse()) {
       const info = learningFrom(event);
@@ -656,6 +726,7 @@ export function FlashPage() {
     setStartError(null);
     setEvents([]);
     setJob(null);
+    setRealStarting(false);
     setStarting(true);
     setSimulationId(null);
     setConfirmOpen(false);
@@ -697,6 +768,7 @@ export function FlashPage() {
     setApproveError(null);
     setStartError(null);
     setApproving(true);
+    setRealStarting(true);
     try {
       // Re-read the server preflight immediately before the click is committed,
       // so the exact statements and policy state cannot come from stale page data.
@@ -743,6 +815,7 @@ export function FlashPage() {
       setJob(payload.job);
       setConfirmOpen(false);
     } catch (error) {
+      setRealStarting(false);
       setApproveError(error instanceof Error ? error.message : "Cannot start the real flash");
     } finally {
       setApproving(false);
@@ -1142,6 +1215,86 @@ export function FlashPage() {
       </header>
 
       {detectError && <ErrorBox message={detectError} />}
+
+      <section className="flash-stage-board" aria-label="Flash stage progress">
+        <div className={`flash-stage-card${detected ? " done" : " idle"}`}>
+          <div className="flash-stage-head">
+            <span className="flash-stage-index">1</span>
+            <strong>Detected</strong>
+            <span className="flash-stage-percent">{detectionPercent}%</span>
+          </div>
+          <ProgressBar value={detectionPercent} />
+          <p>
+            {detected
+              ? single
+                ? "Device detected in Download Mode"
+                : "Choose exactly one device"
+              : "Waiting for a device"}
+          </p>
+        </div>
+        <div
+          className={`flash-stage-card${
+            simulationDone
+              ? " done"
+              : simulationBlocked
+                ? " blocked"
+                : simulationActive
+                  ? " active"
+                  : detected
+                    ? " ready"
+                    : " idle"
+          }`}
+        >
+          <div className="flash-stage-head">
+            <span className="flash-stage-index">2</span>
+            <strong>Simulation flash</strong>
+            <span className="flash-stage-percent">{simulationPercent}%</span>
+          </div>
+          <ProgressBar value={simulationPercent} />
+          <p>
+            {simulationDone
+              ? "Simulation passed · V0"
+              : simulationBlocked
+                ? "Simulation blocked; see the stream"
+                : simulationActive
+                  ? job?.message || "Simulation flash running"
+                  : detected
+                    ? "Ready to simulate"
+                    : "Starts after detection"}
+          </p>
+        </div>
+        <div
+          className={`flash-stage-card${
+            realDone
+              ? " done"
+              : realBlocked
+                ? " blocked"
+                : realRunning
+                  ? " active"
+                  : simulationDone
+                    ? " ready"
+                    : " idle"
+          }`}
+        >
+          <div className="flash-stage-head">
+            <span className="flash-stage-index">3</span>
+            <strong>Real flash</strong>
+            <span className="flash-stage-percent">{realPercent}%</span>
+          </div>
+          <ProgressBar value={realPercent} />
+          <p>
+            {realDone
+              ? "Real flash completed · V0; FRP is never bypassed"
+              : realBlocked
+                ? "Real flash blocked; see the stream"
+                : realRunning
+                  ? realStageProgress?.message || "Real flash starting now"
+                  : simulationDone
+                    ? "Ready for your click on Approve"
+                    : "Waiting for simulation"}
+          </p>
+        </div>
+      </section>
 
       <section className="flash-device-row">
         <div className={`device-slot${detected ? " online" : ""}`}>
