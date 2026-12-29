@@ -6,9 +6,12 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.9] - 2026-12-28
+
 ### Fixed
 
-- Windows-only driver guards now pass `mypy` on Linux CI.
+- Windows-only driver guards now pass `mypy` on Linux CI, so the v0.3.9
+  release source matches a green main branch.
 
 ## [0.3.8] - 2026-12-28
 
