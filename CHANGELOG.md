@@ -6,6 +6,24 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.14] - 2026-12-29
+
+### Fixed
+
+- The deterministic simulation fallback no longer fails with
+  `RecursionError: maximum recursion depth exceeded` when it runs the
+  registered `samsung_wipe` simulation tool under a bound job progress state.
+  Both the simulation and real-direct progress mappers now report to the
+  captured parent state instead of the globally bound nested state, which had
+  called the mapper back into itself (ADR-061).
+
+### Tests
+
+- Added a regression test that drives the real `flash_flow` service under a
+  bound progress reporter, with a timing-out model provider and the registered
+  simulation wipe tool, and asserts a simulated success with a passing
+  `tool_finished` event. Full suite: 939 passed, 7 skipped.
+
 ## [0.3.13] - 2026-12-29
 
 ### Fixed

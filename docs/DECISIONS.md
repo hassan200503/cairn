@@ -1602,3 +1602,29 @@ timeline. If the deterministic rehearsal also fails (for example missing
 simulation inputs), the flow reports a blocked state and does not write. KU-032,
 M6, and HF-0006 remain open; screen-lock removal via Download Mode is not
 claimed on A06 firmware, and FRP is never bypassed.
+
+## ADR-061 - Nested progress reporters call the captured parent state
+
+Date: 2026-12-29
+
+**Context.** On the installed v0.3.13 workbench the deterministic fallback
+reached `samsung_wipe` but failed with status 500 and
+`RecursionError: maximum recursion depth exceeded`. The nested runners in
+`_flash_flow` bind a child `ProgressState` whose reporter called the global
+`report_progress`. That helper resolves the currently bound state, which is the
+child itself, so each progress update re-entered the same reporter forever.
+The simulation fallback hit this first; `run_real_direct` had the same mapping
+through `real_stage_event`.
+
+**Decision.** Capture the parent `ProgressState` before binding the child, and
+have the child's reporter call the parent's `report` directly (and, in the real
+path, pass the parent as the target of `real_stage_event`). The child still
+receives cancellation and event reporting from the parent. No progress value,
+safety gate, or write path changes.
+
+**Consequences.** The fallback simulation completes and reports mapped
+percentages in the 20-70% simulation band without recursion; the real-direct
+phase uses the same safe mapping. The registered simulation tool and all real
+gates are unchanged. Live model and hardware flash were not run in this slice;
+KU-032, M6, and HF-0006 remain open, screen-lock removal via Download Mode is
+not claimed on A06 firmware, and FRP is never bypassed.

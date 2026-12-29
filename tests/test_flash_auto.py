@@ -513,6 +513,72 @@ def test_auto_wipe_falls_back_to_deterministic_simulation_on_provider_timeout(
     assert fallback["verification_level"] == "SIMULATED"
 
 
+def test_deterministic_fallback_runs_real_simulation_service_without_progress_recursion(
+    monkeypatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("CAIRN_AGENT_PROVIDER", "openai")
+    monkeypatch.setenv("CAIRN_AGENT_MODEL", "test-model")
+    monkeypatch.setenv("CAIRN_AGENT_API_KEY", "test-key")
+    monkeypatch.setenv("CAIRN_STATE_DIR", str(tmp_path))
+    import cairn.agent.providers as providers
+    from cairn.workspace.artifacts import ArtifactStore
+
+    class _TimeoutProvider:
+        config = type("Config", (), {"provider": "nvidia", "model": "z-ai/glm-5.3-flash"})()
+
+        def complete(
+            self,
+            messages: Sequence[Message | dict[str, Any]],
+            *,
+            tools: Sequence[ToolDefinition] | None = None,
+            max_tokens: int | None = None,
+            temperature: float = 0.0,
+            timeout_s: float | None = None,
+        ) -> Completion:
+            raise ProviderError("provider request timed out after 60 s")
+
+    provider = _TimeoutProvider()
+    monkeypatch.setattr(providers, "create_provider", lambda config: provider)
+    artifacts = ArtifactStore(tmp_path)
+    policy = RealExecutionPolicy(enabled=True)
+
+    events: list[tuple[str, dict[str, Any]]] = []
+    progress: list[tuple[int, str]] = []
+    state = ProgressState(
+        reporter=lambda percent, message: progress.append((percent, message)),
+        event_reporter=lambda kind, payload: events.append((kind, payload)),
+    )
+    with bind_progress(state):
+        saved_status, _ = dispatch(
+            "POST",
+            "flash_auto",
+            {"action": "save", **_profile_payload(tmp_path)},
+            artifacts=artifacts,
+            policy=policy,
+        )
+    assert saved_status == 200
+
+    with bind_progress(state):
+        status, sim_payload = dispatch(
+            "POST",
+            "flash_flow",
+            {"use_profile": True, "max_attempts": 1, "max_steps": 4},
+            artifacts=artifacts,
+            policy=policy,
+        )
+    assert status == 200
+    assert sim_payload["simulated_succeeded"] is True  # type: ignore[index]
+    assert sim_payload["attempts"][0]["stopped_reason"] == "deterministic_fallback"  # type: ignore[index]
+    assert "RecursionError" not in str(sim_payload)
+    tool_events = [payload for kind, payload in events if kind == "tool_finished"]
+    assert tool_events
+    assert tool_events[-1]["ok"] is True
+    assert tool_events[-1]["status"] == 200
+    assert tool_events[-1]["name"] == "samsung_wipe"
+    assert progress
+    assert all(0 <= percent <= 100 for percent, _ in progress)
+
+
 def test_real_profile_flow_refuses_disabled_policy_or_missing_consent(
     monkeypatch, tmp_path: Path
 ) -> None:

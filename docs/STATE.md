@@ -10,13 +10,16 @@ Everything here is verifiable against the repository. If a claim in this file
 cannot be checked from the code, the tests, the fixtures, or a cited source, it
 does not belong here; it belongs in [`KNOWN_UNKNOWNS.md`](KNOWN_UNKNOWNS.md).
 
-**Last updated:** 2026-12-29, after releasing v0.3.13 (provider timeouts and other model provider failures no longer kill the AI Flash simulation flow; the flow records the failed attempt, gives each model call one request, and falls back to the deterministic simulation rehearsal through the same registered simulation-only tool and gates, with `provider_error` and `flash_fallback` events in the live timeline, ADR-060; plus v0.3.12 fixed UAC driver-repair argument quoting, composite-node SetupAPI probe that no longer selects the Modem child, live percentage ring and three-stage rows inside the DEVICE DETECTED circle, ADR-059; plus v0.3.11 instant deterministic Samsung real start after approval, fast SetupAPI driver probe with one retry and UAC repair, live three-stage progress board, blocker/fix learning memory, ADR-058; plus v0.3.10 one-click Samsung real-write approval dialog and real-enabled installer shortcut, ADR-057; plus v0.3.9 Linux `mypy` guard fix; plus v0.3.8 model-called Windows driver repair behind UAC and portaled real-write confirmation dialog, ADR-056; plus v0.3.7 Samsung Download Mode auto-flash profile, cached read-only detection, single-use simulation grants, typed confirmation dialog, ADR-055; provider connection-test timeout fix); previous release v0.3.6 covered gated real-phase model tool calls and provider connection checks, ADR-053, and read-only grounded Advisor mode, ADR-054; previous update released the NVIDIA NIM provider and locked AI provider admin slice as v0.3.5 (ADR-052, KU-038); earlier update 2026-12-26 after the simulation-first, self-healing flash flow and the warm-started 128-feature neural network slice (ADR-050, ADR-051), released as v0.3.4; earlier update 2026-12-25 after HF-0006 recorded and failure classifier hardened for the erase-userdata NACK: SM-A065F rejects `0x64/0x07` (NAND_ERASE); cairn cannot auto-remove a lock screen on this firmware via Download Mode
+**Last updated:** 2026-12-29, after releasing v0.3.14 (the deterministic Samsung wipe fallback now completes without a recursive nested progress reporter, ADR-061; plus v0.3.13 provider timeouts and other model provider failures no longer kill the AI Flash simulation flow; the flow records the failed attempt, gives each model call one request, and falls back to the deterministic simulation rehearsal through the same registered simulation-only tool and gates, with `provider_error` and `flash_fallback` events in the live timeline, ADR-060; plus v0.3.12 fixed UAC driver-repair argument quoting, composite-node SetupAPI probe that no longer selects the Modem child, live percentage ring and three-stage rows inside the DEVICE DETECTED circle, ADR-059; plus v0.3.11 instant deterministic Samsung real start after approval, fast SetupAPI driver probe with one retry and UAC repair, live three-stage progress board, blocker/fix learning memory, ADR-058; plus v0.3.10 one-click Samsung real-write approval dialog and real-enabled installer shortcut, ADR-057; plus v0.3.9 Linux `mypy` guard fix; plus v0.3.8 model-called Windows driver repair behind UAC and portaled real-write confirmation dialog, ADR-056; plus v0.3.7 Samsung Download Mode auto-flash profile, cached read-only detection, single-use simulation grants, typed confirmation dialog, ADR-055; provider connection-test timeout fix); previous release v0.3.6 covered gated real-phase model tool calls and provider connection checks, ADR-053, and read-only grounded Advisor mode, ADR-054; previous update released the NVIDIA NIM provider and locked AI provider admin slice as v0.3.5 (ADR-052, KU-038); earlier update 2026-12-26 after the simulation-first, self-healing flash flow and the warm-started 128-feature neural network slice (ADR-050, ADR-051), released as v0.3.4; earlier update 2026-12-25 after HF-0006 recorded and failure classifier hardened for the erase-userdata NACK: SM-A065F rejects `0x64/0x07` (NAND_ERASE); cairn cannot auto-remove a lock screen on this firmware via Download Mode
 (ADR-041), the Samsung transfer-budget / failure-classifier slice (ADR-042),
 the source-cited knowledge-base slice (ADR-043), and the Samsung factory-reset
 (erase-userdata) slice (ADR-044, KU-037).
-The latest release is now v0.3.13 (provider failures in the AI Flash simulation
-phase are reported as events and a failed attempt instead of failing the whole
-job; the flow gives each model call one request and falls back to the
+The latest release is now v0.3.14 (the deterministic Samsung wipe fallback in
+the AI Flash simulation no longer fails with `RecursionError` under a bound
+progress state; nested simulation and real-direct reporters now call the
+captured parent state, ADR-061; plus v0.3.13 provider failures in the AI Flash
+simulation phase are reported as events and a failed attempt instead of failing
+the whole job; the flow gives each model call one request and falls back to the
 deterministic simulation rehearsal through the same registered simulation-only
 tool and operator defaults, so a 60 s model timeout no longer blocks the approval
 dialog, ADR-060; plus v0.3.12 UAC driver repair receives one quoted
@@ -60,10 +63,10 @@ service/job layer ADR-035, React workbench ADR-036, artifacts ADR-038, Samsung
 approval ADR-039, local real-execution policy ADR-040) remains as recorded below.
 The KU-032 external crypto/safety reviews remain open; real-device use before them
 is the operator's explicit risk decision, not a supported configuration. All
-checks are green after the v0.3.12 slice: 933 passed / 7 skipped, ruff/mypy/format
+checks are green after the v0.3.14 slice: 939 passed / 7 skipped, ruff/mypy/format
 clean, frontend build and browser E2E pass, and the mutation harness reports
-66/66 killed. v0.3.13 adds the deterministic simulation fallback on model
-provider failure; KU-038 tracks unencrypted at-rest provider keys
+66/66 killed. v0.3.14 fixes the nested progress recursion in the deterministic
+simulation and real-direct fallback paths (ADR-061); KU-038 tracks unencrypted at-rest provider keys
 and the lack of an external security review of the admin auth/WebAuthn module.
 
 **How to maintain it:** update this file in the *same commit* as the code change
@@ -77,7 +80,7 @@ If it gets stale, the next model will trust it and be wrong.
 1. [`STATE.md`](STATE.md) — this file.
 2. [`SPEC_V2.md`](SPEC_V2.md) — the reviewed v2 specification.
 3. [`SAFETY_RULES.md`](SAFETY_RULES.md) — rule IDs, defaults, provenance requirements.
-4. [`DECISIONS.md`](DECISIONS.md) — architecture decision records (ADR-001 … ADR-060).
+4. [`DECISIONS.md`](DECISIONS.md) — architecture decision records (ADR-001 … ADR-061).
 5. [`KNOWN_UNKNOWNS.md`](KNOWN_UNKNOWNS.md) — everything not yet known.
 6. [`EXECUTION_PLAN.md`](EXECUTION_PLAN.md) — workstreams T01…T33.
 7. [`ROADMAP.md`](ROADMAP.md) — milestones M0…M12.
@@ -1486,6 +1489,28 @@ real-flashing configuration while those remain open.
   where a 60 s provider timeout produces a simulated success and grant. Full
   suite: 938 passed / 7 skipped after the change; ruff, format, mypy on Windows
   and Linux, frontend build/E2E, and mutation harness pass. Live model and
+  hardware flash were not run in this slice. KU-032, M6, and HF-0006 remain
+  open; screen-lock removal via Download Mode is not claimed on A06 firmware,
+  and FRP is never bypassed.
+
+## 11t. Nested progress recursion fix (2026-12-29, ADR-061)
+
+- **Root cause.** On the installed v0.3.13 workbench the deterministic fallback
+  reached `samsung_wipe` and got status 500 with
+  `RecursionError: maximum recursion depth exceeded`. The nested runner binds a
+  child `ProgressState` whose reporter called the global `report_progress`; that
+  helper resolves the currently bound state, which was the child itself, so
+  every progress update re-entered the same reporter forever. The real-direct
+  runner mapped progress the same way through `real_stage_event`.
+- **Code fix.** The nested reporters now call the captured parent state's
+  `report` directly, and `real_stage_event` accepts an explicit target state.
+  Simulation progress remains in the 20-70% band and real progress remains in
+  the 10-98% band. No safety gate, progress amount, or write path changed.
+- **Verification.** Added a regression test that drives the real `flash_flow`
+  service under a bound progress reporter with a timing-out provider and the
+  registered simulation wipe tool; it asserts simulated success, a passing
+  `tool_finished` event, and bounded progress values. Full suite: 939 passed /
+  7 skipped; ruff, format, and mypy on Windows and Linux pass. Live model and
   hardware flash were not run in this slice. KU-032, M6, and HF-0006 remain
   open; screen-lock removal via Download Mode is not claimed on A06 firmware,
   and FRP is never bypassed.

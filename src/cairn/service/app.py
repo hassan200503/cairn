@@ -2639,8 +2639,12 @@ def _flash_flow(
         parent = current_progress()
 
         def mapped_report(inner_percent: int, message: str) -> None:
+            # Report to the captured parent state, not the global helper: inside
+            # bind_progress(nested), report_progress would call this reporter
+            # again and recurse until RecursionError.
             real_percent = 20 + int(max(0, min(int(inner_percent), 100)) * 0.45)
-            report_progress(min(70, real_percent), message)
+            if parent is not None:
+                parent.report(min(70, real_percent), message)
 
         nested_events = parent.report_event if parent is not None else lambda _kind, _payload: None
         nested_cancel = parent.cancel_event if parent is not None else threading.Event()
@@ -2699,9 +2703,12 @@ def _flash_flow(
 
     direct_samsung_real = real_requested and platform_label == "samsung"
 
-    def real_stage_event(percent: int, message: str) -> None:
+    def real_stage_event(percent: int, message: str, *, state: ProgressState | None = None) -> None:
         bounded = max(0, min(int(percent), 100))
-        report_event(
+        target = state if state is not None else current_progress()
+        if target is None:
+            return
+        target.report_event(
             "flash_progress",
             {
                 "mode": "real",
@@ -2712,7 +2719,7 @@ def _flash_flow(
                 "verification_level": "V0",
             },
         )
-        report_progress(80 + int(bounded * 0.16), message)
+        target.report(80 + int(bounded * 0.16), message)
 
     def run_real_direct() -> tuple[int, dict[str, Any]]:
         """Run the approved Samsung real phase without a model round-trip.
@@ -2782,8 +2789,9 @@ def _flash_flow(
         parent = current_progress()
 
         def mapped_report(inner_percent: int, message: str) -> None:
+            # Use the captured parent state so the nested binding never recurses.
             real_percent = 10 + int(max(0, min(int(inner_percent), 100)) * 0.88)
-            real_stage_event(real_percent, message)
+            real_stage_event(real_percent, message, state=parent)
 
         nested_events = parent.report_event if parent is not None else lambda _kind, _payload: None
         nested_cancel = parent.cancel_event if parent is not None else threading.Event()
