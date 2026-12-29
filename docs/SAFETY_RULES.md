@@ -350,7 +350,7 @@ or invoke a write tool from the advisor. Block; no override.
 **Test:** prompt injection in a device string; injected log line; fabricated finding
 in release notes; grounded advisor attempting `execute` or any write tool.
 
-**Implementation (ADR-041, 2026-12-24, updated by ADR-045, ADR-053, ADR-054):** the
+**Implementation (ADR-041, 2026-12-24, updated by ADR-045, ADR-053, ADR-054, ADR-060):** the
 agent runs Cairn operations only through a registered tool list. Device strings,
 logs, package metadata, web pages, and model output are data; they cannot call an
 unregistered tool, change a plan, or supply a consent phrase. The advisory
@@ -364,7 +364,12 @@ tools are never offered. Tests prove prompt injection in device strings and web
 pages cannot change a plan or supply consent, and that a grounded model calling
 `execute` receives a 404 data result with no write. Every write still passes
 through the safety engine, approval binding, and journal; the agent cannot set a
-verdict, type an override, enable real execution, or bypass a rule.
+verdict, type an override, enable real execution, or bypass a rule. A model
+provider timeout or failure during the AI Flash simulation becomes a
+`provider_error` attempt failure; the deterministic simulation fallback calls
+only the same registered simulation-only write tool with operator defaults,
+forces `real=false`, and leaves every real gate and the fixed tool registry
+unchanged (ADR-060).
 
 ### SR-021 - Samsung recovery path
 

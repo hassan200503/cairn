@@ -6,6 +6,35 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.13] - 2026-12-29
+
+### Fixed
+
+- A model provider timeout or HTTP failure in the AI Flash simulation phase no
+  longer fails the whole job on attempt 1. The agent loop reports the provider
+  error as a stopped result with a `provider_error` event, the flow records it
+  as an attempt failure and keeps its bounded retry budget, and every real gate
+  stays closed when simulation does not succeed (ADR-060).
+- `flash_flow` no longer multiplies request timeouts through nested provider
+  retries. It gives each model call one request, so a 60 s timeout reaches the
+  flow once instead of after 180 s (ADR-060).
+
+### Added
+
+- When the model provider fails during simulation, the flow runs the registered
+  simulation write tool (`samsung_wipe`, `samsung_execute`, or `execute`)
+  directly in the same simulation-only context with the operator defaults.
+  Deterministic tool evidence still decides success, the single-use simulation
+  grant is still issued, and all real gates are unchanged. The workbench
+  timeline shows `provider_error` and `flash_fallback` events (ADR-060).
+
+### Tests
+
+- Added an agent-loop provider-error test, flow fallback and no-fallback tests,
+  an unknown-exception attempt test, and a service test where a 60 s provider
+  timeout still produces a simulated success and grant. Full suite: 938 passed,
+  7 skipped.
+
 ## [0.3.12] - 2026-12-29
 
 ### Fixed

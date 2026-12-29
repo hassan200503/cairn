@@ -8,7 +8,14 @@ from typing import Any
 
 import pytest
 
-from cairn.agent.providers.base import Completion, Message, ToolCall, ToolDefinition, Usage
+from cairn.agent.providers.base import (
+    Completion,
+    Message,
+    ProviderError,
+    ToolCall,
+    ToolDefinition,
+    Usage,
+)
 from cairn.approval.token import generate_approval_key, write_approval_key
 from cairn.core.progress import ProgressState, bind_progress
 from cairn.flash import (
@@ -406,6 +413,104 @@ def test_service_auto_wipe_simulation_then_grant_real_phase(monkeypatch, tmp_pat
         )
     assert again_status == 400
     assert "already used" in str(again_payload.get("error"))
+
+
+def test_auto_wipe_falls_back_to_deterministic_simulation_on_provider_timeout(
+    monkeypatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("CAIRN_AGENT_PROVIDER", "openai")
+    monkeypatch.setenv("CAIRN_AGENT_MODEL", "test-model")
+    monkeypatch.setenv("CAIRN_AGENT_API_KEY", "test-key")
+    monkeypatch.setenv("CAIRN_STATE_DIR", str(tmp_path))
+    import cairn.agent.providers as providers
+    import cairn.agent.tools as agent_tools
+    from cairn.workspace.artifacts import ArtifactStore
+
+    class _TimeoutProvider:
+        config = type("Config", (), {"provider": "nvidia", "model": "z-ai/glm-5.3-flash"})()
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def complete(
+            self,
+            messages: Sequence[Message | dict[str, Any]],
+            *,
+            tools: Sequence[ToolDefinition] | None = None,
+            max_tokens: int | None = None,
+            temperature: float = 0.0,
+            timeout_s: float | None = None,
+        ) -> Completion:
+            self.calls += 1
+            raise ProviderError("provider request timed out after 60 s")
+
+    provider = _TimeoutProvider()
+    captured_configs: list[Any] = []
+
+    def fake_create(config: Any) -> _TimeoutProvider:
+        captured_configs.append(config)
+        return provider
+
+    monkeypatch.setattr(providers, "create_provider", fake_create)
+    artifacts = ArtifactStore(tmp_path)
+    policy = RealExecutionPolicy(enabled=True)
+
+    calls: list[dict[str, Any]] = []
+
+    def fake_service(context: dict[str, Any], method: str, endpoint: str, body: dict[str, Any]):
+        calls.append({"endpoint": endpoint, "body": dict(body)})
+        real = body.get("real") is True
+        assert endpoint == "samsung"
+        assert body.get("action") == "wipe"
+        assert real is False
+        return {
+            "_status": 200,
+            "ok": True,
+            "simulated": True,
+            "verification_level": "SIMULATED",
+            "operation": "erase-userdata",
+        }
+
+    monkeypatch.setattr(agent_tools, "_service", fake_service)
+    events: list[tuple[str, dict[str, Any]]] = []
+    state = ProgressState(event_reporter=lambda kind, payload: events.append((kind, payload)))
+    with bind_progress(state):
+        saved_status, _ = dispatch(
+            "POST",
+            "flash_auto",
+            {"action": "save", **_profile_payload(tmp_path)},
+            artifacts=artifacts,
+            policy=policy,
+        )
+    assert saved_status == 200
+
+    with bind_progress(state):
+        status, sim_payload = dispatch(
+            "POST",
+            "flash_flow",
+            {"use_profile": True, "max_attempts": 2, "max_steps": 4},
+            artifacts=artifacts,
+            policy=policy,
+        )
+    assert status == 200
+    assert sim_payload["simulated_succeeded"] is True  # type: ignore[index]
+    assert sim_payload["mode"] == "simulation"  # type: ignore[index]
+    assert isinstance(sim_payload.get("simulation_id"), str)
+    assert provider.calls == 1
+    assert captured_configs
+    assert captured_configs[0].retries == 0
+    assert len(calls) == 1
+    assert calls[0]["body"]["real"] is False
+    assert calls[0]["body"]["consent"] == CONSENT
+    assert sim_payload["attempts"][0]["stopped_reason"] == "deterministic_fallback"  # type: ignore[index]
+    kinds = [kind for kind, _ in events]
+    assert "provider_error" in kinds
+    assert "flash_fallback" in kinds
+    assert "flash_learning" in kinds
+    assert "tool_finished" in kinds
+    fallback = next(payload for kind, payload in events if kind == "flash_fallback")
+    assert "timed out after 60 s" in str(fallback.get("reason"))
+    assert fallback["verification_level"] == "SIMULATED"
 
 
 def test_real_profile_flow_refuses_disabled_policy_or_missing_consent(

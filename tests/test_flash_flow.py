@@ -279,6 +279,102 @@ def test_flow_cancellation_stops_between_attempts(tmp_path: Path) -> None:
     assert result.stopped_reason == "cancelled"
 
 
+def _provider_error_result() -> AgentResult:
+    return AgentResult(
+        final_text="Model provider error: provider request timed out after 60 s",
+        steps=0,
+        trace=[
+            AgentTraceEntry(
+                step=1,
+                kind="provider_error",
+                payload={"error": "provider request timed out after 60 s"},
+            )
+        ],
+        stopped_reason="provider_error",
+    )
+
+
+def test_flow_falls_back_to_deterministic_simulation_on_provider_error() -> None:
+    events: list[tuple[str, dict[str, Any]]] = []
+    fallback_calls: list[dict[str, Any]] = []
+    real_calls: list[dict[str, Any]] = []
+
+    def fallback(context: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        fallback_calls.append(dict(context))
+        return 200, {"ok": True, "simulated": True, "verification_level": "SIMULATED"}
+
+    def real_runner(request: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        real_calls.append(request)
+        return 200, {"ok": True, "simulated": False, "verification_level": "V0"}
+
+    flow = FlashFlow(
+        run_agent=lambda attempt, prompt, context: _provider_error_result(),
+        real_runner=real_runner,
+        deterministic_simulation=fallback,
+        max_attempts=3,
+        required_tool="samsung_wipe",
+        emit=lambda kind, payload: events.append((kind, payload)),
+    )
+    result = flow.run(
+        base_prompt="simulate",
+        context={"simulation_only": True, "flash_attempt": 1},
+        device_facts={"platform": "samsung", "operation": "wipe"},
+        real_requested=True,
+        real_context={},
+    )
+    assert result.simulated_succeeded is True
+    assert result.real_attempted is True
+    assert result.real_succeeded is True
+    assert len(result.attempts) == 1
+    assert result.attempts[0].success is True
+    assert result.attempts[0].stopped_reason == "deterministic_fallback"
+    assert len(fallback_calls) == 1
+    assert fallback_calls[0]["flash_attempt"] == 1
+    assert real_calls
+    fallback_events = [payload for kind, payload in events if kind == "flash_fallback"]
+    assert fallback_events
+    assert "timed out" in fallback_events[0]["reason"]
+    assert fallback_events[0]["verification_level"] == "SIMULATED"
+
+
+def test_flow_without_fallback_retries_provider_error_and_blocks() -> None:
+    events: list[tuple[str, dict[str, Any]]] = []
+    flow = FlashFlow(
+        run_agent=lambda attempt, prompt, context: _provider_error_result(),
+        max_attempts=2,
+        emit=lambda kind, payload: events.append((kind, payload)),
+    )
+    result = flow.run(
+        base_prompt="simulate",
+        context={},
+        device_facts={"platform": "samsung"},
+        real_requested=True,
+        real_context={},
+    )
+    assert result.simulated_succeeded is False
+    assert result.real_attempted is False
+    assert len(result.attempts) == 2
+    assert result.stopped_reason == "attempt_budget_exhausted"
+    assert "provider failed" in (result.failure_reason or "")
+    assert "timed out" in (result.failure_reason or "")
+    assert not any(kind == "flash_fallback" for kind, _ in events)
+
+
+def test_flow_converts_unknown_agent_exception_to_attempt_failure() -> None:
+    def broken(attempt: int, prompt: str, context: dict[str, Any]) -> AgentResult:
+        raise RuntimeError("network exploded")
+
+    flow = FlashFlow(run_agent=broken, max_attempts=2)
+    result = flow.run(
+        base_prompt="simulate",
+        context={},
+        device_facts={"platform": "samsung"},
+    )
+    assert result.simulated_succeeded is False
+    assert len(result.attempts) == 2
+    assert "RuntimeError: network exploded" in result.attempts[0].reason
+
+
 class _FailureProvider:
     config = type("Config", (), {"provider": "openai", "model": "test-model"})()
 

@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from cairn.agent.providers.base import Completion, Message, Provider
+from cairn.agent.providers.base import Completion, Message, Provider, ProviderError
 from cairn.agent.tools import ToolRegistry
 
 
@@ -150,10 +150,34 @@ class AgentLoop:
             if time.monotonic() - started > self.limits.max_time_s:
                 stopped_reason = "time_budget_exhausted"
                 break
-            completion: Completion = self.provider.complete(
-                messages,
-                tools=self.tools.definitions(),
-            )
+            try:
+                completion: Completion = self.provider.complete(
+                    messages,
+                    tools=self.tools.definitions(),
+                )
+            except ProviderError as exc:
+                # A provider timeout or HTTP failure is an advisory failure, not
+                # a safety verdict. Stop this loop cleanly so the flash flow can
+                # record the attempt failure and fall back to deterministic
+                # simulation evidence (ADR-060).
+                detail = str(exc)[:500]
+                stopped_reason = "provider_error"
+                final_text = f"Model provider error: {detail}"
+                trace.append(
+                    AgentTraceEntry(
+                        step=step,
+                        kind="provider_error",
+                        payload={"error": detail},
+                    )
+                )
+                self._emit(
+                    {
+                        "step": step,
+                        "type": "provider_error",
+                        "error": detail,
+                    }
+                )
+                break
             total_input += completion.usage.input_tokens
             total_output += completion.usage.output_tokens
             steps = step

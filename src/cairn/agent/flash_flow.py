@@ -20,7 +20,7 @@ from typing import Any
 
 from cairn.agent.learning.engine import LearningEngine, LearningReport
 from cairn.agent.learning.experience import ExperienceStore
-from cairn.agent.loop import AgentResult
+from cairn.agent.loop import AgentResult, AgentTraceEntry
 
 Emit = Callable[[str, dict[str, Any]], None]
 Progress = Callable[[int, str], None]
@@ -102,8 +102,12 @@ def simulation_outcome(
     """
     allowed = frozenset({required_tool}) if required_tool else _SIMULATION_TOOLS
     saw_simulation_tool = False
+    provider_error = ""
     last_error = ""
     for entry in result.trace:
+        if entry.kind == "provider_error":
+            provider_error = str(entry.payload.get("error") or "model provider error")
+            continue
         if entry.kind != "tool":
             continue
         payload = entry.payload
@@ -144,6 +148,11 @@ def simulation_outcome(
             f"{body.get('reason') or body.get('error') or 'unknown reason'}"
         )
     if not saw_simulation_tool:
+        if provider_error:
+            return SimulationOutcome(
+                False,
+                f"the model provider failed before any tool ran: {provider_error}",
+            )
         expected = required_tool or "execute, samsung_execute, or samsung_wipe"
         return SimulationOutcome(
             False,
@@ -208,6 +217,8 @@ class FlashFlow:
         *,
         run_agent: Callable[[int, str, dict[str, Any]], AgentResult],
         real_runner: Callable[[dict[str, Any]], tuple[int, dict[str, Any]]] | None = None,
+        deterministic_simulation: Callable[[dict[str, Any]], tuple[int, dict[str, Any]]]
+        | None = None,
         experience_store: ExperienceStore | None = None,
         learning_engine: LearningEngine | None = None,
         model_path: Path | None = None,
@@ -222,6 +233,7 @@ class FlashFlow:
     ) -> None:
         self.run_agent = run_agent
         self.real_runner = real_runner
+        self.deterministic_simulation = deterministic_simulation
         self.experience_store = experience_store
         self.learning_engine = learning_engine
         self.model_path = model_path
@@ -387,7 +399,81 @@ class FlashFlow:
             attempt_context["flash_attempt"] = attempt
             attempt_context["previous_failure"] = previous_failure
             attempt_context["recall"] = memory
-            result = self.run_agent(attempt, prompt, attempt_context)
+            try:
+                result = self.run_agent(attempt, prompt, attempt_context)
+            except Exception as exc:
+                detail = f"{type(exc).__name__}: {exc}"[:500]
+                result = AgentResult(
+                    final_text=f"Model provider error: {detail}",
+                    steps=0,
+                    trace=[
+                        AgentTraceEntry(
+                            step=0,
+                            kind="provider_error",
+                            payload={"error": detail},
+                        )
+                    ],
+                    stopped_reason="provider_error",
+                )
+            if (
+                result.stopped_reason == "provider_error"
+                and self.deterministic_simulation is not None
+                and not self.cancel_check()
+            ):
+                # The model is advisory. A slow or unavailable provider must not
+                # strand the operator before the approval gate, so run the same
+                # registered write tool in its simulation-only context and use
+                # its deterministic evidence (ADR-060).
+                failure = next(
+                    (
+                        str(entry.payload.get("error") or "model provider error")
+                        for entry in result.trace
+                        if entry.kind == "provider_error"
+                    ),
+                    result.final_text or "model provider error",
+                )
+                self._event(
+                    "flash_fallback",
+                    {
+                        "attempt": attempt,
+                        "reason": failure[:500],
+                        "label": (
+                            "Model unavailable; running the deterministic simulation rehearsal"
+                        ),
+                        "mode": "simulation",
+                        "verification_level": "SIMULATED",
+                    },
+                )
+                try:
+                    status, payload = self.deterministic_simulation(dict(attempt_context))
+                except Exception as exc:
+                    status, payload = 500, {"error": f"{type(exc).__name__}: {exc}"}
+                tool_name = self.required_tool or "execute"
+                result = AgentResult(
+                    final_text=str(
+                        payload.get("reason")
+                        or payload.get("error")
+                        or "Deterministic simulation completed."
+                    ),
+                    steps=1,
+                    trace=[
+                        *[
+                            AgentTraceEntry(step=entry.step, kind=entry.kind, payload=entry.payload)
+                            for entry in result.trace
+                        ],
+                        AgentTraceEntry(
+                            step=1,
+                            kind="tool",
+                            payload={
+                                "name": tool_name,
+                                "arguments": {},
+                                "status": int(status),
+                                "result": payload,
+                            },
+                        ),
+                    ],
+                    stopped_reason="deterministic_fallback",
+                )
             last_final = result.final_text
             last_trace = [
                 {"step": entry.step, "kind": entry.kind, "payload": entry.payload}

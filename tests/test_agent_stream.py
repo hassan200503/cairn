@@ -122,3 +122,31 @@ def test_agent_loop_retries_transient_read_once_and_never_retries_write() -> Non
         if entry.kind == "tool" and entry.payload["name"] == "read_probe"
     ]
     assert read_results[-1]["status"] == 200
+
+
+def test_agent_loop_reports_provider_error_without_raising() -> None:
+    from cairn.agent.providers.base import ProviderError
+
+    class FailingProvider:
+        config = type("Config", (), {"provider": "nvidia", "model": "test-model"})()
+
+        def complete(
+            self,
+            messages: Sequence[Message | dict[str, Any]],
+            *,
+            tools: Sequence[ToolDefinition] | None = None,
+            max_tokens: int | None = None,
+            temperature: float = 0.0,
+            timeout_s: float | None = None,
+        ) -> Completion:
+            raise ProviderError("provider request timed out after 60 s")
+
+    events: list[dict[str, Any]] = []
+    loop = AgentLoop(FailingProvider(), build_tools({}), on_event=events.append)
+    result = loop.run("check state", context={})
+    assert result.stopped_reason == "provider_error"
+    assert "provider request timed out after 60 s" in result.final_text
+    assert [entry.kind for entry in result.trace] == ["provider_error"]
+    assert any(event["type"] == "provider_error" for event in events)
+    assert events[-1]["type"] == "agent_finished"
+    assert events[-1]["stopped_reason"] == "provider_error"

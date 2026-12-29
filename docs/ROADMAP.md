@@ -123,7 +123,7 @@ dialog one-click and starts the installed workbench shortcut with real execution
 enabled (ADR-057). v0.3.11 (2026-12-29) starts the approved Samsung real phase
 deterministically after the click with a fast SetupAPI driver probe, bounded
 retry/UAC repair, live stage percentages, and blocker/fix learning memory
-(ADR-058). v0.3.12 (2026-12-29) fixes the UAC repair argument quoting, matches only the composite Download-Mode node in the fast probe, and adds live percentage progress inside the DEVICE DETECTED circle (ADR-059). v0.3.2 (2026-12-23) adds
+(ADR-058). v0.3.12 (2026-12-29) fixes the UAC repair argument quoting, matches only the composite Download-Mode node in the fast probe, and adds live percentage progress inside the DEVICE DETECTED circle (ADR-059). v0.3.13 (2026-12-29) turns model provider timeouts into attempt failures, gives each model call one request, and adds a deterministic simulation fallback through the same registered simulation-only tool and gates (ADR-060). v0.3.2 (2026-12-23) adds
 Workbench 2.0 with browser uploads and artifact
 references, fastboot and Samsung approval pages, device discovery, the Samsung
 Download-Mode flow, job progress/cancel, an About page, a default-off real

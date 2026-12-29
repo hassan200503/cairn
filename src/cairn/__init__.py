@@ -4,4 +4,4 @@ from cairn.core.verification import VerificationLevel
 
 __all__ = ["VerificationLevel", "__version__"]
 
-__version__ = "0.3.12"
+__version__ = "0.3.13"

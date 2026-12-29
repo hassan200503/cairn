@@ -832,7 +832,12 @@ Commercial shape:
   fast probe matches only the composite Download-Mode node, not `&MI_` children
   (ADR-059). The workbench streams `flash_progress` events and shows a
   three-stage board and the DEVICE DETECTED circle itself with live percentages
-  for Detected, Simulation flash, and Real flash. The Windows installer shortcut and post-install launch start the
+  for Detected, Simulation flash, and Real flash. If a model provider timeout or
+  other provider failure stops the simulation agent, the flow records the
+  attempt failure and runs the registered simulation write tool directly in the
+  same simulation-only context with operator defaults; deterministic tool
+  evidence still decides success and every real gate is unchanged (ADR-060).
+  The Windows installer shortcut and post-install launch start the
   installed workbench with `--enable-real-execution`; direct `cairn ui` launches
   remain simulator-only by default.
 - Every result states its mode and verification level (`SIMULATED` or `V0`); the

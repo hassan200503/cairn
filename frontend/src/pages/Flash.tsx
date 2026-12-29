@@ -104,6 +104,12 @@ function eventText(event: JobStreamEvent): string {
   if (event.kind === "flash_retry") {
     return `Attempt ${safeText(data.attempt)} failed: ${safeText(data.reason)}. The model will reason and retry.`;
   }
+  if (event.kind === "provider_error") {
+    return `Model call failed: ${safeText(data.error)}. No tool ran in that step.`;
+  }
+  if (event.kind === "flash_fallback") {
+    return `Model unavailable (${safeText(data.reason)}). Running the deterministic simulation rehearsal.`;
+  }
   if (event.kind === "flash_learning") {
     if (data.ok === false) return `Learning update failed: ${safeText(data.error)}`;
     return `Trained on ${safeText(data.training_samples)} samples. Held-out candidate ${safeText(data.candidate_score)} vs baseline ${safeText(data.baseline_score)}. ${safeText(data.reason)}`;
@@ -149,6 +155,10 @@ function eventTitle(event: JobStreamEvent): string {
       return `Phase · ${safeText(event.data.label ?? event.data.phase)}`;
     case "flash_retry":
       return "Self-healing retry";
+    case "provider_error":
+      return "Model provider error";
+    case "flash_fallback":
+      return "Deterministic simulation fallback";
     case "flash_learning":
       return event.data.ok === false ? "Learning error" : "Neural network update";
     case "flash_real_result":
@@ -161,6 +171,8 @@ function eventTitle(event: JobStreamEvent): string {
 function toneForEvent(event: JobStreamEvent): string {
   if (event.kind === "tool_finished" && event.data.ok === false) return "bad";
   if (event.kind === "failed" || event.kind === "flash_retry") return "bad";
+  if (event.kind === "provider_error") return "bad";
+  if (event.kind === "flash_fallback") return "learn";
   if (event.kind === "flash_learning") return event.data.ok === false ? "bad" : "learn";
   if (event.kind === "flash_progress") return "flow";
   if (event.kind === "flash_phase") return event.data.state === "blocked" ? "bad" : "flow";
@@ -227,6 +239,8 @@ function visibleEvents(events: SessionEvent[]): SessionEvent[] {
       event.kind === "flash_phase" ||
       event.kind === "flash_progress" ||
       event.kind === "flash_retry" ||
+      event.kind === "provider_error" ||
+      event.kind === "flash_fallback" ||
       event.kind === "flash_learning" ||
       event.kind === "flash_real_result" ||
       event.kind === "tool_retry",

@@ -1560,3 +1560,45 @@ boundary changes. Live UAC elevation was not executed in this development slice;
 the operator confirms it at runtime. HF-0006 still NACKs Download-Mode
 erase-userdata on A06 firmware, so screen-lock removal via Download Mode is not
 claimed on that firmware; FRP is never bypassed. KU-032 and M6 remain open.
+
+## ADR-060 - Provider failures fall back to deterministic simulation rehearsal
+
+Date: 2026-12-29
+
+**Context.** On the installed v0.3.12 workbench the automatic simulation phase
+failed on attempt 1 with `ProviderError: provider request timed out after 60 s`
+for the active model `z-ai/glm-5.3-flash`. `ProviderError` escaped `AgentLoop` and
+`FlashFlow`, so the job ended as failed with no retry, no learning update, no
+simulation grant, and no approval dialog. The provider adapter also retried the
+60 s timeout twice internally, so 180 s elapsed before the first error reached
+the flow. The model is advisory; a slow or unavailable provider must not strand
+the operator before the real approval gate.
+
+**Decision.** `AgentLoop` catches `ProviderError`, emits a `provider_error` event,
+adds a `provider_error` trace entry, and returns an `AgentResult` with
+`stopped_reason="provider_error"` instead of raising. `simulation_outcome`
+reports that provider failure as the attempt reason. `FlashFlow` converts any
+remaining agent exception into the same failed-attempt result, records learning,
+and uses its bounded attempt budget.
+
+The flash flow constructs its provider with `retries=0` because the flow owns
+the retry budget; one 60 s request timeout reaches the flow once instead of after
+three requests. When a simulation attempt ends with `provider_error` and a
+deterministic simulation runner is available, the flow emits `flash_fallback`
+and calls the same registered write tool (`samsung_wipe`, `samsung_execute`, or
+`execute`) directly with the attempt's simulation-only context and operator
+defaults. The tool forces `real=false`, strips confirmation, and every
+deterministic gate is unchanged. Simulation success still comes only from that
+tool's deterministic evidence; the flow still issues the single-use grant, and
+the operator still clicks Approve and passes the exact phrase, wipe consent,
+policy, approval token, and TRUE verdict before any real write. The live
+timeline renders `provider_error` and `flash_fallback` events.
+
+**Consequences.** A slow or failed provider no longer kills the auto-flash
+flow: the deterministic simulation rehearsal completes and the approval dialog
+can open. The model remains advisory and no safety gate is weakened. Live model
+reasoning is still attempted first, and provider failures are visible in the
+timeline. If the deterministic rehearsal also fails (for example missing
+simulation inputs), the flow reports a blocked state and does not write. KU-032,
+M6, and HF-0006 remain open; screen-lock removal via Download Mode is not
+claimed on A06 firmware, and FRP is never bypassed.

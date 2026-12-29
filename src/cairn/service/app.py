@@ -2458,7 +2458,11 @@ def _flash_flow(
             status=400,
         )
     try:
-        provider = create_provider(config)
+        # The flow owns the retry budget. Nested provider retries multiplied a
+        # 60 s request timeout into 180 s before any fallback could run, so each
+        # model call in this flow gets one attempt and a provider failure falls
+        # back to the deterministic simulation rehearsal (ADR-060).
+        provider = create_provider(replace(config, retries=0))
     except Exception as exc:
         raise ServiceError(str(exc), status=400) from exc
 
@@ -2606,6 +2610,79 @@ def _flash_flow(
             on_event=on_activity,
         )
         return loop.run(prompt, context=context)
+
+    def run_deterministic_simulation(
+        attempt_context: Mapping[str, Any],
+    ) -> tuple[int, dict[str, Any]]:
+        """Run the registered simulation write tool when the model provider fails.
+
+        The model is advisory. The tool receives the same simulation-only context
+        and operator defaults as the model-driven rehearsal, so real writes stay
+        off and every deterministic gate still applies (ADR-060).
+        """
+        context = dict(attempt_context)
+        context["platform"] = platform_label
+        attempt_number = int(context.get("flash_attempt", 1) or 1)
+        report_event(
+            "tool_started",
+            {
+                "step": 1,
+                "call_id": "deterministic-simulation-1",
+                "name": required_tool,
+                "arguments": {},
+                "attempt": attempt_number,
+                "phase": "simulate",
+                "mode": "simulation",
+            },
+        )
+        tools = build_tools(context)
+        parent = current_progress()
+
+        def mapped_report(inner_percent: int, message: str) -> None:
+            real_percent = 20 + int(max(0, min(int(inner_percent), 100)) * 0.45)
+            report_progress(min(70, real_percent), message)
+
+        nested_events = parent.report_event if parent is not None else lambda _kind, _payload: None
+        nested_cancel = parent.cancel_event if parent is not None else threading.Event()
+        nested = ProgressState(
+            reporter=mapped_report,
+            event_reporter=nested_events,
+            cancel_event=nested_cancel,
+        )
+        try:
+            with bind_progress(nested):
+                result = tools.call(required_tool, {}, context)
+        except Exception as exc:  # fail closed with a typed error payload
+            result = {
+                "_status": 500,
+                "error": f"{type(exc).__name__}: {exc}",
+                "_tool": required_tool,
+            }
+        status = int(result.get("_status", 200) or 200)
+        summary: dict[str, object] = {}
+        for index, (key, value) in enumerate(result.items()):
+            if index >= 24:
+                summary["_truncated"] = True
+                break
+            if isinstance(value, (str, int, float, bool)) or value is None:
+                summary[str(key)] = value if not isinstance(value, str) else value[:500]
+            else:
+                summary[str(key)] = json.dumps(value, ensure_ascii=False, default=str)[:500]
+        report_event(
+            "tool_finished",
+            {
+                "step": 1,
+                "call_id": "deterministic-simulation-1",
+                "name": required_tool,
+                "status": status,
+                "ok": status < 400,
+                "result": summary,
+                "attempt": attempt_number,
+                "phase": "simulate",
+                "mode": "simulation",
+            },
+        )
+        return status, dict(result)
 
     real_context = dict(body)
     real_context.pop("simulate", None)
@@ -2880,6 +2957,7 @@ def _flash_flow(
     flow = FlashFlow(
         run_agent=run_agent,
         real_runner=run_real,
+        deterministic_simulation=run_deterministic_simulation,
         experience_store=store,
         learning_engine=engine,
         model_path=model_path,
