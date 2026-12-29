@@ -11,7 +11,10 @@ from cairn.agent.tools import build_tools
 from cairn.samsung.driver import (
     DriverRepairError,
     DriverStatus,
+    _elevate_driver_command,
+    _matches_download_interface,
     _parse_check_output,
+    _windows_arg,
     check_download_driver,
     repair_download_driver,
 )
@@ -59,6 +62,48 @@ def test_check_output_marks_winusb_ready() -> None:
 def test_check_output_rejects_invalid_json() -> None:
     with pytest.raises(DriverRepairError):
         _parse_check_output("not json", admin=False)
+
+
+def test_download_interface_match_excludes_mi_children() -> None:
+    assert _matches_download_interface("USB\\VID_04E8&PID_685D\\5&24507B3E&0&4")
+    assert not _matches_download_interface("USB\\VID_04E8&PID_685D&MI_02\\5&24507B3E&0&4")
+    assert not _matches_download_interface("USB\\VID_04E8&PID_685E\\5&24507B3E&0&4")
+
+
+def test_elevate_command_quotes_argument_list_and_paths() -> None:
+    script = Path(r"C:\Users\a b\Cairn\repair script.ps1")
+    result = Path(r"C:\Temp\cairn driver\result.json")
+    command = _elevate_driver_command(r"C:\Windows\powershell.exe", script, result)
+    assert "-ArgumentList '@(" not in command
+    assert "-ArgumentList '-NoProfile -ExecutionPolicy Bypass -File " in command
+    assert _windows_arg(str(script)) in command
+    assert _windows_arg(str(result)) in command
+    assert "-Verb RunAs -Wait -WindowStyle Hidden" in command
+
+
+def test_repair_uses_quoted_elevation_command(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr("cairn.samsung.driver.sys.platform", "win32")
+    monkeypatch.setattr(
+        "cairn.samsung.driver.check_download_driver",
+        lambda: _status(present=True, service="dg_ssudbus"),
+    )
+    monkeypatch.setattr("cairn.samsung.driver._powershell_exe", lambda: "powershell.exe")
+    captured: dict[str, Any] = {}
+
+    def fake_run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        captured["argv"] = argv
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    monkeypatch.setattr("cairn.samsung.driver.subprocess.run", fake_run)
+    with pytest.raises(DriverRepairError):
+        repair_download_driver(tmp_path)
+    argv = captured["argv"]
+    command = argv[argv.index("-Command") + 1]
+    assert "@(" not in command
+    assert "-ArgumentList '" in command
+    assert "-Verb RunAs -Wait -WindowStyle Hidden" in command
 
 
 def test_check_download_driver_uses_powershell_fallback(

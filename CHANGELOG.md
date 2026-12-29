@@ -6,6 +6,32 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.12] - 2026-12-29
+
+### Fixed
+
+- The Windows UAC driver-repair helper now starts with one properly quoted
+  `-ArgumentList` string. The previous `@(...)` array made PowerShell parse
+  `-NoProfile` as a command name and blocked the approved real phase before the
+  wipe (HF-0005).
+- The fast SetupAPI driver probe now matches only the composite Download-Mode
+  node (`USB\VID_04E8&PID_685D\...`), not `&MI_...` child interfaces such as
+  Modem, so it reports the real bound service (`dg_ssudbus` or `WinUSB`).
+- The post-repair binding re-check now waits up to about 7 seconds for Windows
+  to finish binding WinUSB.
+
+### Changed
+
+- The DEVICE DETECTED circle now shows a true percentage ring, the active stage
+  name, and a live row for Detected, Simulation flash, and Real flash with each
+  stage's percentage (ADR-059).
+
+### Tests
+
+- Added driver tests for the composite-node filter, the quoted elevation
+  command, and the repair command path; updated browser E2E orb progress
+  assertions. Full suite: 933 passed, 7 skipped.
+
 ## [0.3.11] - 2026-12-29
 
 ### Changed

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { apiPost, fetchPolicy, streamJob } from "../api";
 import { Button, ErrorBox, Pill, ProgressBar, Spinner, formatTime, safeText } from "../components";
@@ -690,6 +691,24 @@ export function FlashPage() {
         ? Math.max(1, Math.min(99, Math.round(((Math.max(0, progress) - 78) / 22) * 100)))
         : 0;
   const detectionPercent = detected ? (single ? 100 : 50) : 0;
+  const activeStage: "detected" | "simulation" | "real" =
+    realRunning || realDone || realBlocked
+      ? "real"
+      : simulationActive || simulationDone || simulationBlocked
+        ? "simulation"
+        : "detected";
+  const activeStagePercent =
+    activeStage === "real"
+      ? realPercent
+      : activeStage === "simulation"
+        ? simulationPercent
+        : detectionPercent;
+  const activeStageLabel =
+    activeStage === "real"
+      ? "Real flash"
+      : activeStage === "simulation"
+        ? "Simulation flash"
+        : "Detected";
   const banner = useMemo(() => {
     if (realStarting && !phaseInfo) {
       return {
@@ -1197,15 +1216,42 @@ export function FlashPage() {
           </details>
         </div>
 
-        <div className={`detect-orb${detected ? " detected" : ""}${detected && single ? " ready" : ""}`}>
+        <div
+          className={`detect-orb${detected ? " detected" : ""}${detected && single ? " ready" : ""}${activeStage === "simulation" ? " sim" : ""}${activeStage === "real" ? " real" : ""}${realBlocked || simulationBlocked ? " blocked" : ""}${realDone ? " done" : ""}`}
+          style={{ "--orb-progress": `${activeStagePercent}%` } as CSSProperties}
+          aria-label="Flash progress"
+        >
           <span className="detect-ring ring-one" />
           <span className="detect-ring ring-two" />
           <span className="detect-ring ring-three" />
+          <span className="detect-progress-ring" aria-hidden="true" />
           <div className="detect-core">
-            <Icon name="device" size={42} />
+            <Icon name="device" size={26} />
             <span className="detect-state">
               {detected ? (single ? "DEVICE DETECTED" : "MULTIPLE DEVICES") : "SCANNING"}
             </span>
+            <span className="detect-percent">{activeStagePercent}%</span>
+            <span className="detect-stage">{activeStageLabel}</span>
+            <div className="detect-steps">
+              <span
+                className={`detect-step${activeStage === "detected" ? " active" : ""}${detectionPercent === 100 ? " done" : ""}`}
+              >
+                <span>Detected</span>
+                <b>{detectionPercent}%</b>
+              </span>
+              <span
+                className={`detect-step${activeStage === "simulation" ? " active" : ""}${simulationPercent === 100 ? " done" : ""}`}
+              >
+                <span>Simulation flash</span>
+                <b>{simulationPercent}%</b>
+              </span>
+              <span
+                className={`detect-step${activeStage === "real" ? " active" : ""}${realPercent === 100 ? " done" : ""}`}
+              >
+                <span>Real flash</span>
+                <b>{realPercent}%</b>
+              </span>
+            </div>
             <span className="detect-sub">
               {lastScan ? `last scan ${formatTime(lastScan)}` : "waiting for USB"}
             </span>

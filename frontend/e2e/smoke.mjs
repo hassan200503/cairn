@@ -453,6 +453,19 @@ try {
       throw new Error(`Stage progress board is missing ${expected}: ${stageBefore}`);
     }
   }
+  const orbBefore = await page.locator(".detect-orb").innerText();
+  for (const expected of [
+    "DEVICE DETECTED",
+    "Detected",
+    "Simulation flash",
+    "Real flash",
+    "100%",
+    "0%",
+  ]) {
+    if (!orbBefore.includes(expected)) {
+      throw new Error(`Detect orb progress is missing ${expected}: ${orbBefore}`);
+    }
+  }
   const approve = page.getByRole("button", { name: "Approve real flash" });
   if (await approve.isDisabled()) {
     throw new Error("Approve was disabled despite a ready preflight and real-enabled policy");
@@ -476,6 +489,10 @@ try {
     .innerText();
   if (!realStageAfter.includes("100%")) {
     throw new Error(`Real flash stage progress did not reach 100%: ${realStageAfter}`);
+  }
+  const orbAfter = await page.locator(".detect-orb").innerText();
+  if (!orbAfter.includes("100%")) {
+    throw new Error(`Detect orb did not show real flash completion: ${orbAfter}`);
   }
   if (
     !autoRealRequest ||

@@ -1529,3 +1529,34 @@ UAC repair, while HF-0006 still NACKs Download-Mode erase-userdata on A06
 firmware, so Cairn reports the cited remediation instead of claiming a
 screen-lock removal. KU-032 and M6 remain open. No new bypass, web-driven write
 logic, or autonomous tool creation is introduced.
+
+## ADR-059 - Fix UAC repair argument quoting, composite-node probe, and orb progress
+
+Date: 2026-12-29
+
+**Context.** The v0.3.11 real phase still failed before the wipe on the operator
+host with `-NoProfile : The term '-NoProfile' is not recognized...`. The UAC
+helper was launched with `Start-Process -ArgumentList @(-NoProfile ...)`: inside
+an array expression PowerShell parsed `-NoProfile` as a command, so the
+elevated helper never ran. Separately, the fast SetupAPI probe matched any
+instance id starting with `USB\VID_04E8&PID_685D`, which also matched `&MI_...`
+child interfaces (the Modem node); the probe therefore reported `Modem` instead
+of the composite node's actual `dg_ssudbus` service. Finally, the operator asked
+for the DEVICE DETECTED circle itself to show live stage percentages.
+
+**Decision.** Build the outer elevated command in `_elevate_driver_command` with
+one properly quoted child argument string (`-NoProfile -ExecutionPolicy Bypass
+-File "..." -ResultPath "..."`) passed to `Start-Process -ArgumentList`; use the
+resolved PowerShell path and double-quote paths with spaces. Match only the
+composite node by requiring the trailing backslash after the hardware id
+(`_matches_download_interface`). Wait up to 10 x 0.75 s for the independent
+WinUSB re-check after the helper. Render a conic-gradient percentage ring in the
+DEVICE DETECTED circle with the active stage name and three live rows (Detected,
+Simulation flash, Real flash), each showing its own percentage.
+
+**Consequences.** The UAC repair can now launch and the probe reports the true
+bound driver service. No safety gate, transport, approval token, or consent
+boundary changes. Live UAC elevation was not executed in this development slice;
+the operator confirms it at runtime. HF-0006 still NACKs Download-Mode
+erase-userdata on A06 firmware, so screen-lock removal via Download Mode is not
+claimed on that firmware; FRP is never bypassed. KU-032 and M6 remain open.

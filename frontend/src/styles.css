@@ -2266,9 +2266,10 @@ select.input {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  width: 62%;
+  gap: 2px;
+  width: 75%;
   aspect-ratio: 1;
+  padding: 10px;
   border: 1px solid var(--line-strong);
   border-radius: 50%;
   background: radial-gradient(circle at 35% 28%, rgba(30, 45, 70, 0.96), rgba(7, 12, 22, 0.98));
@@ -2277,16 +2278,105 @@ select.input {
   transition: color 0.25s ease, border-color 0.25s ease, box-shadow 0.25s ease;
 }
 
+.detect-progress-ring {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  border-radius: 50%;
+  background: conic-gradient(
+    from -90deg,
+    var(--accent-2) var(--orb-progress, 0%),
+    rgba(148, 163, 184, 0.14) 0
+  );
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 7px), #000 calc(100% - 6px));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 7px), #000 calc(100% - 6px));
+  pointer-events: none;
+}
+
+.detect-orb.real .detect-progress-ring,
+.detect-orb.done .detect-progress-ring {
+  background: conic-gradient(
+    from -90deg,
+    var(--accent) var(--orb-progress, 0%),
+    rgba(148, 163, 184, 0.14) 0
+  );
+}
+
+.detect-orb.blocked .detect-progress-ring {
+  background: conic-gradient(
+    from -90deg,
+    var(--bad) var(--orb-progress, 0%),
+    rgba(148, 163, 184, 0.14) 0
+  );
+}
+
 .detect-state {
   font-size: 10px;
   font-weight: 800;
-  letter-spacing: 0.16em;
+  letter-spacing: 0.14em;
   text-align: center;
 }
 
-.detect-sub {
+.detect-percent {
+  color: var(--text);
+  font: 700 24px/1.1 var(--font-mono);
+  letter-spacing: -0.02em;
+}
+
+.detect-stage {
+  color: var(--accent-2);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-align: center;
+  text-transform: uppercase;
+}
+
+.detect-orb.real .detect-stage,
+.detect-orb.done .detect-stage {
+  color: var(--good);
+}
+
+.detect-orb.blocked .detect-stage {
+  color: var(--bad);
+}
+
+.detect-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  width: 100%;
+  margin-top: 3px;
+  padding: 0 10px;
+}
+
+.detect-step {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
   color: var(--muted);
-  font: 10px/1.2 var(--font-mono);
+  font-size: 9px;
+  line-height: 1.35;
+}
+
+.detect-step b {
+  color: var(--text-soft);
+  font: 700 9px/1.35 var(--font-mono);
+}
+
+.detect-step.active {
+  color: var(--text);
+}
+
+.detect-step.done b {
+  color: var(--good);
+}
+
+.detect-sub {
+  margin-top: 2px;
+  color: var(--muted);
+  font: 9px/1.2 var(--font-mono);
 }
 
 .detect-sim {

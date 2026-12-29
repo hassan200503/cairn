@@ -828,9 +828,11 @@ Commercial shape:
   driver with a fast SetupAPI probe (with one transient retry and one UAC-gated
   repair attempt when needed) and calls the same gated Samsung write tool with the
   operator's flow defaults, without a model round-trip; it re-validates every
-  gate (ADR-058). The workbench streams `flash_progress` events and shows a
-  three-stage board (Detected, Simulation flash, Real flash) with per-stage
-  percentages. The Windows installer shortcut and post-install launch start the
+  gate (ADR-058). The UAC helper receives one quoted argument string, and the
+  fast probe matches only the composite Download-Mode node, not `&MI_` children
+  (ADR-059). The workbench streams `flash_progress` events and shows a
+  three-stage board and the DEVICE DETECTED circle itself with live percentages
+  for Detected, Simulation flash, and Real flash. The Windows installer shortcut and post-install launch start the
   installed workbench with `--enable-real-execution`; direct `cairn ui` launches
   remain simulator-only by default.
 - Every result states its mode and verification level (`SIMULATED` or `V0`); the

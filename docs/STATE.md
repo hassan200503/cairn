@@ -10,11 +10,15 @@ Everything here is verifiable against the repository. If a claim in this file
 cannot be checked from the code, the tests, the fixtures, or a cited source, it
 does not belong here; it belongs in [`KNOWN_UNKNOWNS.md`](KNOWN_UNKNOWNS.md).
 
-**Last updated:** 2026-12-29, after releasing v0.3.11 (instant deterministic Samsung real start after approval, fast SetupAPI driver probe with one retry and UAC repair, live three-stage progress board, blocker/fix learning memory, ADR-058; plus v0.3.10 one-click Samsung real-write approval dialog and real-enabled installer shortcut, ADR-057; plus v0.3.9 Linux `mypy` guard fix; plus v0.3.8 model-called Windows driver repair behind UAC and portaled real-write confirmation dialog, ADR-056; plus v0.3.7 Samsung Download Mode auto-flash profile, cached read-only detection, single-use simulation grants, typed confirmation dialog, ADR-055; provider connection-test timeout fix); previous release v0.3.6 covered gated real-phase model tool calls and provider connection checks, ADR-053, and read-only grounded Advisor mode, ADR-054; previous update released the NVIDIA NIM provider and locked AI provider admin slice as v0.3.5 (ADR-052, KU-038); earlier update 2026-12-26 after the simulation-first, self-healing flash flow and the warm-started 128-feature neural network slice (ADR-050, ADR-051), released as v0.3.4; earlier update 2026-12-25 after HF-0006 recorded and failure classifier hardened for the erase-userdata NACK: SM-A065F rejects `0x64/0x07` (NAND_ERASE); cairn cannot auto-remove a lock screen on this firmware via Download Mode
+**Last updated:** 2026-12-29, after releasing v0.3.12 (fixed UAC driver-repair argument quoting, composite-node SetupAPI probe that no longer selects the Modem child, live percentage ring and three-stage rows inside the DEVICE DETECTED circle, ADR-059; plus v0.3.11 instant deterministic Samsung real start after approval, fast SetupAPI driver probe with one retry and UAC repair, live three-stage progress board, blocker/fix learning memory, ADR-058; plus v0.3.10 one-click Samsung real-write approval dialog and real-enabled installer shortcut, ADR-057; plus v0.3.9 Linux `mypy` guard fix; plus v0.3.8 model-called Windows driver repair behind UAC and portaled real-write confirmation dialog, ADR-056; plus v0.3.7 Samsung Download Mode auto-flash profile, cached read-only detection, single-use simulation grants, typed confirmation dialog, ADR-055; provider connection-test timeout fix); previous release v0.3.6 covered gated real-phase model tool calls and provider connection checks, ADR-053, and read-only grounded Advisor mode, ADR-054; previous update released the NVIDIA NIM provider and locked AI provider admin slice as v0.3.5 (ADR-052, KU-038); earlier update 2026-12-26 after the simulation-first, self-healing flash flow and the warm-started 128-feature neural network slice (ADR-050, ADR-051), released as v0.3.4; earlier update 2026-12-25 after HF-0006 recorded and failure classifier hardened for the erase-userdata NACK: SM-A065F rejects `0x64/0x07` (NAND_ERASE); cairn cannot auto-remove a lock screen on this firmware via Download Mode
 (ADR-041), the Samsung transfer-budget / failure-classifier slice (ADR-042),
 the source-cited knowledge-base slice (ADR-043), and the Samsung factory-reset
 (erase-userdata) slice (ADR-044, KU-037).
-The latest release is now v0.3.11 (deterministic Samsung real runner that
+The latest release is now v0.3.12 (UAC driver repair now receives one quoted
+`-ArgumentList` string, the fast SetupAPI probe matches only the composite
+Download-Mode node and reports `dg_ssudbus`/`WinUSB` correctly, and the DEVICE
+DETECTED circle shows a live percentage ring plus Detected / Simulation flash /
+Real flash rows, ADR-059; plus v0.3.11 deterministic Samsung real runner that
 starts the gated wipe directly after the Approve click, fast SetupAPI driver
 probe with one transient retry and one UAC-gated repair, live Detected /
 Simulation flash / Real flash percentage board, read-only tool retry, and
@@ -51,7 +55,7 @@ service/job layer ADR-035, React workbench ADR-036, artifacts ADR-038, Samsung
 approval ADR-039, local real-execution policy ADR-040) remains as recorded below.
 The KU-032 external crypto/safety reviews remain open; real-device use before them
 is the operator's explicit risk decision, not a supported configuration. All
-checks are green after the v0.3.11 slice: 930 passed / 7 skipped, ruff/mypy/format
+checks are green after the v0.3.12 slice: 933 passed / 7 skipped, ruff/mypy/format
 clean, frontend build and browser E2E pass, and the mutation harness reports
 66/66 killed. KU-038 tracks unencrypted at-rest provider keys
 and the lack of an external security review of the admin auth/WebAuthn module.
@@ -67,7 +71,7 @@ If it gets stale, the next model will trust it and be wrong.
 1. [`STATE.md`](STATE.md) — this file.
 2. [`SPEC_V2.md`](SPEC_V2.md) — the reviewed v2 specification.
 3. [`SAFETY_RULES.md`](SAFETY_RULES.md) — rule IDs, defaults, provenance requirements.
-4. [`DECISIONS.md`](DECISIONS.md) — architecture decision records (ADR-001 … ADR-056).
+4. [`DECISIONS.md`](DECISIONS.md) — architecture decision records (ADR-001 … ADR-059).
 5. [`KNOWN_UNKNOWNS.md`](KNOWN_UNKNOWNS.md) — everything not yet known.
 6. [`EXECUTION_PLAN.md`](EXECUTION_PLAN.md) — workstreams T01…T33.
 7. [`ROADMAP.md`](ROADMAP.md) — milestones M0…M12.
@@ -1421,6 +1425,33 @@ real-flashing configuration while those remain open.
   erase-userdata on A06 firmware, and HF-0005 UAC repair still needs the
   operator's confirmation when the interface is not already WinUSB; screen-lock
   removal is not claimed on that firmware. FRP is never bypassed.
+
+## 11r. UAC repair quoting, composite-node probe, and orb progress (2026-12-29, ADR-059)
+
+- **Root causes.** The approved real phase still stopped before the wipe with
+  `-NoProfile : The term '-NoProfile' is not recognized...` because the UAC
+  helper used `Start-Process -ArgumentList @(-NoProfile ...)`; PowerShell parsed
+  `-NoProfile` as a command name. The fast SetupAPI probe also matched
+  `&MI_...` child interfaces (the Modem node), so it reported `Modem` instead of
+  the composite node's real `dg_ssudbus` service.
+- **Driver fix.** `_elevate_driver_command` builds one properly quoted child
+  argument string with double-quoted paths and passes it to
+  `Start-Process -ArgumentList`; `_matches_download_interface` requires the
+  trailing backslash after `PID_685D`, excluding `&MI_` children. The post-repair
+  independent WinUSB re-check waits up to 10 x 0.75 s. Live UAC elevation was not
+  executed in this slice; the operator confirms it at runtime. The host has
+  `C:/Windows/INF/oem19.inf` with `VID_04E8&PID_685D` + WinUSB, and the connected
+  A06 now reports `dg_ssudbus` through the fast probe.
+- **UI.** The DEVICE DETECTED circle now has a conic-gradient percentage ring,
+  the active stage name and percentage, and three live rows (Detected, Simulation
+  flash, Real flash) with each stage's percentage. The stage board below stays.
+- **Verification.** Driver tests cover the composite-node filter, the quoted
+  elevation command, and the repair command path; browser E2E asserts the orb
+  before and after the real phase. Full local suite: 933 passed / 7 skipped; ruff,
+  format, mypy, frontend build/E2E, and mutation harness (66/66) pass. Live
+  hardware flash was not run. HF-0006 still NACKs Download-Mode erase-userdata on
+  A06 firmware, so screen-lock removal is not claimed on that firmware. FRP is
+  never bypassed.
 
 ## 12. Working agreements
 

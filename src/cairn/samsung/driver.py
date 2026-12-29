@@ -26,6 +26,11 @@ from typing import Final
 from cairn.core.errors import CairnError
 
 DRIVER_HARDWARE_ID: Final = "USB\\VID_04E8&PID_685D"
+# A trailing backslash matches only the composite Download-Mode node. Child
+# interfaces (USB\VID_04E8&PID_685D&MI_xx\...) belong to other drivers such as
+# Modem; selecting one made the fast probe report "Modem" instead of the
+# composite node's real service (HF-0005).
+DRIVER_INSTANCE_PREFIX: Final = DRIVER_HARDWARE_ID + "\\"
 _CHECK_TIMEOUT_S: Final = 25
 _CHECK_ATTEMPTS: Final = 2
 _ELEVATED_TIMEOUT_S: Final = 300
@@ -297,6 +302,10 @@ class _SpDevInfoData(ctypes.Structure):
     ]
 
 
+def _matches_download_interface(instance_id: str) -> bool:
+    return instance_id.upper().startswith(DRIVER_INSTANCE_PREFIX.upper())
+
+
 def _fast_driver_probe() -> dict[str, object] | None:
     """Enumerate present USB nodes through SetupAPI (milliseconds, no shell).
 
@@ -366,7 +375,7 @@ def _fast_driver_probe() -> dict[str, object] | None:
                 ):
                     continue
                 instance_id = id_buffer.value
-                if not instance_id.upper().startswith(DRIVER_HARDWARE_ID.upper()):
+                if not _matches_download_interface(instance_id):
                     continue
                 service_buffer = ctypes.create_unicode_buffer(256)
                 prop_type = ctypes.c_uint32(0)
@@ -488,6 +497,34 @@ def _ps_quote(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
+def _windows_arg(value: str) -> str:
+    return '"' + value.replace('"', '\\"') + '"'
+
+
+def _elevate_driver_command(powershell: str, script_path: Path, result_path: Path) -> str:
+    """Build the outer command that launches the helper with one UAC prompt.
+
+    ``Start-Process -ArgumentList`` needs one properly quoted command-line
+    string. A bare ``@(-NoProfile -ExecutionPolicy ...)`` array made PowerShell
+    parse ``-NoProfile`` as a command name (the HF-0005 repair blocker).
+    """
+    child_args = " ".join(
+        [
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            _windows_arg(str(script_path)),
+            "-ResultPath",
+            _windows_arg(str(result_path)),
+        ]
+    )
+    return (
+        f"Start-Process -FilePath {_ps_quote(powershell)} "
+        f"-ArgumentList {_ps_quote(child_args)} -Verb RunAs -Wait -WindowStyle Hidden"
+    )
+
+
 def repair_download_driver(
     state_dir: Path, *, timeout_s: int = _ELEVATED_TIMEOUT_S
 ) -> dict[str, object]:
@@ -545,21 +582,7 @@ def repair_download_driver(
                 detail = completed.stderr.strip() or completed.stdout.strip() or "helper failed"
                 raise DriverRepairError(f"elevated driver helper failed: {detail}")
         else:
-            args = " ".join(
-                [
-                    "-NoProfile",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-File",
-                    _ps_quote(str(script_path)),
-                    "-ResultPath",
-                    _ps_quote(str(result_path)),
-                ]
-            )
-            elevate = (
-                "Start-Process -FilePath 'powershell.exe' "
-                f"-ArgumentList @({args}) -Verb RunAs -Wait -WindowStyle Hidden"
-            )
+            elevate = _elevate_driver_command(powershell, script_path, result_path)
             try:
                 completed = subprocess.run(  # noqa: S603 - fixed PowerShell, constant args
                     [
@@ -605,11 +628,11 @@ def repair_download_driver(
         helper_detail = str(helper_payload.get("detail") or "").strip()
     # Re-check independently. A helper claim alone is not proof of the binding.
     after = before
-    for _ in range(5):
+    for _ in range(10):
         after = check_download_driver()
         if after.is_winusb:
             break
-        time.sleep(0.5)
+        time.sleep(0.75)
     if helper_ok and after.is_winusb:
         return {
             "ok": True,
