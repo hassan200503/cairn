@@ -374,8 +374,7 @@ export function FlashPage() {
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [simulationId, setSimulationId] = useState<string | null>(null);
   const [simulationExpiry, setSimulationExpiry] = useState<string | null>(null);
-  const [approvedPhrase, setApprovedPhrase] = useState("");
-  const [approvedConsent, setApprovedConsent] = useState("");
+  const [approveError, setApproveError] = useState<string | null>(null);
   const [approving, setApproving] = useState(false);
   const seqRef = useRef(0);
   const autoStartedRef = useRef<string | null>(null);
@@ -459,8 +458,6 @@ export function FlashPage() {
   const expectedPhrase =
     autoPreflight?.confirmation_phrase ?? policy?.confirmation_phrase ?? "I ACCEPT A REAL DEVICE WRITE";
   const expectedConsent = autoPreflight?.consent_sentence ?? "";
-  const phraseMatches = approvedPhrase.trim() === expectedPhrase;
-  const consentMatches = !needsConsent || approvedConsent.trim() === expectedConsent;
 
   useEffect(() => {
     if (!samsungDownload) {
@@ -477,6 +474,7 @@ export function FlashPage() {
     setJob(null);
     setSimulationId(null);
     setConfirmOpen(false);
+    setApproveError(null);
     setStarting(true);
     void (async () => {
       try {
@@ -623,8 +621,7 @@ export function FlashPage() {
       setSimulationExpiry(
         typeof result.simulation_expires_at === "string" ? result.simulation_expires_at : null,
       );
-      setApprovedPhrase("");
-      setApprovedConsent("");
+      setApproveError(null);
       setConfirmOpen(true);
     }
   }, [job, simulationId]);
@@ -696,20 +693,46 @@ export function FlashPage() {
   }
 
   async function approveReal() {
-    if (!simulationId || !usingProfileFlow) return;
-    if (!phraseMatches || !consentMatches || !realAllowed) return;
+    if (!simulationId || !usingProfileFlow || approving) return;
+    setApproveError(null);
     setStartError(null);
     setApproving(true);
     try {
+      // Re-read the server preflight immediately before the click is committed,
+      // so the exact statements and policy state cannot come from stale page data.
+      const fresh = await apiPost<FlashAutoResult>("flash_auto", { action: "get" });
+      setAutoInfo(fresh);
+      if (fresh.policy?.enabled !== true) {
+        throw new Error(
+          "Real execution is disabled in this Cairn session. Open Cairn Workbench from the installed shortcut, or run cairn ui --enable-real-execution, then rerun the simulation.",
+        );
+      }
+      const preflight = fresh.preflight;
+      const blockers = preflight?.blocking ?? [];
+      if (!preflight?.real_ready || blockers.length > 0) {
+        throw new Error(
+          blockers.length > 0
+            ? `Preflight blockers: ${blockers.join(" | ")}`
+            : "The server preflight is not ready for the real phase.",
+        );
+      }
+      const phrase = (preflight.confirmation_phrase ?? fresh.policy.confirmation_phrase ?? "").trim();
+      if (!phrase) throw new Error("The server preflight has no confirmation phrase.");
       const request: Record<string, unknown> = {
         use_profile: true,
         real: true,
         simulation_id: simulationId,
-        confirmation: approvedPhrase.trim(),
+        confirmation: phrase,
         max_steps: Number(maxSteps) || 30,
         max_attempts: Number(maxAttempts) || 3,
       };
-      if (needsConsent) request.consent = approvedConsent.trim();
+      const freshNeedsConsent =
+        preflight.operation === "wipe" || preflight.plan_wipe === true;
+      if (freshNeedsConsent) {
+        const consent = (preflight.consent_sentence ?? "").trim();
+        if (!consent) throw new Error("The server preflight has no wipe consent sentence.");
+        request.consent = consent;
+      }
       const payload = await apiPost<{ job: Job }>("jobs", {
         kind: "flash_flow",
         request,
@@ -720,7 +743,7 @@ export function FlashPage() {
       setJob(payload.job);
       setConfirmOpen(false);
     } catch (error) {
-      setStartError(error instanceof Error ? error.message : "Cannot start the real flash");
+      setApproveError(error instanceof Error ? error.message : "Cannot start the real flash");
     } finally {
       setApproving(false);
     }
@@ -1496,10 +1519,9 @@ export function FlashPage() {
               <Pill value="AWAITING APPROVAL" />
             </div>
             <p className="real-gate-note">
-              The simulated rehearsal passed and issued a single-use grant. The real phase runs
-              only after the deterministic gates accept the local policy, approval token, TRUE
-              verdict, exact confirmation phrase, and typed wipe consent. The model stays
-              advisory and cannot supply gate material.
+              The simulated rehearsal passed and issued a single-use grant. Clicking Approve
+              records the exact confirmation phrase and wipe consent shown below and starts the
+              deterministic gates. The model stays advisory and cannot supply gate material.
             </p>
             <dl className="ai-stats">
               <div>
@@ -1533,30 +1555,19 @@ export function FlashPage() {
               <ErrorBox message={`Preflight blockers: ${autoPreflight.blocking.join(" | ")}`} />
             )}
             {!realAllowed && (
-              <ErrorBox message="Real execution is disabled by local policy. Restart Cairn with --enable-real-execution, then rerun the simulation to get a fresh grant." />
+              <ErrorBox message="Real execution is disabled in this Cairn session. Open Cairn Workbench from the installed shortcut, or run cairn ui --enable-real-execution, then rerun the simulation to get a fresh grant." />
             )}
             <label className="field">
-              <span className="field-label">Exact confirmation phrase</span>
-              <input
-                className="input mono"
-                value={approvedPhrase}
-                onChange={(event) => setApprovedPhrase(event.target.value)}
-                placeholder={expectedPhrase}
-                autoComplete="off"
-              />
+              <span className="field-label">Confirmation recorded by Approve click</span>
+              <input className="input mono" value={expectedPhrase} readOnly />
             </label>
             {needsConsent && (
               <label className="field">
-                <span className="field-label">Exact wipe consent sentence</span>
-                <input
-                  className="input mono"
-                  value={approvedConsent}
-                  onChange={(event) => setApprovedConsent(event.target.value)}
-                  placeholder={expectedConsent}
-                  autoComplete="off"
-                />
+                <span className="field-label">Wipe consent recorded by Approve click</span>
+                <input className="input mono" value={expectedConsent} readOnly />
               </label>
             )}
+            {approveError && <ErrorBox message={approveError} />}
             <p className="real-gate-note">
               Screen-lock removal is a factory reset of userdata. FRP and account checks are
               never bypassed. Keep the phone in Download Mode until the real phase reports its
@@ -1573,7 +1584,7 @@ export function FlashPage() {
               <Button
                 icon="flash"
                 loading={approving}
-                disabled={!realAllowed || !phraseMatches || !consentMatches}
+                disabled={!realAllowed || !autoPreflight?.real_ready || approving}
                 onClick={() => void approveReal()}
               >
                 Approve real flash

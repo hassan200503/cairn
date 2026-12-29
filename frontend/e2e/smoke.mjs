@@ -447,9 +447,20 @@ try {
     throw new Error(`Samsung auto-flow did not auto-start the simulation: ${JSON.stringify(autoSimRequest)}`);
   }
   const approve = page.getByRole("button", { name: "Approve real flash" });
-  if (!(await approve.isDisabled())) throw new Error("Approve was enabled before the typed phrases");
-  await page.getByPlaceholder(confirmPhrase).fill(confirmPhrase);
-  await page.getByPlaceholder(consentSentence).fill(consentSentence);
+  if (await approve.isDisabled()) {
+    throw new Error("Approve was disabled despite a ready preflight and real-enabled policy");
+  }
+  const editableInputs = await page.getByRole("dialog").locator("input:not([readonly])").count();
+  if (editableInputs !== 0) {
+    throw new Error(`The approval dialog still requires typing: ${editableInputs} editable inputs`);
+  }
+  const recordedStatements = await page
+    .getByRole("dialog")
+    .locator("input[readonly]")
+    .evaluateAll((elements) => elements.map((element) => element.value));
+  if (!recordedStatements.includes(confirmPhrase) || !recordedStatements.includes(consentSentence)) {
+    throw new Error(`Approval dialog does not show the exact statements: ${JSON.stringify(recordedStatements)}`);
+  }
   await approve.click();
   await page.getByText("Real flash completed", { exact: true }).waitFor({ timeout: 15000 });
   if (

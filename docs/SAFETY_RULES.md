@@ -380,12 +380,16 @@ model.
 **Implementation (T34, 2026-11-28):** the Samsung Download-Mode executor
 (`cairn samsung execute`) evaluates SR-021 as part of `SAMSUNG_RULES` (ADR-033).
 The typed acceptance is the wipe consent check: a plan that uses the wiping
-CSC slot requires the operator to type the exact sentence
+CSC slot requires the operator to supply the exact sentence
 `I ACCEPT THE FULL WIPE OF DEVICE <model> WITH CSC <csc>` (the SR-015
-two-typed pattern applied to Samsung service risk). The check that satisfies
-SR-021 carries evidence id `consent:wipe` (or `consent:home-csc` when the
-data-preserving HOME_CSC slot was selected). A refusal or paraphrase is a
-refusal, never a warning.
+two-typed pattern applied to Samsung service risk). The CLI requires the
+sentence to be typed. The Samsung AI Flash workbench dialog shows the exact
+sentence and the exact confirmation phrase as read-only statements and records
+both on the single Approve click; the service still validates both exact strings,
+the single-use grant, local policy, approval token, and TRUE verdict before any
+real write (ADR-057). The check that satisfies SR-021 carries evidence id
+`consent:wipe` (or `consent:home-csc` when the data-preserving HOME_CSC slot was
+selected). A refusal or paraphrase is a refusal, never a warning.
 
 ### SR-022 - Samsung Knox binary floor
 

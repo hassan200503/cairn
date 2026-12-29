@@ -2,7 +2,9 @@
 ;
 ; The installer ships the PyInstaller onedir console build (dist\cairn\cairn.exe).
 ; It installs per-user (no admin), adds the install directory to the user PATH,
-; and creates a "Cairn Workbench" shortcut that opens the local dashboard.
+; and creates a "Cairn Workbench" shortcut that opens the local dashboard with
+; the gated real-execution policy enabled (the Samsung approval dialog remains
+; the single operator gate for a real wipe or flash).
 
 #define CairnName "Cairn"
 ; The bundled exe carries no Windows version resource; the build script passes
@@ -43,7 +45,7 @@ Source: "dist\cairn\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs cr
 
 [Icons]
 Name: "{group}\Cairn Workbench"; Filename: "{app}\{#CairnExe}"; \
-    Parameters: "ui"; Comment: "Open the Cairn local workbench dashboard"
+    Parameters: "ui --enable-real-execution"; Comment: "Open the Cairn local workbench (real execution enabled)"
 Name: "{group}\Uninstall Cairn"; Filename: "{uninstallexe}"
 
 [Registry]
@@ -55,7 +57,7 @@ Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; \
 Filename: "{app}\{#CairnExe}"; Parameters: "version"; \
     Description: "Print the installed Cairn version"; \
     Flags: postinstall skipifsilent runasoriginaluser
-Filename: "{app}\{#CairnExe}"; Parameters: "ui"; \
+Filename: "{app}\{#CairnExe}"; Parameters: "ui --enable-real-execution"; \
     Description: "Launch the Cairn workbench dashboard"; \
     Flags: postinstall skipifsilent runasoriginaluser nowait
 

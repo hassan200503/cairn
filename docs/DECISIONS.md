@@ -1444,3 +1444,40 @@ with only a UAC confirmation from the operator. The helper does not prove the
 device supports Download Mode factory reset: HF-0006 still blocks the erase on
 A06 firmware, and a recovery-menu reset still needs physical key presses.
 Cairn does not claim screen-lock removal on that firmware.
+
+## ADR-057 - One-click Samsung real-write approval in the installed workbench
+
+Date: 2026-12-29
+
+**Context.** The operator reported that the Approve real flash button did not
+start the real phase. Two causes were present. First, the Windows installer
+shortcut and post-install launch ran `cairn ui` without `--enable-real-execution`,
+so every normal launch was simulator-only and the dialog showed the local policy
+blocker. Second, Approve stayed disabled until the operator typed the exact
+confirmation phrase and the long wipe consent sentence into two fields, which
+contradicted the intended one-dialog approval flow. In addition, approval API
+errors were rendered on the page behind the portaled modal, so a failed approve
+click could look like a silent dead button.
+
+**Decision.** The Samsung AI Flash dialog is one-click. It shows the exact
+confirmation phrase and exact wipe consent sentence as read-only statements,
+states that clicking Approve records them, and enables Approve once the server
+preflight is ready and the local policy is enabled. On click, the UI re-reads
+`POST /api/flash_auto` immediately before submission, refuses on any fresh
+policy or preflight blocker, and sends the fresh server-provided exact phrase
+and wipe consent with the single-use `simulation_id`. The backend still validates
+the policy, exact phrase, exact consent sentence, grant fingerprint, single-use
+state, expiry, approval token binding, TRUE verdict, and every executor gate.
+Approval failures render inside the dialog. The Windows installer's Start Menu
+shortcut and post-install launch now use `ui --enable-real-execution`, so the
+installed workbench reaches the click gate without a separate CLI step. Direct
+`cairn ui` launches stay simulator-only by default.
+
+**Consequences.** The installed workbench needs only the phone in Download Mode,
+a passed simulation, and one Approve click; the click is the explicit operator
+confirmation and the backend gates remain deterministic and fail closed. This is
+not an authorization bypass or a new write transport. The KU-032 and M6 gates
+remain open, HF-0005 driver repair still needs the operator's UAC confirmation,
+and HF-0006 still blocks Download-Mode erase-userdata on A06 firmware, so
+screen-lock removal is not claimed on that hardware. FRP and account checks are
+never bypassed.

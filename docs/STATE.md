@@ -10,13 +10,15 @@ Everything here is verifiable against the repository. If a claim in this file
 cannot be checked from the code, the tests, the fixtures, or a cited source, it
 does not belong here; it belongs in [`KNOWN_UNKNOWNS.md`](KNOWN_UNKNOWNS.md).
 
-**Last updated:** 2026-12-28, after releasing v0.3.9 (Linux `mypy` guard fix; plus v0.3.8 model-called Windows driver repair behind UAC and portaled real-write confirmation dialog, ADR-056; plus v0.3.7 Samsung Download Mode auto-flash profile, cached read-only detection, single-use simulation grants, typed confirmation dialog, ADR-055; provider connection-test timeout fix); previous release v0.3.6 covered gated real-phase model tool calls and provider connection checks, ADR-053, and read-only grounded Advisor mode, ADR-054; previous update released the NVIDIA NIM provider and locked AI provider admin slice as v0.3.5 (ADR-052, KU-038); earlier update 2026-12-26 after the simulation-first, self-healing flash flow and the warm-started 128-feature neural network slice (ADR-050, ADR-051), released as v0.3.4; earlier update 2026-12-25 after HF-0006 recorded and failure classifier hardened for the erase-userdata NACK: SM-A065F rejects `0x64/0x07` (NAND_ERASE); cairn cannot auto-remove a lock screen on this firmware via Download Mode
+**Last updated:** 2026-12-29, after releasing v0.3.10 (one-click Samsung real-write approval dialog and real-enabled installer shortcut, ADR-057; plus v0.3.9 Linux `mypy` guard fix; plus v0.3.8 model-called Windows driver repair behind UAC and portaled real-write confirmation dialog, ADR-056; plus v0.3.7 Samsung Download Mode auto-flash profile, cached read-only detection, single-use simulation grants, typed confirmation dialog, ADR-055; provider connection-test timeout fix); previous release v0.3.6 covered gated real-phase model tool calls and provider connection checks, ADR-053, and read-only grounded Advisor mode, ADR-054; previous update released the NVIDIA NIM provider and locked AI provider admin slice as v0.3.5 (ADR-052, KU-038); earlier update 2026-12-26 after the simulation-first, self-healing flash flow and the warm-started 128-feature neural network slice (ADR-050, ADR-051), released as v0.3.4; earlier update 2026-12-25 after HF-0006 recorded and failure classifier hardened for the erase-userdata NACK: SM-A065F rejects `0x64/0x07` (NAND_ERASE); cairn cannot auto-remove a lock screen on this firmware via Download Mode
 (ADR-041), the Samsung transfer-budget / failure-classifier slice (ADR-042),
 the source-cited knowledge-base slice (ADR-043), and the Samsung factory-reset
 (erase-userdata) slice (ADR-044, KU-037).
-The latest release is now v0.3.9 (Linux `mypy` guard fix; plus v0.3.8
-model-called Windows driver repair behind a UAC prompt, portaled real-write
-confirmation dialog, plus v0.3.7 Samsung
+The latest release is now v0.3.10 (one-click Samsung real-write approval
+dialog with server-refreshed preflight, and the Windows installer shortcut
+starting with `--enable-real-execution`; plus v0.3.9 Linux `mypy` guard fix;
+plus v0.3.8 model-called Windows driver repair behind a UAC prompt, portaled
+real-write confirmation dialog, plus v0.3.7 Samsung
 Download Mode auto-flash profile, cached read-only detection, single-use
 simulation grants, typed confirmation dialog with wipe consent, provider
 connection-test timeout fix, plus all v0.3.6
@@ -44,7 +46,7 @@ service/job layer ADR-035, React workbench ADR-036, artifacts ADR-038, Samsung
 approval ADR-039, local real-execution policy ADR-040) remains as recorded below.
 The KU-032 external crypto/safety reviews remain open; real-device use before them
 is the operator's explicit risk decision, not a supported configuration. All
-checks are green after the v0.3.9 slice: 925 passed / 7 skipped, ruff/mypy/format
+checks are green after the v0.3.10 slice: 925 passed / 7 skipped, ruff/mypy/format
 clean, frontend build and browser E2E pass, and the mutation harness reports
 66/66 killed. KU-038 tracks unencrypted at-rest provider keys
 and the lack of an external security review of the admin auth/WebAuthn module.
@@ -1282,12 +1284,14 @@ real-flashing configuration while those remain open.
 - **UI.** `Flash.tsx` loads/saves/clears the profile, polls devices every 1.5 s
   with Samsung detection, auto-starts a simulation-only profile flow when one
   Download Mode device and a ready profile are present (ref resets on unplug),
-  fetches the finished job result, opens a confirmation dialog with plan/model/
-  operation/checks/blockers and typed phrase + consent fields, and submits the
-  grant-bound real job on Approve. Approve stays disabled until exact matches
-  and local policy enabled. Modal states the V0 level and that FRP is never
-  bypassed. Static frontend assets were rebuilt; committed e2e covers auto
-  simulation start, dialog gating, and the bound real request.
+  fetches the finished job result, opens a one-click confirmation dialog with
+  plan/model/operation/checks/blockers and read-only exact phrase + consent
+  statements, refreshes preflight on Approve, and submits the grant-bound real
+  job with the fresh server values. Approve is disabled until preflight is ready
+  and local policy is enabled; approval errors render inside the dialog (ADR-057).
+  Modal states the V0 level and that FRP is never bypassed. Static frontend
+  assets were rebuilt; committed e2e covers auto simulation start, dialog gating,
+  no editable approval fields, and the bound real request.
 - **Tests and checks.** Added `tests/test_flash_auto.py` (13 tests: profile
   validation/store/preflight, grant single-use/binding/expiry, Heimdall
   discovery/probe, service auto simulation + grant + real phase, forged model
@@ -1353,6 +1357,30 @@ real-flashing configuration while those remain open.
   mypy, frontend build, and E2E pass. Live UAC driver repair was NOT executed in
   this slice (it needs an operator to confirm the Windows prompt); the live
   check of `samsung_driver_check` on the connected A06 reported `dg_ssudbus`.
+
+## 11p. One-click approval and real-enabled installer shortcut (2026-12-29, ADR-057)
+
+- **Root causes.** Normal installed launches used `cairn ui` without
+  `--enable-real-execution`, leaving local policy off and showing the blocker in
+  the dialog. The dialog also required two exact strings to be typed, and
+  approval errors were shown behind the portaled modal, so failures looked like
+  a dead button.
+- **UI.** The dialog now shows the exact confirmation phrase and wipe consent as
+  read-only statements. Approve is enabled when policy is enabled and the
+  preflight is ready. On click it re-reads `/api/flash_auto`, refuses on fresh
+  blockers, and posts the fresh exact phrase/consent with the grant-bound real
+  `flash_flow`. Errors appear inside the dialog. Backend validation, exact
+  strings, grant single-use/fingerprint/expiry, token binding, TRUE verdict, and
+  all executor gates are unchanged.
+- **Installer.** The Start Menu shortcut and post-install launch use
+  `ui --enable-real-execution`; direct `cairn ui` remains simulator-only by
+  default. The operator's only approval action after plugging in the phone and
+  seeing the passed simulation is clicking Approve; the real phase still may
+  prompt for UAC during driver repair.
+- **Verification.** Browser E2E proves no editable approval inputs, exact
+  statements shown, Approve enabled for a ready preflight, and the bound real
+  request sent on click. The real hardware boundary is unchanged: HF-0006 still
+  blocks erase-userdata on A06 firmware, and FRP is never bypassed.
 
 ## 12. Working agreements
 

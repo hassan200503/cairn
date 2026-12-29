@@ -820,12 +820,15 @@ Commercial shape:
   a READY/CLEARED session or verified Samsung token, a TRUE safety verdict, and
   the executor gates (ADR-040). A saved Samsung Download-Mode auto profile
   (`POST /api/flash_auto`) lets the workbench detect one Download-Mode device
-  and start a simulation-only `flash_flow` automatically; the real phase still
-  requires typed confirmation and wipe consent in the dialog, a valid
-  single-use simulation grant bound to the same inputs, and every existing
-  deterministic gate (ADR-055).
+  and start a simulation-only `flash_flow` automatically; the real phase shows
+  the exact confirmation phrase and wipe consent in the dialog and records them
+  on the single Approve click, then still requires a valid single-use simulation
+  grant bound to the same inputs and every existing deterministic gate (ADR-055,
+  ADR-057). The Windows installer shortcut and post-install launch start the
+  installed workbench with `--enable-real-execution`; direct `cairn ui` launches
+  remain simulator-only by default.
 - Every result states its mode and verification level (`SIMULATED` or `V0`); the
-  UI never labels a write verified without a level and never enables policy.
+  UI never labels a write verified without a level and never bypasses policy.
 - Samsung Download-Mode plans require a dedicated bound approval token
   (ADR-039, KU-036 closed) covering plan hash, PIT digest, image hashes, model,
   binary floor, Heimdall version, and wipe consent. Plan payloads and the
@@ -835,7 +838,7 @@ Commercial shape:
 - Long jobs report progress and accept cooperative cancellation only at safe
   checkpoints; a started write step is never interrupted mid-flight (ADR-037).
 - The auto-flow simulation issue/consume grant is a consistency boundary, not
-  an authorization: the confirmation phrase, typed wipe consent, local policy,
+  an authorization: the confirmation phrase, wipe consent, local policy,
   approval token, safety verdict, and device transport gates are re-checked on
   the real write. Screen-lock removal is only a factory reset of userdata; FRP
   and account checks are never bypassed.

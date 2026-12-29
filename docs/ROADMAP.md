@@ -118,7 +118,9 @@ grants, and the typed confirmation dialog with wipe consent (ADR-055). v0.3.8
 (2026-12-28) adds model-called Windows driver repair behind a UAC prompt and
 fixes the confirmation dialog to stay in the viewport (ADR-056). v0.3.9
 (2026-12-28) fixes the Linux `mypy` guard in the driver module so the release
-source passes CI. v0.3.2 (2026-12-23) adds
+source passes CI. v0.3.10 (2026-12-29) makes the Samsung real-write approval
+dialog one-click and starts the installed workbench shortcut with real execution
+enabled (ADR-057). v0.3.2 (2026-12-23) adds
 Workbench 2.0 with browser uploads and artifact
 references, fastboot and Samsung approval pages, device discovery, the Samsung
 Download-Mode flow, job progress/cancel, an About page, a default-off real

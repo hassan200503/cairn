@@ -6,6 +6,27 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.10] - 2026-12-29
+
+### Changed
+
+- The Samsung AI Flash confirmation dialog is now one-click: it shows the
+  exact confirmation phrase and wipe consent as read-only statements, refreshes
+  the server preflight immediately before submission, and sends the exact values
+  only when Approve is clicked (ADR-057). Backend deterministic gates are
+  unchanged.
+- Approval errors now appear inside the dialog instead of behind the modal.
+- The Windows installer shortcut and post-install launch start Cairn with
+  `--enable-real-execution`, so the installed workbench reaches the click gate
+  without a separate CLI step. Direct `cairn ui` launches remain simulator-only
+  by default.
+
+### Tests
+
+- Browser E2E now proves the dialog has no editable approval fields, shows the
+  exact statements, enables Approve for a ready preflight, and sends the bound
+  real request.
+
 ## [0.3.9] - 2026-12-28
 
 ### Fixed

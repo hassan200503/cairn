@@ -7,13 +7,15 @@ they sign off is an explicit operator risk decision (ADR-032), not a supported
 configuration. Every step is reversible except the ones that are not — those are
 marked.
 
-The local workbench follows the same rule as of v0.3.2: it is simulator-only by
-default. The real buttons open only when the operator starts `cairn ui` with
-`--enable-real-execution` (or sets `CAIRN_ENABLE_REAL_EXECUTION=1`), and then
-only after the exact confirmation phrase `I ACCEPT A REAL DEVICE WRITE`, a
-READY/CLEARED session or Samsung token, and a TRUE safety verdict (ADR-040). Use
-the CLI procedure below for any supported flow until KU-032 and the M6/M7 gates
-are complete.
+The local workbench is simulator-only by default when started directly as
+`cairn ui`. The Windows installer shortcut and post-install launch start it with
+`--enable-real-execution`; the CLI can also set `CAIRN_ENABLE_REAL_EXECUTION=1`.
+The Samsung AI Flash dialog shows the exact confirmation phrase
+`I ACCEPT A REAL DEVICE WRITE` and wipe consent sentence as read-only statements;
+one Approve click records them and starts the deterministic gates. A
+READY/CLEARED session or Samsung token and a TRUE safety verdict are still
+required (ADR-040, ADR-057). Use the CLI procedure below for any supported flow
+until KU-032 and the M6/M7 gates are complete.
 
 ## 0. Host preparation (done once)
 
