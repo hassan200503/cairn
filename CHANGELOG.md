@@ -6,6 +6,51 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.15] - 2026-12-29
+
+### Fixed
+
+- The Samsung Windows driver repair no longer selects Samsung's ADB INF
+  (`oem19.inf`) as a WinUSB package for the composite Download Mode node. The
+  helper now requires an INF model line for the exact hardware ID
+  `USB\VID_04E8&PID_685D` (ADR-062).
+- When no installed exact-match WinUSB INF exists, the elevated helper writes a
+  minimal WinUSB INF for that single hardware ID using only the inbox
+  `winusb.inf` sections and records whether it was installed or generated
+  (ADR-062).
+- The elevated driver helper now always writes its result (from `finally`) to
+  `<state-dir>/flash/driver_repair_result.json`, and the outer UAC launcher
+  propagates launch or cancellation failures with a non-zero exit code and a
+  stderr message. A missing result still re-checks the actual binding and
+  reports the launcher diagnostics instead of a bare "returned no result"
+  (ADR-062).
+
+### Added
+
+- The pure-Python MLP (format v3, v2 files still load) adds GELU/SiLU
+  activations, trainable layer normalisation, residual skip connections for
+  equal-width hidden layers, optional inverted dropout, and a cosine
+  learning-rate schedule with warmup (ADR-063).
+- `LearningEngine` now uses the residual, layer-normalised GELU network with
+  128 hashed features that include second-order pairwise interactions. It also
+  derives advisory boolean feature predicates from the training rows by support
+  and measured information gain, stores them in `features.json` and model
+  metadata, and reuses them at prediction time (ADR-063).
+- `cairn.evolve` dry runs now include a read-only feature-gap analysis over the
+  scrubbed experience store (ADR-063).
+
+### Tests
+
+- Added driver tests for UAC refusal diagnostics, helper result reading, and
+  missing-result binding verification; added network tests for GELU, SiLU,
+  layer normalisation, residual blocks, cosine annealing, format v3 round trip,
+  self-built feature selection, and evolve feature-gap analysis.
+- Live check: a `flash_flow` service run with the configured NVIDIA model
+  (`moonshotai/kimi-k3.1-pro`) hit the 60 s request timeout and completed
+  through the deterministic simulation fallback, learned a new model with
+  derived features, and issued the simulation grant; the real phase stayed
+  gated and no real write was run. Full suite: 949 passed, 7 skipped.
+
 ## [0.3.14] - 2026-12-29
 
 ### Fixed

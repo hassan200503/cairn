@@ -71,7 +71,95 @@ $inf = $infProp.Data
 _ELEVATED_SCRIPT: Final = r"""
 param([Parameter(Mandatory = $true)][string]$ResultPath)
 $ErrorActionPreference = 'Stop'
-$result = [ordered]@{ ok = $false; detail = ''; inf = $null; service = $null }
+$result = [ordered]@{ ok = $false; detail = ''; inf = $null; service = $null; inf_source = $null }
+$binderType = $null
+function Write-CairnResult {
+    try {
+        $parent = Split-Path -Parent $ResultPath
+        if ($parent -and -not (Test-Path -LiteralPath $parent)) {
+            New-Item -ItemType Directory -Path $parent -Force | Out-Null
+        }
+        $result | ConvertTo-Json -Compress | Set-Content -LiteralPath $ResultPath -Encoding UTF8
+    }
+    catch {
+        # Last resort: report on stderr so the caller can still diagnose it.
+        [Console]::Error.WriteLine($_.Exception.Message)
+    }
+}
+function Test-CairnModelLine {
+    param([string]$Text)
+    # The INF must map the composite Download Mode hardware ID itself to an
+    # install section. A file that merely mentions the string (for example
+    # Samsung's ADB INF with USB\VID_04E8&PID_685D&ADB) matches no device and
+    # makes UpdateDriverForPlugAndPlayDevices fail with Win32 error 259.
+    return ($Text -match '(?im)^[^;\r\n=]+=[^,\r\n]+,\s*USB\\VID_04E8&PID_685D\s*(;.*)?$')
+}
+function New-CairnWinUsbInf {
+    param([string]$Directory)
+    $path = Join-Path $Directory 'cairn_winusb_04e8_685d.inf'
+    $infText = @'
+[Version]
+Signature = "$Windows NT$"
+Class = USBDevice
+ClassGuid = {88BAE032-5A81-49f0-BC3D-A4FF138216D6}
+Provider = %ProviderName%
+PnpLockdown = 1
+DriverVer = 12/29/2026,1.0.0.0
+
+[Manufacturer]
+%ProviderName% = CairnDevice, NTamd64
+
+[CairnDevice.NTamd64]
+%DeviceName% = CairnInstall, USB\VID_04E8&PID_685D
+
+[CairnInstall]
+Include = winusb.inf
+Needs = WINUSB.NT
+
+[CairnInstall.HW]
+Include = winusb.inf
+Needs = WINUSB.NT.HW
+
+[CairnInstall.Services]
+Include = winusb.inf
+Needs = WINUSB.NT.Services
+
+[Strings]
+ProviderName = "Cairn"
+DeviceName = "Samsung Download Mode WinUSB (04E8:685D)"
+'@
+    Set-Content -LiteralPath $path -Value $infText -Encoding ASCII
+    return $path
+}
+function Find-CairnWinUsbInf {
+    $candidates = @()
+    try {
+        $infDir = 'C:\Windows\INF\oem*.inf'
+        $oem = Get-ChildItem $infDir -ErrorAction SilentlyContinue
+        $candidates += $oem | ForEach-Object { $_.FullName }
+    }
+    catch { }
+    try {
+        $storeRoot = 'C:\Windows\System32\DriverStore\FileRepository'
+        $dirs = Get-ChildItem $storeRoot -Directory -Filter 'samsung_usb.inf_*' `
+            -ErrorAction SilentlyContinue
+        $candidates += $dirs | ForEach-Object { Join-Path $_.FullName 'samsung_usb.inf' }
+    }
+    catch { }
+    foreach ($candidate in $candidates) {
+        if (-not (Test-Path -LiteralPath $candidate)) { continue }
+        try {
+            $text = [System.IO.File]::ReadAllText($candidate)
+        }
+        catch {
+            continue
+        }
+        if ((Test-CairnModelLine -Text $text) -and ($text -match '(?i)winusb')) {
+            return $candidate
+        }
+    }
+    return $null
+}
 try {
     Add-Type -TypeDefinition @"
 using System;
@@ -102,44 +190,18 @@ public static class CairnWinUsbBinder {
         $result.detail = 'WinUSB is already bound to the Samsung Download Mode interface.'
     }
     else {
-        $inf = $null
-        foreach ($file in Get-ChildItem 'C:\Windows\INF\oem*.inf' -ErrorAction SilentlyContinue) {
-            try {
-                $text = [System.IO.File]::ReadAllText($file.FullName)
-            }
-            catch {
-                continue
-            }
-            if (($text -match 'VID_04E8&PID_685D') -and ($text -match '(?i)winusb|libwdi')) {
-                $inf = $file.FullName
-                break
-            }
+        $inf = Find-CairnWinUsbInf
+        if ($inf) {
+            $result.inf_source = 'installed'
         }
-        if (-not $inf) {
-            $dirs = Get-ChildItem 'C:\Windows\System32\DriverStore\FileRepository' -Directory `
-                -Filter 'samsung_usb.inf_*' -ErrorAction SilentlyContinue
-            foreach ($dir in $dirs) {
-                $candidate = Join-Path $dir.FullName 'samsung_usb.inf'
-                if (-not (Test-Path -LiteralPath $candidate)) { continue }
-                try {
-                    $text = [System.IO.File]::ReadAllText($candidate)
-                }
-                catch {
-                    continue
-                }
-                if (($text -match 'VID_04E8&PID_685D') -and ($text -match '(?i)winusb')) {
-                    $inf = $candidate
-                    break
-                }
-            }
-        }
-        if (-not $inf) {
-            throw 'No WinUSB INF for 04E8:685D is installed. Run Zadig once (WinUSB), then retry.'
+        else {
+            $inf = New-CairnWinUsbInf -Directory (Split-Path -Parent $ResultPath)
+            $result.inf_source = 'generated'
         }
         $reboot = $false
         # INSTALLFLAG_FORCE (1) | INSTALLFLAG_NONINTERACTIVE (4). The UAC prompt
-        # is the operator's confirmation; the INF is the already-installed
-        # libwdi WinUSB package, so no new third-party package is introduced.
+        # is the operator's confirmation. A generated INF uses only the inbox
+        # WinUSB driver (winusb.inf/WINUSB.NT), so no third-party binary is added.
         $ok = [CairnWinUsbBinder]::UpdateDriverForPlugAndPlayDevicesW(
             [IntPtr]::Zero,
             'USB\VID_04E8&PID_685D',
@@ -149,7 +211,17 @@ public static class CairnWinUsbBinder {
         )
         if (-not $ok) {
             $err = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
-            throw "WinUSB rebind failed (Win32 error $err; INF $inf)."
+            $hint = ''
+            if ($err -eq 259) {
+                $hint = ' The INF has no model for the composite hardware ID.'
+            }
+            elseif ($err -eq 5 -or $err -eq 1223) {
+                $hint = ' Windows refused the driver update (elevation or policy).'
+            }
+            $detail = 'WinUSB rebind failed (Win32 error ' + $err + '; INF ' + $inf
+            $detail = $detail + '; source ' + $result.inf_source + ').' + $hint
+            $detail = $detail + ' Run Zadig once (WinUSB) if the error persists.'
+            throw $detail
         }
         Start-Sleep -Seconds 1
         $afterProp = Get-PnpDeviceProperty -InstanceId $dev.InstanceId `
@@ -168,7 +240,9 @@ catch {
     $result.ok = $false
     $result.detail = $_.Exception.Message
 }
-$result | ConvertTo-Json -Compress | Set-Content -LiteralPath $ResultPath -Encoding UTF8
+finally {
+    Write-CairnResult
+}
 """
 
 
@@ -506,7 +580,10 @@ def _elevate_driver_command(powershell: str, script_path: Path, result_path: Pat
 
     ``Start-Process -ArgumentList`` needs one properly quoted command-line
     string. A bare ``@(-NoProfile -ExecutionPolicy ...)`` array made PowerShell
-    parse ``-NoProfile`` as a command name (the HF-0005 repair blocker).
+    parse ``-NoProfile`` as a command name (the HF-0005 repair blocker). The
+    ``try``/``catch`` around ``-PassThru`` makes a cancelled UAC prompt or a
+    launch failure return a non-zero exit code and a stderr message instead of
+    silently exiting 0 with no result file.
     """
     child_args = " ".join(
         [
@@ -520,8 +597,12 @@ def _elevate_driver_command(powershell: str, script_path: Path, result_path: Pat
         ]
     )
     return (
-        f"Start-Process -FilePath {_ps_quote(powershell)} "
-        f"-ArgumentList {_ps_quote(child_args)} -Verb RunAs -Wait -WindowStyle Hidden"
+        "$ErrorActionPreference = 'Stop'; "
+        "try { "
+        f"$p = Start-Process -FilePath {_ps_quote(powershell)} "
+        f"-ArgumentList {_ps_quote(child_args)} -Verb RunAs -Wait -WindowStyle Hidden -PassThru; "
+        "exit $p.ExitCode "
+        "} catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }"
     )
 
 
@@ -555,21 +636,44 @@ def repair_download_driver(
         }
     repair_dir = Path(state_dir) / "flash"
     script_path = repair_dir / "repair_download_driver.ps1"
+    result_path = repair_dir / "driver_repair_result.json"
     _atomic_write(script_path, _ELEVATED_SCRIPT)
+    result_path.unlink(missing_ok=True)
     powershell = _powershell_exe()
-    with tempfile.TemporaryDirectory(prefix="cairn-driver-") as temp_dir:
-        result_path = Path(temp_dir) / "result.json"
-        if before.is_admin:
-            completed = subprocess.run(  # noqa: S603 - fixed path, state-dir script
+    completed: subprocess.CompletedProcess[str]
+    if before.is_admin:
+        completed = subprocess.run(  # noqa: S603 - fixed path, state-dir script
+            [
+                powershell,
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                str(script_path),
+                "-ResultPath",
+                str(result_path),
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout_s,
+            check=False,
+        )
+        if completed.returncode != 0 and not result_path.exists():
+            detail = completed.stderr.strip() or completed.stdout.strip() or "helper failed"
+            raise DriverRepairError(f"elevated driver helper failed: {detail}")
+    else:
+        elevate = _elevate_driver_command(powershell, script_path, result_path)
+        try:
+            completed = subprocess.run(  # noqa: S603 - fixed PowerShell, constant args
                 [
                     powershell,
                     "-NoProfile",
                     "-ExecutionPolicy",
                     "Bypass",
-                    "-File",
-                    str(script_path),
-                    "-ResultPath",
-                    str(result_path),
+                    "-Command",
+                    elevate,
                 ],
                 capture_output=True,
                 text=True,
@@ -578,43 +682,20 @@ def repair_download_driver(
                 timeout=timeout_s,
                 check=False,
             )
-            if completed.returncode != 0 and not result_path.exists():
-                detail = completed.stderr.strip() or completed.stdout.strip() or "helper failed"
-                raise DriverRepairError(f"elevated driver helper failed: {detail}")
-        else:
-            elevate = _elevate_driver_command(powershell, script_path, result_path)
-            try:
-                completed = subprocess.run(  # noqa: S603 - fixed PowerShell, constant args
-                    [
-                        powershell,
-                        "-NoProfile",
-                        "-ExecutionPolicy",
-                        "Bypass",
-                        "-Command",
-                        elevate,
-                    ],
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=timeout_s,
-                    check=False,
-                )
-            except subprocess.TimeoutExpired as exc:
-                raise DriverRepairError(
-                    "elevated driver repair timed out waiting for the UAC prompt or helper"
-                ) from exc
-            if completed.returncode != 0 and not result_path.exists():
-                detail = (
-                    completed.stderr.strip() or completed.stdout.strip() or "UAC denied or failed"
-                )
-                return {
-                    "ok": False,
-                    "already_winusb": False,
-                    "detail": f"Windows elevation was not completed: {detail}",
-                    "driver": before.to_dict(),
-                }
-        helper_payload: dict[str, object] | None = None
+        except subprocess.TimeoutExpired as exc:
+            raise DriverRepairError(
+                "elevated driver repair timed out waiting for the UAC prompt or helper"
+            ) from exc
+        if completed.returncode != 0 and not result_path.exists():
+            detail = completed.stderr.strip() or completed.stdout.strip() or "UAC denied or failed"
+            return {
+                "ok": False,
+                "already_winusb": False,
+                "detail": f"Windows elevation was not completed: {detail}",
+                "driver": before.to_dict(),
+            }
+    helper_payload: dict[str, object] | None = None
+    for _ in range(10):
         if result_path.is_file():
             try:
                 raw = json.loads(result_path.read_text(encoding="utf-8-sig"))
@@ -622,10 +703,42 @@ def repair_download_driver(
                 raw = None
             if isinstance(raw, dict):
                 helper_payload = raw
-        if helper_payload is None:
-            raise DriverRepairError("elevated driver helper returned no result")
-        helper_ok = helper_payload.get("ok") is True
-        helper_detail = str(helper_payload.get("detail") or "").strip()
+                break
+        time.sleep(0.15)
+    if helper_payload is None:
+        # The helper may have succeeded on a host where its result file could
+        # not be delivered (for example a separate elevated Windows account).
+        # Verify the actual binding before reporting a blocker, and include the
+        # launcher diagnostics so a real failure is actionable.
+        for _ in range(6):
+            after_probe = check_download_driver()
+            if after_probe.is_winusb:
+                return {
+                    "ok": True,
+                    "already_winusb": False,
+                    "detail": (
+                        "WinUSB is bound to the Samsung Download Mode interface; "
+                        "the elevated helper result file was not delivered."
+                    ),
+                    "driver": after_probe.to_dict(),
+                }
+            time.sleep(0.5)
+        diagnostics = " ".join(
+            part
+            for part in (
+                completed.stderr.strip(),
+                completed.stdout.strip(),
+                f"exit code {completed.returncode}",
+            )
+            if part
+        )
+        raise DriverRepairError(
+            "elevated driver helper returned no result"
+            + (f" ({diagnostics[:400]})" if diagnostics else "")
+            + ". Confirm the Windows UAC prompt; if it was cancelled, click Approve again."
+        )
+    helper_ok = helper_payload.get("ok") is True
+    helper_detail = str(helper_payload.get("detail") or "").strip()
     # Re-check independently. A helper claim alone is not proof of the binding.
     after = before
     for _ in range(10):

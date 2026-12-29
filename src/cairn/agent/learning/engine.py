@@ -12,6 +12,7 @@ path (AGENTS.md rule 8).
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import math
 from collections.abc import Mapping, Sequence
@@ -23,9 +24,15 @@ from cairn.agent.learning.estimates import BayesianEstimator
 from cairn.agent.learning.experience import ExperienceStore
 from cairn.agent.learning.network import MLP
 from cairn.agent.learning.promotion import PromotionDecision, evaluate_promotion
+from cairn.evolve.features import (
+    derive_feature_tokens,
+    load_feature_spec,
+    save_feature_spec,
+    token_matches,
+)
 
 FEATURE_DIM = 128
-DEFAULT_HIDDEN = (64, 32, 16)
+DEFAULT_HIDDEN = (48, 48, 24)
 
 
 def _token_features(token: str) -> tuple[tuple[int, float], tuple[int, float]]:
@@ -53,13 +60,17 @@ def _numeric_bucket(value: float) -> str:
     return "huge"
 
 
-def extract_features(facts: Mapping[str, Any]) -> list[float]:
+def extract_features(
+    facts: Mapping[str, Any], *, extra_tokens: Sequence[str] | None = None
+) -> list[float]:
     """Hashing-trick features for scrubbed device facts.
 
     The mapping is untrusted input. Only scalar values are used, keys are
     lower-cased and sorted for deterministic output, each token hashes to two
     signed buckets (reducing collision damage), numeric values add a magnitude
-    bucket, and the vector is L2-normalised so one noisy field cannot dominate.
+    bucket, pairwise interactions add a second-order signal, derived self-built
+    predicates add selected boolean features, and the vector is L2-normalised so
+    one noisy field cannot dominate.
     """
     vector = [0.0] * FEATURE_DIM
 
@@ -68,6 +79,7 @@ def extract_features(facts: Mapping[str, Any]) -> list[float]:
         vector[index_a] += sign_a * weight
         vector[index_b] += sign_b * weight * 0.5
 
+    scalar_tokens: list[tuple[str, str]] = []
     for raw_key in sorted(facts, key=lambda item: str(item)):
         value = facts[raw_key]
         if value is None or isinstance(value, (dict, list, tuple)):
@@ -79,11 +91,13 @@ def extract_features(facts: Mapping[str, Any]) -> list[float]:
             text = "true" if value else "false"
             add(f"{key}={text}", 1.0)
             add(f"{key}#bool", 0.35)
+            scalar_tokens.append((key, text))
         elif isinstance(value, (int, float)):
             number = float(value)
             add(f"{key}={number:g}", 1.0)
             add(f"{key}#bucket={_numeric_bucket(number)}", 0.45)
             add(f"{key}#sign={'pos' if number >= 0 else 'neg'}", 0.25)
+            scalar_tokens.append((key, f"{number:g}"))
         else:
             text = " ".join(str(value).strip().lower().split())
             add(f"{key}={text}", 1.0)
@@ -92,6 +106,18 @@ def extract_features(facts: Mapping[str, Any]) -> list[float]:
                 # Long free-form values contribute a stable prefix token instead
                 # of flooding the feature space with every word.
                 add(f"{key}#prefix={text[:12]}", 0.3)
+            scalar_tokens.append((key, text))
+    # Second-order interaction tokens give the network a signal for combinations
+    # such as product plus bootloader state without exploding the vector size.
+    limited = scalar_tokens[:8]
+    for first in range(len(limited)):
+        for second in range(first + 1, len(limited)):
+            key_a, value_a = limited[first]
+            key_b, value_b = limited[second]
+            add(f"{key_a}={value_a}|{key_b}={value_b}", 0.25)
+    for token in extra_tokens or ():
+        if token_matches(token, facts):
+            add(f"derived:{token}", 1.2)
     norm = math.sqrt(sum(value * value for value in vector))
     if norm > 0:
         vector = [value / norm for value in vector]
@@ -99,7 +125,7 @@ def extract_features(facts: Mapping[str, Any]) -> list[float]:
 
 
 def rows_to_dataset(
-    rows: Sequence[Mapping[str, Any]],
+    rows: Sequence[Mapping[str, Any]], *, extra_tokens: Sequence[str] | None = None
 ) -> tuple[list[list[float]], list[list[float]]]:
     xs: list[list[float]] = []
     ys: list[list[float]] = []
@@ -127,7 +153,7 @@ def rows_to_dataset(
             enriched["blocker"] = " ".join(blocker.lower().split())[:120]
         if not enriched:
             continue
-        xs.append(extract_features(enriched))
+        xs.append(extract_features(enriched, extra_tokens=extra_tokens))
         ys.append([1.0 if row.get("outcome") == "success" else 0.0])
     return xs, ys
 
@@ -150,6 +176,7 @@ class LearningReport:
     loss_start: float | None = None
     loss_end: float | None = None
     candidate_saved: bool = False
+    derived_features: list[str] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -169,6 +196,7 @@ class LearningReport:
             "loss_start": self.loss_start,
             "loss_end": self.loss_end,
             "candidate_saved": self.candidate_saved,
+            "derived_features": list(self.derived_features or []),
         }
 
 
@@ -199,15 +227,19 @@ class LearningEngine:
         self.lr_decay = lr_decay
         self.estimator = BayesianEstimator()
         self.model: MLP | None = None
+        self.feature_tokens: list[str] = []
 
     def new_model(self) -> MLP:
         return MLP(
             [self.feature_dim, *self.hidden, 1],
             seed=self.seed,
             learning_rate=self.learning_rate,
-            activation="relu",
+            activation="gelu",
             optimizer="adam",
             weight_decay=self.weight_decay,
+            layer_norm=True,
+            residual=True,
+            dropout=0.05,
         )
 
     def _expected_layer_sizes(self) -> list[int]:
@@ -260,7 +292,13 @@ class LearningEngine:
         holdout = real_rows[:holdout_count]
         train_real = real_rows[holdout_count:]
         train_rows = list(train_real) + ([] if real_only_training else list(simulated_rows))
-        xs, ys = rows_to_dataset(train_rows)
+        # Derive advisory boolean features from the training rows only, so the
+        # holdout never leaks into feature selection (ADR-063).
+        derived_tokens = derive_feature_tokens(train_rows) if train_rows else []
+        if model_path is not None and derived_tokens:
+            with contextlib.suppress(OSError):
+                save_feature_spec(derived_tokens, model_path.with_name("features.json"))
+        xs, ys = rows_to_dataset(train_rows, extra_tokens=derived_tokens)
         result = LearningReport(
             promoted=False,
             reason="no training data",
@@ -270,6 +308,7 @@ class LearningEngine:
             simulated_samples=len(simulated_rows),
             training_samples=len(xs),
             epochs=epochs,
+            derived_features=derived_tokens,
         )
         if not xs:
             return result
@@ -283,6 +322,7 @@ class LearningEngine:
                 self.model = loaded
         if self.model is None or self.model.layer_sizes != self._expected_layer_sizes():
             self.model = self.new_model()
+        self.feature_tokens = list(self.model.metadata.get("derived_features", []) or [])
 
         prior_metadata = dict(self.model.metadata)
         prior_runs = int(prior_metadata.get("training_runs", 0) or 0)
@@ -295,8 +335,10 @@ class LearningEngine:
             seed=self.seed,
             lr_decay=self.lr_decay,
             patience=self.early_stopping_patience,
+            lr_schedule="cosine",
+            warmup_epochs=2,
         )
-        val_xs, val_ys = rows_to_dataset(holdout)
+        val_xs, val_ys = rows_to_dataset(holdout, extra_tokens=derived_tokens)
         real_labels = [label[0] for label in val_ys]
         positive_rate = (
             sum(1 for label in real_labels if label >= 0.5) / len(real_labels)
@@ -328,9 +370,11 @@ class LearningEngine:
                 "last_candidate_score": round(candidate_score, 4),
                 "last_promoted": decision.promoted,
                 "last_reason": decision.reason,
+                "derived_features": list(derived_tokens),
             }
         )
         self.model.metadata = metadata
+        self.feature_tokens = list(derived_tokens)
         saved_path: str | None = None
         candidate_saved = False
         if model_path is not None and (decision.promoted or save_candidate):
@@ -354,12 +398,19 @@ class LearningEngine:
             loss_start=round(losses[0], 6) if losses else None,
             loss_end=round(losses[-1], 6) if losses else None,
             candidate_saved=candidate_saved,
+            derived_features=derived_tokens,
         )
 
     def predict_success(self, facts: Mapping[str, Any]) -> float:
         if self.model is None:
             raise RuntimeError("no trained model; call fit_and_promote or load first")
-        return float(self.model.predict(extract_features(facts))[0])
+        tokens = self.feature_tokens
+        if not tokens:
+            stored = self.model.metadata.get("derived_features")
+            if isinstance(stored, list):
+                tokens = [str(token) for token in stored]
+        raw = float(self.model.predict(extract_features(facts, extra_tokens=tokens))[0])
+        return max(0.0, min(1.0, raw))
 
     def assess(self, facts: Mapping[str, Any]) -> dict[str, Any]:
         """Advisory prediction plus model provenance for the agent."""
@@ -378,3 +429,7 @@ class LearningEngine:
         self.model = MLP.load(path)
         if self.model.layer_sizes[0] != self.feature_dim:
             raise ValueError("model feature dimension does not match this engine")
+        self.feature_tokens = list(self.model.metadata.get("derived_features", []) or [])
+        spec_tokens = load_feature_spec(Path(path).with_name("features.json"))
+        if spec_tokens and not self.feature_tokens:
+            self.feature_tokens = spec_tokens

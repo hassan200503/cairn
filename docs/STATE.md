@@ -10,14 +10,20 @@ Everything here is verifiable against the repository. If a claim in this file
 cannot be checked from the code, the tests, the fixtures, or a cited source, it
 does not belong here; it belongs in [`KNOWN_UNKNOWNS.md`](KNOWN_UNKNOWNS.md).
 
-**Last updated:** 2026-12-29, after releasing v0.3.14 (the deterministic Samsung wipe fallback now completes without a recursive nested progress reporter, ADR-061; plus v0.3.13 provider timeouts and other model provider failures no longer kill the AI Flash simulation flow; the flow records the failed attempt, gives each model call one request, and falls back to the deterministic simulation rehearsal through the same registered simulation-only tool and gates, with `provider_error` and `flash_fallback` events in the live timeline, ADR-060; plus v0.3.12 fixed UAC driver-repair argument quoting, composite-node SetupAPI probe that no longer selects the Modem child, live percentage ring and three-stage rows inside the DEVICE DETECTED circle, ADR-059; plus v0.3.11 instant deterministic Samsung real start after approval, fast SetupAPI driver probe with one retry and UAC repair, live three-stage progress board, blocker/fix learning memory, ADR-058; plus v0.3.10 one-click Samsung real-write approval dialog and real-enabled installer shortcut, ADR-057; plus v0.3.9 Linux `mypy` guard fix; plus v0.3.8 model-called Windows driver repair behind UAC and portaled real-write confirmation dialog, ADR-056; plus v0.3.7 Samsung Download Mode auto-flash profile, cached read-only detection, single-use simulation grants, typed confirmation dialog, ADR-055; provider connection-test timeout fix); previous release v0.3.6 covered gated real-phase model tool calls and provider connection checks, ADR-053, and read-only grounded Advisor mode, ADR-054; previous update released the NVIDIA NIM provider and locked AI provider admin slice as v0.3.5 (ADR-052, KU-038); earlier update 2026-12-26 after the simulation-first, self-healing flash flow and the warm-started 128-feature neural network slice (ADR-050, ADR-051), released as v0.3.4; earlier update 2026-12-25 after HF-0006 recorded and failure classifier hardened for the erase-userdata NACK: SM-A065F rejects `0x64/0x07` (NAND_ERASE); cairn cannot auto-remove a lock screen on this firmware via Download Mode
+**Last updated:** 2026-12-29, after releasing v0.3.15 (the Samsung Windows driver helper now matches only an exact composite hardID WinUSB INF, generates a minimal inbox WinUSB INF when none is installed, always writes its result, and reports UAC/launcher diagnostics; the MLP is now a residual layer-normalised GELU network with cosine annealing and self-built advisory feature predicates, ADR-062/ADR-063; plus v0.3.14 fixed the deterministic Samsung wipe fallback's recursive nested progress reporter, ADR-061; plus v0.3.13 provider timeouts and other model provider failures no longer kill the AI Flash simulation flow; the flow records the failed attempt, gives each model call one request, and falls back to the deterministic simulation rehearsal through the same registered simulation-only tool and gates, with `provider_error` and `flash_fallback` events in the live timeline, ADR-060; plus v0.3.12 fixed UAC driver-repair argument quoting, composite-node SetupAPI probe that no longer selects the Modem child, live percentage ring and three-stage rows inside the DEVICE DETECTED circle, ADR-059; plus v0.3.11 instant deterministic Samsung real start after approval, fast SetupAPI driver probe with one retry and UAC repair, live three-stage progress board, blocker/fix learning memory, ADR-058; plus v0.3.10 one-click Samsung real-write approval dialog and real-enabled installer shortcut, ADR-057; plus v0.3.9 Linux `mypy` guard fix; plus v0.3.8 model-called Windows driver repair behind UAC and portaled real-write confirmation dialog, ADR-056; plus v0.3.7 Samsung Download Mode auto-flash profile, cached read-only detection, single-use simulation grants, typed confirmation dialog, ADR-055; provider connection-test timeout fix); previous release v0.3.6 covered gated real-phase model tool calls and provider connection checks, ADR-053, and read-only grounded Advisor mode, ADR-054; previous update released the NVIDIA NIM provider and locked AI provider admin slice as v0.3.5 (ADR-052, KU-038); earlier update 2026-12-26 after the simulation-first, self-healing flash flow and the warm-started 128-feature neural network slice (ADR-050, ADR-051), released as v0.3.4; earlier update 2026-12-25 after HF-0006 recorded and failure classifier hardened for the erase-userdata NACK: SM-A065F rejects `0x64/0x07` (NAND_ERASE); cairn cannot auto-remove a lock screen on this firmware via Download Mode
 (ADR-041), the Samsung transfer-budget / failure-classifier slice (ADR-042),
 the source-cited knowledge-base slice (ADR-043), and the Samsung factory-reset
 (erase-userdata) slice (ADR-044, KU-037).
-The latest release is now v0.3.14 (the deterministic Samsung wipe fallback in
-the AI Flash simulation no longer fails with `RecursionError` under a bound
-progress state; nested simulation and real-direct reporters now call the
-captured parent state, ADR-061; plus v0.3.13 provider failures in the AI Flash
+The latest release is now v0.3.15 (the elevated Windows driver helper keeps
+its result in `<state-dir>/flash/driver_repair_result.json` and writes it from
+`finally`, propagates UAC/launch errors as a non-zero exit with stderr, matches
+only an exact composite `USB\VID_04E8&PID_685D` WinUSB model line, and
+generates a minimal inbox WinUSB INF when no exact INF is installed, ADR-062;
+the learning MLP is now a residual, layer-normalised GELU network with dropout
+and cosine annealing, and the learning engine derives advisory boolean feature
+predicates by support and information gain, ADR-063; plus v0.3.14 fixed the
+deterministic Samsung wipe fallback's recursive nested progress reporter,
+ADR-061; plus v0.3.13 provider failures in the AI Flash
 simulation phase are reported as events and a failed attempt instead of failing
 the whole job; the flow gives each model call one request and falls back to the
 deterministic simulation rehearsal through the same registered simulation-only
@@ -63,11 +69,14 @@ service/job layer ADR-035, React workbench ADR-036, artifacts ADR-038, Samsung
 approval ADR-039, local real-execution policy ADR-040) remains as recorded below.
 The KU-032 external crypto/safety reviews remain open; real-device use before them
 is the operator's explicit risk decision, not a supported configuration. All
-checks are green after the v0.3.14 slice: 939 passed / 7 skipped, ruff/mypy/format
+checks are green after the v0.3.15 slice: 949 passed / 7 skipped, ruff/mypy/format
 clean, frontend build and browser E2E pass, and the mutation harness reports
-66/66 killed. v0.3.14 fixes the nested progress recursion in the deterministic
-simulation and real-direct fallback paths (ADR-061); KU-038 tracks unencrypted at-rest provider keys
-and the lack of an external security review of the admin auth/WebAuthn module.
+66/66 killed. v0.3.15 fixes the Samsung Windows driver helper's exact composite
+WinUSB INF matching and result delivery (ADR-062) and upgrades the neural
+network and self-built advisory features (ADR-063); KU-038 tracks unencrypted
+at-rest provider keys and the lack of an external security review of the admin
+auth/WebAuthn module; KU-039 tracks the unconfirmed elevated install of the
+generated WinUSB INF on a real Windows host.
 
 **How to maintain it:** update this file in the *same commit* as the code change
 it describes. If a slice changes what is implemented, this file changes with it.
@@ -1514,6 +1523,43 @@ real-flashing configuration while those remain open.
   hardware flash were not run in this slice. KU-032, M6, and HF-0006 remain
   open; screen-lock removal via Download Mode is not claimed on A06 firmware,
   and FRP is never bypassed.
+
+## 11u. Samsung driver helper fix and advanced neural learning (2026-12-29, ADR-062, ADR-063)
+
+- **Driver blocker.** The approved Samsung real phase stopped before the wipe
+  with `elevated driver helper returned no result`. The helper had selected
+  `C:\Windows\INF\oem19.inf` because it mentions `VID_04E8&PID_685D` and
+  WinUSB, but that Samsung ADB INF only maps `USB\VID_04E8&PID_685D&ADB`; the
+  composite node had no matching model and `UpdateDriverForPlugAndPlayDevicesW`
+  returned Win32 error 259. The outer `Start-Process -Verb RunAs` command also
+  did not turn a UAC cancel into a non-zero exit, and the helper wrote its result
+  only on success.
+- **Driver fix.** The helper now accepts only an INF with a model line for the
+  exact composite hardware ID, writes a minimal WinUSB INF using inbox
+  `winusb.inf` sections when no exact INF is installed, writes its result from
+  `finally` under `<state-dir>/flash`, and reports the `inf_source` plus Win32
+  error. The outer command uses `-PassThru`/`exit $p.ExitCode` with a `catch`
+  that writes stderr and exits 1. Missing results re-check the real binding and
+  include launcher diagnostics. The non-elevated script test on this host now
+  reports `source generated` and Win32 error 5 (elevation required) instead of
+  selecting `oem19.inf`; the elevated UAC install was not confirmed
+  interactively (KU-039).
+- **Network upgrade.** `MLP` format v3 (v2 loads) adds GELU/SiLU, trainable
+  layer normalisation, residual equal-width hidden blocks, optional dropout,
+  and cosine annealing with warmup. `LearningEngine` uses a residual 48-48-24
+  GELU/layer-norm stack (9,985 parameters), clamps the advisory probability to
+  `[0, 1]`, adds second-order feature interactions, and derives up to eight
+  advisory boolean feature predicates from training rows by support and
+  information gain (`cairn.evolve.features`, `features.json`, model metadata).
+  `cairn.evolve` dry runs report the feature-gap analysis. Promotion still needs
+  held-out real samples; simulated attempts still never promote.
+- **Live check.** A `flash_flow` service run with the configured NVIDIA model
+  (`moonshotai/kimi-k3.1-pro`) hit the 60 s provider timeout, recorded
+  `provider_error`, completed through the deterministic simulation fallback,
+  emitted a passing `samsung_wipe` `tool_finished`, learned a new model with
+  derived features, issued a single-use simulation grant, and left the real
+  phase gated. No real device write was run. Full suite: 949 passed / 7 skipped;
+  ruff, format, and mypy pass on Windows.
 
 ## 12. Working agreements
 

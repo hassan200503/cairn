@@ -25,9 +25,9 @@ loopback-only React workbench, and a per-user Windows installer.
 <p align="center">
   <img src="docs/screenshots/ui-overview.png" alt="Cairn Workbench overview with one-click demo preflight" width="900">
 </p>
-<p align="center"><em>The Cairn Workbench v0.3.14 with the one-click synthetic demo preflight (simulator-only by default).</em></p>
+<p align="center"><em>The Cairn Workbench v0.3.15 with the one-click synthetic demo preflight (simulator-only by default).</em></p>
 
-**Current release: v0.3.14 (alpha), with the fixed deterministic simulation fallback (nested progress recursion resolved), deterministic simulation fallback on model provider failure, the fixed UAC driver repair and composite-node probe, percentage ring and live rows inside the DEVICE DETECTED circle, the instant deterministic gated real
+**Current release: v0.3.15 (alpha), with the fixed Samsung Windows driver helper (exact composite WinUSB INF matching, generated inbox WinUSB INF fallback, reliable UAC result delivery) and the upgraded residual layer-normalised GELU neural network with self-built advisory features, deterministic simulation fallback on model provider failure, the fixed UAC driver repair and composite-node probe, percentage ring and live rows inside the DEVICE DETECTED circle, the instant deterministic gated real
 start after approval, fast SetupAPI driver probe with one retry and UAC repair,
 live stage progress (Detected → Simulation flash → Real flash), the one-click
 Samsung real-write approval dialog, model-called Windows driver repair behind a
@@ -102,10 +102,10 @@ Cairn has a complete, tested simulator workflow and explicit, gated paths for re
 hardware. Full deployment as a supported real-device flashing product is
 intentionally gated on the items below.
 
-| Area | State in v0.3.14 | What remains before full deployment |
+| Area | State in v0.3.15 | What remains before full deployment |
 | --- | --- | --- |
-| Local desktop workbench and demo | Ready for evaluation on PC/laptop; simulator-only by default, with uploads, approvals, devices, Samsung flow, job progress/cancel, AI Flash simulation-first flow with live model timeline and persistent neural learning, advisory AI explainer, locked AI Providers admin page (passcode + PC passkey), and an opt-in real path gated by local policy (ADR-037..061) | Supported real flashing still waits on the safety gates; no mobile app is planned |
-| AI Flash, providers, and learning | Simulation-first, self-healing flow with a mode banner, retry evidence, warm-started real weights, checksums, and held-out promotion gate (ADR-048..051); provider keys and the active model are configured in the locked AI Providers admin page (ADR-052) | API-key encryption at rest and external admin auth review (KU-038), live provider chat smoke test, real hardware run, and self-improvement PR/release automation remain open |
+| Local desktop workbench and demo | Ready for evaluation on PC/laptop; simulator-only by default, with uploads, approvals, devices, Samsung flow, job progress/cancel, AI Flash simulation-first flow with live model timeline and persistent neural learning, advisory AI explainer, locked AI Providers admin page (passcode + PC passkey), and an opt-in real path gated by local policy (ADR-037..063) | Supported real flashing still waits on the safety gates; no mobile app is planned |
+| AI Flash, providers, and learning | Simulation-first, self-healing flow with a mode banner, retry evidence, warm-started real weights, residual layer-normalised GELU network, cosine annealing, self-built advisory features, checksums, and held-out promotion gate (ADR-048..051, ADR-063); provider keys and the active model are configured in the locked AI Providers admin page (ADR-052) | API-key encryption at rest and external admin auth review (KU-038), live provider chat smoke test, real hardware run, and self-improvement PR/release automation remain open |
 | CLI diagnostics, planning, AVB, rollback, VAB, recovery | Implemented and tested; read-only on real devices | Real vendor package corpus and golden plans; nested factory-zip support (KU-026); slot/retrofit modeling (KU-028) |
 | Safety catalog | Strict schema, bounds, HMAC signing, and rotation tests implemented | Populate with real packages and scrubbed device probes; bind remaining safety inputs (KU-031) |
 | Real fastboot writes | Implemented behind the full gate stack (`cairn execute --real`, ADR-032) | KU-032 external crypto and safety reviews; real M6 recovery drill; hardware-bound key anchor (KU-029); generic/OEM rollback policy (KU-030) |

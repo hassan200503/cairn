@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
@@ -97,13 +98,92 @@ def test_repair_uses_quoted_elevation_command(
         return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
 
     monkeypatch.setattr("cairn.samsung.driver.subprocess.run", fake_run)
-    with pytest.raises(DriverRepairError):
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
+    with pytest.raises(DriverRepairError) as excinfo:
         repair_download_driver(tmp_path)
+    assert "returned no result" in str(excinfo.value)
+    assert "exit code 0" in str(excinfo.value)
     argv = captured["argv"]
     command = argv[argv.index("-Command") + 1]
     assert "@(" not in command
     assert "-ArgumentList '" in command
     assert "-Verb RunAs -Wait -WindowStyle Hidden" in command
+    assert "$ErrorActionPreference = 'Stop'" in command
+    assert "exit $p.ExitCode" in command
+
+
+def test_repair_reports_elevation_refusal_from_stderr(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr("cairn.samsung.driver.sys.platform", "win32")
+    monkeypatch.setattr(
+        "cairn.samsung.driver.check_download_driver",
+        lambda: _status(present=True, service="dg_ssudbus"),
+    )
+    monkeypatch.setattr("cairn.samsung.driver._powershell_exe", lambda: "powershell.exe")
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
+
+    def fake_run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(
+            argv, 1, stdout="", stderr="The operation was canceled by the user."
+        )
+
+    monkeypatch.setattr("cairn.samsung.driver.subprocess.run", fake_run)
+    result = repair_download_driver(tmp_path)
+    assert result["ok"] is False
+    assert "Windows elevation was not completed" in str(result["detail"])
+    assert "canceled by the user" in str(result["detail"])
+
+
+def test_repair_reads_helper_result_when_winusb_is_bound(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr("cairn.samsung.driver.sys.platform", "win32")
+    statuses = iter(
+        [_status(present=True, service="dg_ssudbus"), _status(present=True, service="WinUSB")]
+    )
+    monkeypatch.setattr("cairn.samsung.driver.check_download_driver", lambda: next(statuses))
+    monkeypatch.setattr("cairn.samsung.driver._powershell_exe", lambda: "powershell.exe")
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
+
+    def fake_run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        result_path = tmp_path / "flash" / "driver_repair_result.json"
+        result_path.write_text(
+            json.dumps(
+                {
+                    "ok": True,
+                    "detail": "WinUSB is now bound to the Samsung Download Mode interface.",
+                    "inf_source": "generated",
+                }
+            ),
+            encoding="utf-8",
+        )
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    monkeypatch.setattr("cairn.samsung.driver.subprocess.run", fake_run)
+    result = repair_download_driver(tmp_path)
+    assert result["ok"] is True
+    assert result["already_winusb"] is False
+    assert "WinUSB is now bound" in str(result["detail"])
+
+
+def test_repair_accepts_missing_result_when_binding_is_verified(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr("cairn.samsung.driver.sys.platform", "win32")
+    statuses = iter(
+        [_status(present=True, service="dg_ssudbus"), _status(present=True, service="WinUSB")]
+    )
+    monkeypatch.setattr("cairn.samsung.driver.check_download_driver", lambda: next(statuses))
+    monkeypatch.setattr("cairn.samsung.driver._powershell_exe", lambda: "powershell.exe")
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
+    monkeypatch.setattr(
+        "cairn.samsung.driver.subprocess.run",
+        lambda argv, **kwargs: subprocess.CompletedProcess(argv, 0, stdout="", stderr=""),
+    )
+    result = repair_download_driver(tmp_path)
+    assert result["ok"] is True
+    assert "result file was not delivered" in str(result["detail"])
 
 
 def test_check_download_driver_uses_powershell_fallback(

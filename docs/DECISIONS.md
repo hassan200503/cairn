@@ -1628,3 +1628,74 @@ phase uses the same safe mapping. The registered simulation tool and all real
 gates are unchanged. Live model and hardware flash were not run in this slice;
 KU-032, M6, and HF-0006 remain open, screen-lock removal via Download Mode is
 not claimed on A06 firmware, and FRP is never bypassed.
+
+## ADR-062 - Reliable UAC driver helper with exact composite-ID INF matching
+
+Date: 2026-12-29
+
+**Context.** On the installed v0.3.14 workbench an approved Samsung real write
+stopped before the wipe with `elevated driver helper returned no result`. Two
+independent faults caused the miss. First, the elevated helper picked
+`C:\Windows\INF\oem19.inf` because it mentions `VID_04E8&PID_685D` and
+`winusb`, but that Samsung ADB INF only maps `USB\VID_04E8&PID_685D&ADB`; it has
+no model for the composite Download Mode node, so
+`UpdateDriverForPlugAndPlayDevicesW` failed with Win32 error 259 (no matching
+items). Second, the outer `Start-Process -Verb RunAs` command did not propagate
+a launch or UAC-cancel error as a non-zero exit code, and the helper wrote its
+result only on the normal path, so failures surfaced as a generic missing-result
+error with no diagnostics.
+
+**Decision.** The helper now matches an INF only when a model line maps the
+exact composite hardware ID `USB\VID_04E8&PID_685D` (not an `&ADB`, `&MI_xx`,
+or `&Modem` child) and the INF references WinUSB. If no installed exact INF
+exists, the helper writes a minimal WinUSB INF for that one hardware ID that
+uses only the inbox `winusb.inf`/`WINUSB.NT` sections (no third-party binary),
+and records whether the INF was installed or generated. The result JSON is
+written from a `finally` block into `<state-dir>/flash/driver_repair_result.json`
+and removed before each attempt. The outer elevation command uses
+`$ErrorActionPreference = 'Stop'`, `-PassThru`, `exit $p.ExitCode`, and a
+`catch` that writes the exception to stderr and exits 1. If the result file is
+still missing, the Python caller re-checks the actual binding before blocking,
+and on failure includes the launcher exit code and stderr/stdout tail.
+
+**Consequences.** The repair can bind the exact composite node without a
+manual Zadig run, and a cancelled UAC prompt or an INF that maps the wrong
+hardware ID reports an actionable message instead of "no result". The Host
+Driver check remains read-only until the operator confirms UAC; no device write,
+safety gate, or approval binding changed. The elevated install of the generated
+INF on a real Windows host was not confirmed headlessly in this slice (UAC needs
+the operator), so that path is tracked as KU-039.
+
+## ADR-063 - Advanced neural network and self-built advisory features
+
+Date: 2026-12-29
+
+**Context.** The warm-started 128-feature perceptron (ADR-051) used plain ReLU
+layers without normalisation and only first-order hashed tokens. The operator
+asked for a more capable learning core that can also derive its own features
+when the history shows a gap. Learning must stay advisory: no verdict,
+approval, or write path may read it (AGENTS.md rule 8).
+
+**Decision.** `MLP` (format v3, v2 files still load) now supports GELU and SiLU
+alongside the earlier activations, trainable layer normalisation on hidden
+layers, residual skip connections for equal-width hidden layers, optional
+inverted dropout, and a cosine learning-rate schedule with warmup. Saved
+weights, biases, and norm parameters are checksummed. `LearningEngine` uses
+GELU, layer norm, a residual 48-48-24 hidden stack, dropout 0.05, and cosine
+annealing, clamps the advisory probability to `[0, 1]`, and adds second-order
+interaction tokens to the hashed feature vector. `cairn.evolve.features` derives
+boolean feature predicates (`key=value`, `key~substring`, `key#present`) from the
+training rows only, accepts at most eight by support and measured information
+gain, and persists them in `features.json` plus model metadata. Warm-started
+models reuse the stored predicates at predict time. `cairn.evolve` dry runs
+report the candidate feature gaps through a read-only analysis.
+
+**Consequences.** The predictor has more capacity and better-conditioned
+training while staying pure Python and deterministic. The derived features are
+advisory and selected without holdout leakage. Promotion still requires held-out
+real samples and the existing gate, and simulated attempts still do not promote
+a model. A live `flash_flow` service run with the configured NVIDIA model
+(`moonshotai/kimi-k3.1-pro`) timed out at the 60 s request budget and completed
+through the documented deterministic simulation fallback, learned a new model
+with derived features, and issued the simulation grant; the real phase stayed
+gated. The real write was not run.

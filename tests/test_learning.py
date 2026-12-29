@@ -9,6 +9,13 @@ from cairn.agent.learning.estimates import BayesianEstimator
 from cairn.agent.learning.experience import ExperienceStore
 from cairn.agent.learning.network import MLP
 from cairn.agent.learning.promotion import evaluate_promotion
+from cairn.evolve.features import (
+    derive_feature_tokens,
+    load_feature_spec,
+    propose_features,
+    save_feature_spec,
+    token_matches,
+)
 
 
 def test_experience_scrubs_identifiers() -> None:
@@ -180,3 +187,91 @@ def test_learning_engine_warm_starts_and_accumulates_history(tmp_path: Path) -> 
         assert assessment["advisory_only"] is True
         assert 0.0 <= assessment["success_probability"] <= 1.0
         assert assessment["metadata"]["training_runs"] == 2
+
+
+def test_advanced_mlp_gelu_layernorm_residual_learns_xor(tmp_path: Path) -> None:
+    xs = [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]]
+    ys = [[0.0], [1.0], [1.0], [0.0]]
+    model = MLP(
+        [2, 4, 4, 1],
+        seed=5,
+        learning_rate=0.05,
+        activation="gelu",
+        layer_norm=True,
+        residual=True,
+        dropout=0.0,
+    )
+    losses = model.train(xs, ys, epochs=200, lr_schedule="cosine", warmup_epochs=5)
+    assert losses[-1] < losses[0]
+    assert model.evaluate(xs, ys) == 1.0
+    assert model.parameter_count() > 2 * 4 + 4 * 4 + 4 + 4
+    path = tmp_path / "advanced.json"
+    model.save(path)
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    assert payload["format"] == 3
+    loaded = MLP.load(path)
+    assert loaded.layer_norm is True
+    assert loaded.residual is True
+    assert loaded.activation == "gelu"
+    assert loaded.predict([0.0, 1.0]) == model.predict([0.0, 1.0])
+
+
+def test_advanced_mlp_silu_and_weight_decay_train() -> None:
+    xs = [[0.0, 1.0], [1.0, 0.0], [1.0, 1.0], [0.0, 0.0]]
+    ys = [[1.0], [1.0], [0.0], [0.0]]
+    model = MLP([2, 6, 1], seed=9, learning_rate=0.05, activation="silu", weight_decay=0.01)
+    losses = model.train(xs, ys, epochs=150, lr_schedule="cosine")
+    assert losses[-1] < losses[0]
+    assert model.evaluate(xs, ys) == 1.0
+
+
+def test_derived_feature_candidates_select_discriminative_tokens(tmp_path: Path) -> None:
+    rows = []
+    for index in range(20):
+        good = index % 2 == 0
+        rows.append(
+            {
+                "device_facts": {"product": "alpha" if good else "beta", "bootloader": "locked"},
+                "outcome": "success" if good else "failure",
+                "simulated": True,
+            }
+        )
+    candidates = propose_features(rows)
+    tokens = [item.token for item in candidates]
+    assert "product=alpha" in tokens
+    assert all(item.information_gain >= 0.02 for item in candidates)
+    assert derive_feature_tokens(rows) == tokens
+    spec = tmp_path / "features.json"
+    save_feature_spec(tokens, spec)
+    assert load_feature_spec(spec) == tokens
+    assert token_matches("product=alpha", {"Product": "Alpha"})
+    assert token_matches("bootloader~lock", {"bootloader": "LOCKED"})
+    assert not token_matches("bootloader=unlocked", {"bootloader": "locked"})
+    base = extract_features({"product": "alpha", "bootloader": "locked"})
+    enriched = extract_features({"product": "alpha", "bootloader": "locked"}, extra_tokens=tokens)
+    assert base != enriched
+    assert abs(sum(value * value for value in enriched) - 1.0) < 1e-9
+    assert not any(t.startswith("product=") for t in load_feature_spec(tmp_path / "missing"))
+
+
+def test_learning_engine_records_self_built_features(tmp_path: Path) -> None:
+    with ExperienceStore(tmp_path / "exp.sqlite3") as store:
+        for index in range(24):
+            good = index % 3 != 0
+            store.add(
+                device_facts={"product": "alpha" if good else "beta", "blocker": "none"},
+                outcome="success" if good else "failure",
+                simulated=True,
+                strategy="flash_flow",
+            )
+        model_path = tmp_path / "model.json"
+        engine = LearningEngine(store, seed=4)
+        report = engine.fit_and_promote(epochs=3, model_path=model_path)
+        assert report.derived_features
+        assert (tmp_path / "features.json").exists()
+        assert report.to_dict()["derived_features"] == report.derived_features
+        loaded = LearningEngine(store, seed=4)
+        loaded.load_model(model_path)
+        assert loaded.feature_tokens
+        probability = loaded.predict_success({"product": "alpha"})
+        assert 0.0 <= probability <= 1.0
