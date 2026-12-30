@@ -10,11 +10,18 @@ Everything here is verifiable against the repository. If a claim in this file
 cannot be checked from the code, the tests, the fixtures, or a cited source, it
 does not belong here; it belongs in [`KNOWN_UNKNOWNS.md`](KNOWN_UNKNOWNS.md).
 
-**Last updated:** 2026-12-29, after releasing v0.3.15 (the Samsung Windows driver helper now matches only an exact composite hardID WinUSB INF, generates a minimal inbox WinUSB INF when none is installed, always writes its result, and reports UAC/launcher diagnostics; the MLP is now a residual layer-normalised GELU network with cosine annealing and self-built advisory feature predicates, ADR-062/ADR-063; plus v0.3.14 fixed the deterministic Samsung wipe fallback's recursive nested progress reporter, ADR-061; plus v0.3.13 provider timeouts and other model provider failures no longer kill the AI Flash simulation flow; the flow records the failed attempt, gives each model call one request, and falls back to the deterministic simulation rehearsal through the same registered simulation-only tool and gates, with `provider_error` and `flash_fallback` events in the live timeline, ADR-060; plus v0.3.12 fixed UAC driver-repair argument quoting, composite-node SetupAPI probe that no longer selects the Modem child, live percentage ring and three-stage rows inside the DEVICE DETECTED circle, ADR-059; plus v0.3.11 instant deterministic Samsung real start after approval, fast SetupAPI driver probe with one retry and UAC repair, live three-stage progress board, blocker/fix learning memory, ADR-058; plus v0.3.10 one-click Samsung real-write approval dialog and real-enabled installer shortcut, ADR-057; plus v0.3.9 Linux `mypy` guard fix; plus v0.3.8 model-called Windows driver repair behind UAC and portaled real-write confirmation dialog, ADR-056; plus v0.3.7 Samsung Download Mode auto-flash profile, cached read-only detection, single-use simulation grants, typed confirmation dialog, ADR-055; provider connection-test timeout fix); previous release v0.3.6 covered gated real-phase model tool calls and provider connection checks, ADR-053, and read-only grounded Advisor mode, ADR-054; previous update released the NVIDIA NIM provider and locked AI provider admin slice as v0.3.5 (ADR-052, KU-038); earlier update 2026-12-26 after the simulation-first, self-healing flash flow and the warm-started 128-feature neural network slice (ADR-050, ADR-051), released as v0.3.4; earlier update 2026-12-25 after HF-0006 recorded and failure classifier hardened for the erase-userdata NACK: SM-A065F rejects `0x64/0x07` (NAND_ERASE); cairn cannot auto-remove a lock screen on this firmware via Download Mode
+**Last updated:** 2026-12-29, after releasing v0.3.16 (the Samsung Windows driver helper now creates and self-signs a catalog for the generated WinUSB INF package because Windows with Code Integrity enforced rejects an unsigned INF with `0xE000022F`, ADR-064); v0.3.15 (the Samsung Windows driver helper now matches only an exact composite hardID WinUSB INF, generates a minimal inbox WinUSB INF when none is installed, always writes its result, and reports UAC/launcher diagnostics; the MLP is now a residual layer-normalised GELU network with cosine annealing and self-built advisory feature predicates, ADR-062/ADR-063; plus v0.3.14 fixed the deterministic Samsung wipe fallback's recursive nested progress reporter, ADR-061; plus v0.3.13 provider timeouts and other model provider failures no longer kill the AI Flash simulation flow; the flow records the failed attempt, gives each model call one request, and falls back to the deterministic simulation rehearsal through the same registered simulation-only tool and gates, with `provider_error` and `flash_fallback` events in the live timeline, ADR-060; plus v0.3.12 fixed UAC driver-repair argument quoting, composite-node SetupAPI probe that no longer selects the Modem child, live percentage ring and three-stage rows inside the DEVICE DETECTED circle, ADR-059; plus v0.3.11 instant deterministic Samsung real start after approval, fast SetupAPI driver probe with one retry and UAC repair, live three-stage progress board, blocker/fix learning memory, ADR-058; plus v0.3.10 one-click Samsung real-write approval dialog and real-enabled installer shortcut, ADR-057; plus v0.3.9 Linux `mypy` guard fix; plus v0.3.8 model-called Windows driver repair behind UAC and portaled real-write confirmation dialog, ADR-056; plus v0.3.7 Samsung Download Mode auto-flash profile, cached read-only detection, single-use simulation grants, typed confirmation dialog, ADR-055; provider connection-test timeout fix); previous release v0.3.6 covered gated real-phase model tool calls and provider connection checks, ADR-053, and read-only grounded Advisor mode, ADR-054; previous update released the NVIDIA NIM provider and locked AI provider admin slice as v0.3.5 (ADR-052, KU-038); earlier update 2026-12-26 after the simulation-first, self-healing flash flow and the warm-started 128-feature neural network slice (ADR-050, ADR-051), released as v0.3.4; earlier update 2026-12-25 after HF-0006 recorded and failure classifier hardened for the erase-userdata NACK: SM-A065F rejects `0x64/0x07` (NAND_ERASE); cairn cannot auto-remove a lock screen on this firmware via Download Mode
 (ADR-041), the Samsung transfer-budget / failure-classifier slice (ADR-042),
 the source-cited knowledge-base slice (ADR-043), and the Samsung factory-reset
 (erase-userdata) slice (ADR-044, KU-037).
-The latest release is now v0.3.15 (the elevated Windows driver helper keeps
+The latest release is now v0.3.16 (the elevated Windows driver helper packages
+the generated WinUSB INF with a version 2.0 catalog, creates or reuses a
+machine code-signing certificate `CN=Cairn WinUSB Driver`, trusts it in
+`LocalMachine\Root` and `LocalMachine\TrustedPublisher`, signs the catalog, and
+passes that signed package to `UpdateDriverForPlugAndPlayDevicesW`; this follows
+the host `setupapi.dev.log` finding that the generated unsigned INF failed with
+`0xE000022F` under enforced Code Integrity, ADR-064);
+plus v0.3.15 (the elevated Windows driver helper keeps
 its result in `<state-dir>/flash/driver_repair_result.json` and writes it from
 `finally`, propagates UAC/launch errors as a non-zero exit with stderr, matches
 only an exact composite `USB\VID_04E8&PID_685D` WinUSB model line, and
@@ -69,14 +76,15 @@ service/job layer ADR-035, React workbench ADR-036, artifacts ADR-038, Samsung
 approval ADR-039, local real-execution policy ADR-040) remains as recorded below.
 The KU-032 external crypto/safety reviews remain open; real-device use before them
 is the operator's explicit risk decision, not a supported configuration. All
-checks are green after the v0.3.15 slice: 949 passed / 7 skipped, ruff/mypy/format
+checks are green after the v0.3.16 slice: 950 passed / 7 skipped, ruff/mypy/format
 clean, frontend build and browser E2E pass, and the mutation harness reports
-66/66 killed. v0.3.15 fixes the Samsung Windows driver helper's exact composite
-WinUSB INF matching and result delivery (ADR-062) and upgrades the neural
-network and self-built advisory features (ADR-063); KU-038 tracks unencrypted
-at-rest provider keys and the lack of an external security review of the admin
-auth/WebAuthn module; KU-039 tracks the unconfirmed elevated install of the
-generated WinUSB INF on a real Windows host.
+66/66 killed. v0.3.16 signs the generated WinUSB INF package with a trusted
+machine certificate (ADR-064); v0.3.15 fixes the Samsung Windows driver helper's
+exact composite WinUSB INF matching and result delivery (ADR-062) and upgrades
+the neural network and self-built advisory features (ADR-063); KU-038 tracks
+unencrypted at-rest provider keys and the lack of an external security review of
+the admin auth/WebAuthn module; KU-039 tracks the unconfirmed elevated install
+of the signed generated WinUSB package on a real Windows host.
 
 **How to maintain it:** update this file in the *same commit* as the code change
 it describes. If a slice changes what is implemented, this file changes with it.
@@ -1560,6 +1568,30 @@ real-flashing configuration while those remain open.
   derived features, issued a single-use simulation grant, and left the real
   phase gated. No real device write was run. Full suite: 949 passed / 7 skipped;
   ruff, format, and mypy pass on Windows.
+
+## 11v. Signed generated WinUSB INF package (2026-12-29, ADR-064)
+
+- **New failure.** The v0.3.15 helper selected the generated INF correctly, but
+  the approved real flash stopped with `WinUSB rebind failed (Win32 error
+  -536870353; INF ...cairn_winusb_04e8_685d.inf; source generated)`. The host
+  log `C:\Windows\INF\setupapi.dev.log` shows `0xE000022F` and the cause: the
+  package has no catalog file and Code Integrity is enforced; the third-party
+  INF has no digital signature.
+- **Signing fix.** The elevated helper now writes the generated INF into
+  `<state-dir>/flash/winusb_pkg` with `CatalogFile`,
+  creates or reuses a machine code-signing certificate
+  (`CN=Cairn WinUSB Driver`), trusts it in `LocalMachine\Root` and
+  `LocalMachine\TrustedPublisher`, builds a version 2.0 catalog with
+  `New-FileCatalog`, signs it with `Set-AuthenticodeSignature` SHA-256, checks
+  the signature, and reports a specific hint if Windows still rejects the
+  signature. The package still uses only inbox `winusb.inf` sections.
+- **Verification.** PowerShell parsed the helper without syntax errors. A
+  non-elevated test on this host created the same version 2.0 catalog and
+  SHA-256 signature with a test certificate, confirmed the signature is valid,
+  and confirmed `SetupVerifyInfFileW` parses the INF and reaches trust
+  validation (`0xE0000242`, because the machine-store trust step needs
+  elevation). The elevated install and the real Samsung wipe were not run
+  headlessly; KU-039 stays open. Tests: `tests/test_samsung_driver.py` 20 passed.
 
 ## 12. Working agreements
 

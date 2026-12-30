@@ -1666,6 +1666,45 @@ safety gate, or approval binding changed. The elevated install of the generated
 INF on a real Windows host was not confirmed headlessly in this slice (UAC needs
 the operator), so that path is tracked as KU-039.
 
+## ADR-064 - Sign the generated WinUSB INF package with a trusted machine certificate
+
+Date: 2026-12-29
+
+**Context.** After ADR-062 generated a minimal WinUSB INF for the composite
+Samsung Download Mode node, the elevated helper reached
+`UpdateDriverForPlugAndPlayDevicesW` but Windows rejected the install with
+Win32 error `-536870353` (`0xE000022F`). `C:\Windows\INF\setupapi.dev.log`
+shows the exact cause: "Driver package does not contain a catalog file, and
+Code Integrity is enforced", then "The third-party INF does not contain digital
+signature information". A generated INF in the state directory has no catalog
+signature, so the driver store import fails before the device can bind WinUSB.
+
+**Decision.** The elevated helper now treats the generated INF as a driver
+package. It writes the INF into an isolated
+`<state-dir>/flash/winusb_pkg` directory with
+`CatalogFile = cairn_winusb_04e8_685d.cat`, reuses or creates a machine
+code-signing certificate `CN=Cairn WinUSB Driver` in `LocalMachine\My`, adds
+its public certificate to `LocalMachine\Root` and
+`LocalMachine\TrustedPublisher` (idempotent by thumbprint), builds a version
+2.0 catalog with `New-FileCatalog`, signs it with
+`Set-AuthenticodeSignature -HashAlgorithm SHA256`, and checks the signature
+status before calling `UpdateDriverForPlugAndPlayDevicesW`. The generated
+package still references only the inbox `winusb.inf`/`WINUSB.NT` sections; no
+third-party driver binary is added. A rejected signature now returns a specific
+hint, and the manual Zadig fallback stays in the message. The certificate and
+package stay on disk so a later reconnect can install the same package without
+recreating trust.
+
+**Consequences.** The generated INF can pass the driver store signature check
+when the operator confirms UAC. Adding a machine root certificate is a local
+trust change made by the elevated helper; the certificate is limited to code
+signing and is named `Cairn WinUSB Driver`. This does not change any device
+write path, approval binding, or safety rule. The elevated install has still
+not been observed interactively on a real Windows host, so it remains tracked
+as KU-039; a non-elevated test verified that a signed catalog created this way
+is parsed and reaches the trust check, while the machine-store trust step needs
+the UAC elevation.
+
 ## ADR-063 - Advanced neural network and self-built advisory features
 
 Date: 2026-12-29

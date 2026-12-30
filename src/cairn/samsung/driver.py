@@ -71,7 +71,10 @@ $inf = $infProp.Data
 _ELEVATED_SCRIPT: Final = r"""
 param([Parameter(Mandatory = $true)][string]$ResultPath)
 $ErrorActionPreference = 'Stop'
-$result = [ordered]@{ ok = $false; detail = ''; inf = $null; service = $null; inf_source = $null }
+$result = [ordered]@{
+    ok = $false; detail = ''; inf = $null; service = $null
+    inf_source = $null; catalog = $null
+}
 $binderType = $null
 function Write-CairnResult {
     try {
@@ -95,11 +98,19 @@ function Test-CairnModelLine {
     return ($Text -match '(?im)^[^;\r\n=]+=[^,\r\n]+,\s*USB\\VID_04E8&PID_685D\s*(;.*)?$')
 }
 function New-CairnWinUsbInf {
-    param([string]$Directory)
-    $path = Join-Path $Directory 'cairn_winusb_04e8_685d.inf'
+    param([string]$PackageDir)
+    if (Test-Path -LiteralPath $PackageDir) {
+        Get-ChildItem -LiteralPath $PackageDir -File -ErrorAction SilentlyContinue |
+            Remove-Item -Force -ErrorAction SilentlyContinue
+    }
+    else {
+        New-Item -ItemType Directory -Path $PackageDir -Force | Out-Null
+    }
+    $path = Join-Path $PackageDir 'cairn_winusb_04e8_685d.inf'
     $infText = @'
 [Version]
 Signature = "$Windows NT$"
+CatalogFile = cairn_winusb_04e8_685d.cat
 Class = USBDevice
 ClassGuid = {88BAE032-5A81-49f0-BC3D-A4FF138216D6}
 Provider = %ProviderName%
@@ -128,8 +139,62 @@ Needs = WINUSB.NT.Services
 ProviderName = "Cairn"
 DeviceName = "Samsung Download Mode WinUSB (04E8:685D)"
 '@
-    Set-Content -LiteralPath $path -Value $infText -Encoding ASCII
+    # SetupAPI copies the INF into the driver store only when its catalog
+    # signature is valid. On Windows with Code Integrity enforced, an
+    # unsigned generated INF fails with 0xE000022F (ni setupapi.dev.log:
+    # "Driver package does not contain a catalog file, and Code Integrity is
+    # enforced"). Keep the package directory to this INF so the catalog
+    # hashes only the files Windows will import.
+    [System.IO.File]::WriteAllText($path, $infText, [System.Text.Encoding]::ASCII)
     return $path
+}
+function Get-CairnSigningCertificate {
+    $subject = 'CN=Cairn WinUSB Driver'
+    $cert = Get-ChildItem 'Cert:\LocalMachine\My' -ErrorAction SilentlyContinue |
+        Where-Object {
+            $_.Subject -eq $subject -and $_.HasPrivateKey -and
+            $_.NotAfter -gt (Get-Date).AddDays(1)
+        } | Sort-Object NotAfter -Descending | Select-Object -First 1
+    if ($cert) { return $cert }
+    if (-not (Get-Command New-SelfSignedCertificate -ErrorAction SilentlyContinue)) {
+        throw 'New-SelfSignedCertificate is not available to sign the WinUSB INF package.'
+    }
+    return New-SelfSignedCertificate -Type CodeSigningCert -Subject $subject `
+        -CertStoreLocation 'Cert:\LocalMachine\My' -KeyUsage DigitalSignature `
+        -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.3') `
+        -NotAfter (Get-Date).AddYears(3)
+}
+function Install-CairnTrustedCertificate {
+    param([System.Security.Cryptography.X509Certificates.X509Certificate2]$Certificate,
+        [string]$CerPath)
+    Export-Certificate -Cert $Certificate -FilePath $CerPath -Force | Out-Null
+    foreach ($store in @('Root', 'TrustedPublisher')) {
+        $location = 'Cert:\LocalMachine\' + $store
+        $existing = Get-ChildItem $location -ErrorAction SilentlyContinue |
+            Where-Object { $_.Thumbprint -eq $Certificate.Thumbprint }
+        if (-not $existing) {
+            Import-Certificate -FilePath $CerPath -CertStoreLocation $location | Out-Null
+        }
+    }
+}
+function New-CairnWinUsbCatalog {
+    param([string]$InfPath, [string]$CerPath)
+    $packageDir = Split-Path -Parent $InfPath
+    $catalogPath = Join-Path $packageDir 'cairn_winusb_04e8_685d.cat'
+    $cert = Get-CairnSigningCertificate
+    Install-CairnTrustedCertificate -Certificate $cert -CerPath $CerPath
+    if (Test-Path -LiteralPath $catalogPath) {
+        Remove-Item -LiteralPath $catalogPath -Force
+    }
+    New-FileCatalog -Path $packageDir -CatalogFilePath $catalogPath -CatalogVersion 2.0 |
+        Out-Null
+    $signature = Set-AuthenticodeSignature -FilePath $catalogPath -Certificate $cert `
+        -HashAlgorithm SHA256
+    if ($signature.Status -ne 'Valid') {
+        throw ('The generated WinUSB catalog could not be signed: ' +
+            $signature.Status + ' ' + $signature.StatusMessage)
+    }
+    return $catalogPath
 }
 function Find-CairnWinUsbInf {
     $candidates = @()
@@ -195,8 +260,12 @@ public static class CairnWinUsbBinder {
             $result.inf_source = 'installed'
         }
         else {
-            $inf = New-CairnWinUsbInf -Directory (Split-Path -Parent $ResultPath)
+            $packageDir = Join-Path (Split-Path -Parent $ResultPath) 'winusb_pkg'
+            $inf = New-CairnWinUsbInf -PackageDir $packageDir
+            $cerPath = Join-Path (Split-Path -Parent $ResultPath) 'cairn_winusb_signing.cer'
+            $catalog = New-CairnWinUsbCatalog -InfPath $inf -CerPath $cerPath
             $result.inf_source = 'generated'
+            $result.catalog = $catalog
         }
         $reboot = $false
         # INSTALLFLAG_FORCE (1) | INSTALLFLAG_NONINTERACTIVE (4). The UAC prompt
@@ -214,6 +283,9 @@ public static class CairnWinUsbBinder {
             $hint = ''
             if ($err -eq 259) {
                 $hint = ' The INF has no model for the composite hardware ID.'
+            }
+            elseif ($err -eq -536870353 -or $err -eq 0xE000022F) {
+                $hint = ' Windows rejected the INF signature (Code Integrity is enforced).'
             }
             elseif ($err -eq 5 -or $err -eq 1223) {
                 $hint = ' Windows refused the driver update (elevation or policy).'

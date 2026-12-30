@@ -6,6 +6,19 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.16] - 2026-12-29
+
+### Fixed
+
+- The generated Samsung WinUSB INF is now packaged with a catalog and signed
+  by an elevated helper before `UpdateDriverForPlugAndPlayDevicesW` runs. Windows
+  with Code Integrity enforced rejected the previous unsigned INF with Win32
+  error `-536870353` (`0xE000022F`, seen in `setupapi.dev.log`). The helper
+  creates a machine code-signing certificate (`CN=Cairn WinUSB Driver`), trusts
+  it in the machine Root and TrustedPublisher stores, builds a catalog with
+  `New-FileCatalog`, signs it with `Set-AuthenticodeSignature`, and gives a
+  specific error hint if the signature is still rejected (ADR-064).
+
 ## [0.3.15] - 2026-12-29
 
 ### Fixed

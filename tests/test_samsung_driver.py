@@ -10,6 +10,7 @@ import pytest
 
 from cairn.agent.tools import build_tools
 from cairn.samsung.driver import (
+    _ELEVATED_SCRIPT,
     DriverRepairError,
     DriverStatus,
     _elevate_driver_command,
@@ -110,6 +111,16 @@ def test_repair_uses_quoted_elevation_command(
     assert "-Verb RunAs -Wait -WindowStyle Hidden" in command
     assert "$ErrorActionPreference = 'Stop'" in command
     assert "exit $p.ExitCode" in command
+
+
+def test_elevated_helper_signs_generated_inf_package() -> None:
+    assert "CatalogFile = cairn_winusb_04e8_685d.cat" in _ELEVATED_SCRIPT
+    assert "New-FileCatalog -Path $packageDir" in _ELEVATED_SCRIPT
+    assert "Set-AuthenticodeSignature -FilePath $catalogPath" in _ELEVATED_SCRIPT
+    assert "'Cert:\\LocalMachine\\My'" in _ELEVATED_SCRIPT
+    assert "'Root', 'TrustedPublisher'" in _ELEVATED_SCRIPT
+    assert "Windows rejected the INF signature" in _ELEVATED_SCRIPT
+    assert "New-CairnWinUsbCatalog" in _ELEVATED_SCRIPT
 
 
 def test_repair_reports_elevation_refusal_from_stderr(
