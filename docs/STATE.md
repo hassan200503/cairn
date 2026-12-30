@@ -10,11 +10,16 @@ Everything here is verifiable against the repository. If a claim in this file
 cannot be checked from the code, the tests, the fixtures, or a cited source, it
 does not belong here; it belongs in [`KNOWN_UNKNOWNS.md`](KNOWN_UNKNOWNS.md).
 
-**Last updated:** 2026-12-29, after releasing v0.3.16 (the Samsung Windows driver helper now creates and self-signs a catalog for the generated WinUSB INF package because Windows with Code Integrity enforced rejects an unsigned INF with `0xE000022F`, ADR-064); v0.3.15 (the Samsung Windows driver helper now matches only an exact composite hardID WinUSB INF, generates a minimal inbox WinUSB INF when none is installed, always writes its result, and reports UAC/launcher diagnostics; the MLP is now a residual layer-normalised GELU network with cosine annealing and self-built advisory feature predicates, ADR-062/ADR-063; plus v0.3.14 fixed the deterministic Samsung wipe fallback's recursive nested progress reporter, ADR-061; plus v0.3.13 provider timeouts and other model provider failures no longer kill the AI Flash simulation flow; the flow records the failed attempt, gives each model call one request, and falls back to the deterministic simulation rehearsal through the same registered simulation-only tool and gates, with `provider_error` and `flash_fallback` events in the live timeline, ADR-060; plus v0.3.12 fixed UAC driver-repair argument quoting, composite-node SetupAPI probe that no longer selects the Modem child, live percentage ring and three-stage rows inside the DEVICE DETECTED circle, ADR-059; plus v0.3.11 instant deterministic Samsung real start after approval, fast SetupAPI driver probe with one retry and UAC repair, live three-stage progress board, blocker/fix learning memory, ADR-058; plus v0.3.10 one-click Samsung real-write approval dialog and real-enabled installer shortcut, ADR-057; plus v0.3.9 Linux `mypy` guard fix; plus v0.3.8 model-called Windows driver repair behind UAC and portaled real-write confirmation dialog, ADR-056; plus v0.3.7 Samsung Download Mode auto-flash profile, cached read-only detection, single-use simulation grants, typed confirmation dialog, ADR-055; provider connection-test timeout fix); previous release v0.3.6 covered gated real-phase model tool calls and provider connection checks, ADR-053, and read-only grounded Advisor mode, ADR-054; previous update released the NVIDIA NIM provider and locked AI provider admin slice as v0.3.5 (ADR-052, KU-038); earlier update 2026-12-26 after the simulation-first, self-healing flash flow and the warm-started 128-feature neural network slice (ADR-050, ADR-051), released as v0.3.4; earlier update 2026-12-25 after HF-0006 recorded and failure classifier hardened for the erase-userdata NACK: SM-A065F rejects `0x64/0x07` (NAND_ERASE); cairn cannot auto-remove a lock screen on this firmware via Download Mode
+**Last updated:** 2026-12-30, after the v0.3.17 slice (cited blocker playbooks with persistent Samsung capability memory, HF-0006 real-device confirmation as HF-0007, the advisory self-observing Cairn Mind layer, and a larger priority-weighted neural network, ADR-065..ADR-067); previous v0.3.16 (the Samsung Windows driver helper now creates and self-signs a catalog for the generated WinUSB INF package because Windows with Code Integrity enforced rejects an unsigned INF with `0xE000022F`, ADR-064); v0.3.15 (the Samsung Windows driver helper now matches only an exact composite hardID WinUSB INF, generates a minimal inbox WinUSB INF when none is installed, always writes its result, and reports UAC/launcher diagnostics; the MLP is now a residual layer-normalised GELU network with cosine annealing and self-built advisory feature predicates, ADR-062/ADR-063; plus v0.3.14 fixed the deterministic Samsung wipe fallback's recursive nested progress reporter, ADR-061; plus v0.3.13 provider timeouts and other model provider failures no longer kill the AI Flash simulation flow; the flow records the failed attempt, gives each model call one request, and falls back to the deterministic simulation rehearsal through the same registered simulation-only tool and gates, with `provider_error` and `flash_fallback` events in the live timeline, ADR-060; plus v0.3.12 fixed UAC driver-repair argument quoting, composite-node SetupAPI probe that no longer selects the Modem child, live percentage ring and three-stage rows inside the DEVICE DETECTED circle, ADR-059; plus v0.3.11 instant deterministic Samsung real start after approval, fast SetupAPI driver probe with one retry and UAC repair, live three-stage progress board, blocker/fix learning memory, ADR-058; plus v0.3.10 one-click Samsung real-write approval dialog and real-enabled installer shortcut, ADR-057; plus v0.3.9 Linux `mypy` guard fix; plus v0.3.8 model-called Windows driver repair behind UAC and portaled real-write confirmation dialog, ADR-056; plus v0.3.7 Samsung Download Mode auto-flash profile, cached read-only detection, single-use simulation grants, typed confirmation dialog, ADR-055; provider connection-test timeout fix); previous release v0.3.6 covered gated real-phase model tool calls and provider connection checks, ADR-053, and read-only grounded Advisor mode, ADR-054; previous update released the NVIDIA NIM provider and locked AI provider admin slice as v0.3.5 (ADR-052, KU-038); earlier update 2026-12-26 after the simulation-first, self-healing flash flow and the warm-started 128-feature neural network slice (ADR-050, ADR-051), released as v0.3.4; earlier update 2026-12-25 after HF-0006 recorded and failure classifier hardened for the erase-userdata NACK: SM-A065F rejects `0x64/0x07` (NAND_ERASE); cairn cannot auto-remove a lock screen on this firmware via Download Mode
 (ADR-041), the Samsung transfer-budget / failure-classifier slice (ADR-042),
 the source-cited knowledge-base slice (ADR-043), and the Samsung factory-reset
 (erase-userdata) slice (ADR-044, KU-037).
-The latest release is now v0.3.16 (the elevated Windows driver helper packages
+The latest release is now v0.3.17 (cited blocker playbooks and persistent
+Samsung capability memory, the advisory self-observing Cairn Mind layer, and
+a larger priority-weighted neural network, ADR-065..ADR-067; HF-0007 confirms
+the Windows WinUSB repair and the HF-0006 firmware NACK, and KU-039 is
+resolved);
+plus v0.3.16 (the elevated Windows driver helper packages
 the generated WinUSB INF with a version 2.0 catalog, creates or reuses a
 machine code-signing certificate `CN=Cairn WinUSB Driver`, trusts it in
 `LocalMachine\Root` and `LocalMachine\TrustedPublisher`, signs the catalog, and
@@ -76,15 +81,16 @@ service/job layer ADR-035, React workbench ADR-036, artifacts ADR-038, Samsung
 approval ADR-039, local real-execution policy ADR-040) remains as recorded below.
 The KU-032 external crypto/safety reviews remain open; real-device use before them
 is the operator's explicit risk decision, not a supported configuration. All
-checks are green after the v0.3.16 slice: 950 passed / 7 skipped, ruff/mypy/format
-clean, frontend build and browser E2E pass, and the mutation harness reports
-66/66 killed. v0.3.16 signs the generated WinUSB INF package with a trusted
-machine certificate (ADR-064); v0.3.15 fixes the Samsung Windows driver helper's
-exact composite WinUSB INF matching and result delivery (ADR-062) and upgrades
-the neural network and self-built advisory features (ADR-063); KU-038 tracks
+checks are green after the v0.3.17 slice: 960 passed / 7 skipped, ruff/mypy/format
+clean, and the frontend production build passes; the mutation harness last
+reported 66/66 killed. v0.3.17 adds cited blocker playbooks and persistent
+Samsung capability memory for HF-0006 (ADR-065), the advisory self-observing
+Cairn Mind layer wired into the agent loop, flash flow, service events, and
+workbench (ADR-066), and a larger priority-weighted residual GELU network
+(ADR-067). The gated real run on the Windows host confirmed the WinUSB repair
+and the HF-0006 firmware NACK (HF-0007); KU-039 is resolved. KU-038 still tracks
 unencrypted at-rest provider keys and the lack of an external security review of
-the admin auth/WebAuthn module; KU-039 tracks the unconfirmed elevated install
-of the signed generated WinUSB package on a real Windows host.
+the admin auth/WebAuthn module.
 
 **How to maintain it:** update this file in the *same commit* as the code change
 it describes. If a slice changes what is implemented, this file changes with it.
@@ -97,7 +103,7 @@ If it gets stale, the next model will trust it and be wrong.
 1. [`STATE.md`](STATE.md) — this file.
 2. [`SPEC_V2.md`](SPEC_V2.md) — the reviewed v2 specification.
 3. [`SAFETY_RULES.md`](SAFETY_RULES.md) — rule IDs, defaults, provenance requirements.
-4. [`DECISIONS.md`](DECISIONS.md) — architecture decision records (ADR-001 … ADR-061).
+4. [`DECISIONS.md`](DECISIONS.md) — architecture decision records (ADR-001 … ADR-067).
 5. [`KNOWN_UNKNOWNS.md`](KNOWN_UNKNOWNS.md) — everything not yet known.
 6. [`EXECUTION_PLAN.md`](EXECUTION_PLAN.md) — workstreams T01…T33.
 7. [`ROADMAP.md`](ROADMAP.md) — milestones M0…M12.
@@ -1592,6 +1598,48 @@ real-flashing configuration while those remain open.
   validation (`0xE0000242`, because the machine-store trust step needs
   elevation). The elevated install and the real Samsung wipe were not run
   headlessly; KU-039 stays open. Tests: `tests/test_samsung_driver.py` 20 passed.
+
+## 11w. Cited blocker playbooks, Cairn Mind, and priority-weighted learning (2026-12-30, ADR-065..067)
+
+- **Real-device confirmation.** The operator confirmed on the Windows host that
+  the v0.3.16 signed WinUSB package bound the composite Download-Mode node
+  (`<state-dir>/flash/driver_repair_result.json` `ok: true`), and the gated real
+  run then reached `samsung_wipe` with exit 1 and `ERASE_USERDATA_UNSUPPORTED`
+  on `A065FXXS7BYJ1`. This confirms HF-0006 on real hardware and is recorded as
+  HF-0007; KU-039 is resolved. No write occurred.
+- **Cited playbooks.** `cairn.core.playbooks` defines cited `Remedy` records and
+  `resolve_blocker` for `ERASE_USERDATA_UNSUPPORTED` (HF-0006, non-retryable),
+  `TRANSFER_BUDGET_EXCEEDED` (HF-0003), the Samsung driver precondition
+  (HF-0005), missing Samsung Download-Mode presence, and `PROVIDER_UNAVAILABLE`
+  (ADR-060); unknown failures return `None` and stay `UNKNOWN`.
+- **Capability memory.** `cairn.samsung.capabilities` holds the exact
+  model/firmware/operation HF-0006 blocker and an atomic per-state
+  `CapabilityMemory` (`<state-dir>/samsung/capabilities.json`) that records real
+  `ERASE_USERDATA_UNSUPPORTED` observations. `evaluate_profile` adds
+  `capability_blocker`, `remedy`, and a blocking item and sets `real_ready` to
+  false while leaving `simulation_ready` true. The real `_samsung_wipe` service
+  path refuses known capability blockers before transport; the raw Heimdall tail
+  is no longer included in the error.
+- **Cairn Mind.** `cairn.agent.mind.CairnMind` maintains bounded working memory
+  (goal, phase/mode/attempt/step/progress, verdict, confidence, observations,
+  actions, blockers, hypotheses, reflections, exhausted tools, self-model, and
+  next safe action). It publishes `mind_state` events, feeds self-observation
+  into `AgentLoop` and `FlashFlow` prompts, and merges mind facts into learning
+  rows. It is advisory only and cannot set a verdict, type an override or
+  consent phrase, or enable real execution. The workbench shows a Cairn Mind
+  card, hides `mind_state` from the main feed, and renders preflight and final
+  cited resolution steps.
+- **Neural network.** `MLP` supports per-sample weights and weighted epoch loss;
+  `LearningEngine` uses a residual layer-normalised GELU stack with
+  `DEFAULT_HIDDEN = (64, 64, 32)` (about 18.5k parameters vs about 10.0k) and
+  priority weights 1.0 success / 2.0 failure / 4.0 blocker. Reports and model
+  metadata expose `weighted_samples`, `max_sample_weight`, and the policy.
+- **Verification.** `uv run ruff check .`, `uv run ruff format --check .`,
+  `uv run mypy src`, and `uv run pytest -q` pass: 960 passed / 7 skipped. The
+  frontend production build passes. No real device write ran in this slice; the
+  pasted operator run was on v0.3.16. HF-0006 still blocks Download-Mode factory
+  reset on this firmware; the device recovery factory reset is an operator
+  action and FRP is never bypassed.
 
 ## 12. Working agreements
 

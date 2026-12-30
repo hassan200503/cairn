@@ -276,6 +276,50 @@ export interface FlashPreflightCheck {
   detail: string;
 }
 
+export interface RemedyInfo {
+  code: string;
+  title: string;
+  summary?: string;
+  steps?: string[];
+  citations?: string[];
+  retryable?: boolean;
+  automatic?: boolean;
+  route?: string;
+}
+
+export interface ResolutionInfo {
+  kind?: string;
+  tool?: string;
+  title?: string;
+  steps?: string[];
+  citations?: string[];
+  retryable?: boolean;
+  automatic?: boolean;
+  remedy?: RemedyInfo | null;
+}
+
+export interface MindSnapshot {
+  goal?: string;
+  phase?: string;
+  mode?: string;
+  attempt?: number;
+  step?: number;
+  progress?: number;
+  verdict?: string;
+  confidence?: number;
+  model?: string | null;
+  observations?: string[];
+  reflections?: string[];
+  hypotheses?: string[];
+  blockers?: Array<Record<string, unknown>>;
+  active_blocker?: Record<string, unknown> | null;
+  next_action?: ResolutionInfo | null;
+  exhausted_tools?: string[];
+  self_model?: Record<string, unknown>;
+  advisory_only?: boolean;
+  verification_level?: string;
+}
+
 export interface FlashAutoPreflight {
   simulation_ready?: boolean;
   required_tool?: string;
@@ -294,6 +338,8 @@ export interface FlashAutoPreflight {
   approval_reasons?: string[];
   checks?: FlashPreflightCheck[];
   blocking?: string[];
+  capability_blocker?: RemedyInfo | null;
+  remedy?: RemedyInfo | null;
   policy_enabled?: boolean;
   confirmation_phrase?: string;
 }

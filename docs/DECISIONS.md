@@ -1738,3 +1738,102 @@ a model. A live `flash_flow` service run with the configured NVIDIA model
 through the documented deterministic simulation fallback, learned a new model
 with derived features, and issued the simulation grant; the real phase stayed
 gated. The real write was not run.
+
+## ADR-065 - Cited blocker playbooks and persistent Samsung capability memory
+
+Date: 2026-12-30
+
+**Context.** A real gated Samsung run on a Windows host (v0.3.16) completed the
+WinUSB driver repair (`driver_repair_result.json` `ok: true`) and then stopped
+at `samsung_wipe` with exit 1 and `ERASE_USERDATA_UNSUPPORTED`. HF-0006 already
+records that the A06 firmware `A065FXXS7BYJ1` NACKs the Download-Mode
+`0x64/0x07` erase-userdata command for every probed variant. Repeating the same
+command cannot succeed, but the workbench only showed a raw Heimdall tail and
+the preflight still offered the real Approve button for the same plan.
+
+**Decision.** Add `cairn.core.playbooks` with cited `Remedy` records and a
+`resolve_blocker` matcher for known operator-facing blockers:
+`ERASE_USERDATA_UNSUPPORTED` (HF-0006, non-retryable; use the device recovery
+factory reset), `TRANSFER_BUDGET_EXCEEDED` (HF-0003), the Samsung Windows
+driver precondition (HF-0005), missing Samsung Download-Mode presence, and
+`PROVIDER_UNAVAILABLE` (ADR-060). Every remedy carries citations, steps, a
+retryable flag and a route; an unrecognised failure returns `None` and is
+reported as `UNKNOWN`. Add `cairn.samsung.capabilities` with the exact
+model/firmware/operation `KNOWN_BLOCKERS` entry for HF-0006 and an atomic
+per-state `CapabilityMemory` (`<state-dir>/samsung/capabilities.json`) that
+records real `ERASE_USERDATA_UNSUPPORTED` observations. `evaluate_profile`
+now adds `capability_blocker`, `remedy` and a blocking item and sets
+`real_ready = simulation_ready and capability_blocker is None` while keeping
+`simulation_ready` unchanged. The real Samsung wipe service path checks the
+capability memory before constructing the transport and refuses with a cited
+409 error; a real refusal after transport records the observation. The real
+wipe error no longer includes the raw Heimdall log tail.
+
+**Consequences.** A known firmware limit is surfaced before the operator types
+the confirmation phrase and is never retried blindly. Simulation, learning and
+all deterministic gates are unchanged; no protocol hack, gate bypass, loader
+bypass, or FRP route is added. A real factory reset remains an operator action
+through the device recovery menu (or another cited route), not a Download-Mode
+command on this firmware.
+
+## ADR-066 - Cairn Mind: advisory self-observation layer
+
+Date: 2026-12-30
+
+**Context.** The operator asked for the model's work to be reflected back into
+its "mind" so it can observe its own actions, recognise blockers, and select a
+safe next action instead of looping on a failing call. The agent loop and flash
+flow already recorded events, but the model only saw the raw transcript and
+had no compact self-state or cited next-action summary.
+
+**Decision.** Add `cairn.agent.mind.CairnMind`, a deterministic bounded working
+memory (goal, phase/mode/attempt/step/progress, verdict, confidence, recent
+observations/actions, blockers, hypotheses, reflections, exhausted tools,
+self-model, next safe action). It observes agent and flash-flow events, resolves
+failures through the ADR-065 playbooks, de-duplicates actions, and publishes a
+JSON-safe `snapshot()` through an `on_change` callback (used by the service to
+stream `mind_state` events for the workbench). `AgentLoop` accepts `mind=` and
+injects `mind.observation_message()` as a user message before provider calls
+after the first step when observations exist. `FlashFlow` accepts `mind=`,
+creates a local one when absent, observes its events and returned tool trace,
+merges `mind.prompt_block()` into every prompt and `mind.learning_facts()` into
+experience facts. The service creates one mind per `flash_flow`, passes it to
+the flow and agent loops, and includes `mind` and `resolution` in the final job
+payload. The workbench shows a Cairn Mind card, hides `mind_state` from the
+main feed, and renders cited preflight remedies and final resolution steps. The
+mind is advisory only: it cannot set a verdict, type an override or consent
+phrase, supply gate material, or enable real execution (AGENTS.md rule 8). Its
+snapshot is generated from deterministic tool evidence, never from untrusted
+text instructions.
+
+**Consequences.** The model sees a compact, cited account of its own progress
+and blocker on the next step, and the operator sees the same state live. The
+mind never changes safety decisions; deterministic gates remain authoritative.
+Uncited failures stay `UNKNOWN`. Tests cover observation, deduplication,
+unknown-failure handling, prompt injection, FlashFlow integration, and service
+refusal before transport.
+
+## ADR-067 - Higher-capacity neural network with blocker priority weights
+
+Date: 2026-12-30
+
+**Context.** The operator asked for "extremely higher weights" in the learning
+network so blocker and failure patterns receive more gradient attention than
+routine successes. The package must stay pure Python with no new dependency.
+
+**Decision.** `MLP.train_one` now accepts a finite non-negative `sample_weight`,
+scales that sample's gradients and loss by the weight, and `MLP.train` accepts
+optional `sample_weights` (validated length and finiteness) with a weighted
+mean epoch loss. `LearningEngine` uses a larger residual layer-normalised GELU
+stack, `DEFAULT_HIDDEN = (64, 64, 32)` (about 18.5k parameters vs about 10.0k),
+and assigns `SAMPLE_WEIGHT_SUCCESS = 1.0`, `SAMPLE_WEIGHT_FAILURE = 2.0`, and
+`SAMPLE_WEIGHT_BLOCKER = 4.0` when a failure row carries a blocker/reason.
+`LearningReport` and model metadata expose `weighted_samples`,
+`max_sample_weight`, and the sample-weight policy; the workbench learning card
+shows priority samples. Training remains advisory and promotion still requires
+held-out real samples.
+
+**Consequences.** Blocker failures contribute four times the loss and gradient
+of a success without changing the architecture's inference format, saved
+checksum behavior, or safety boundary. Tests cover weighted loss/gradient
+scaling, invalid weights, weighted learning reports, and engine promotion.

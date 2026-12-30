@@ -1,8 +1,8 @@
 # Hardware Findings
 
-**Status:** six observed findings (HF-0001–HF-0006). HF-0001–HF-0003 and
-HF-0005 are from Samsung Galaxy A06 lab devices; HF-0004 is a read-only ADB
-observation of a second Samsung model (Galaxy A05). Every other device-dependent
+**Status:** seven observed findings (HF-0001–HF-0007). HF-0001–HF-0003 and
+HF-0005–HF-0007 are from Samsung Galaxy A06 lab devices; HF-0004 is a read-only
+ADB observation of a second Samsung model (Galaxy A05). Every other device-dependent
 claim remains a hypothesis.
 
 Every real-device run produces a finding, even a boring one. Findings feed the
@@ -368,4 +368,35 @@ notes: >
   was done with explicit operator consent through Zadig; the original Samsung
   driver can be restored from Device Manager (uninstall device, rescan) or the
   Samsung driver installer. Serials and PnP instance IDs scrubbed; lab ID only.
+```
+| HF-0007 | 2026-12-30 | Samsung Galaxy A06 (lab ID a06-lab2, SM-A065F) | host + capability | On Windows, the v0.3.16 elevated WinUSB repair completed (`driver_repair_result.json` `ok: true`, composite `USB\VID_04E8&PID_685D` bound to WinUSB). The gated real phase then reached `samsung_wipe` and was refused with exit 1 and `ERASE_USERDATA_UNSUPPORTED` (NACK `FF FF FF FF 00 00 00 00` on `0x64/0x07`), confirming HF-0006 on firmware `A065FXXS7BYJ1`. | observed |
+
+```yaml
+id: HF-0007
+date: 2026-12-30
+status: observed
+category: host-capability
+device:
+  model: Samsung Galaxy A06 (SM-A065F)
+  firmware_build: A065FXXS7BYJ1
+host:
+  os: Windows 11
+  repair_result: "<state-dir>/flash/driver_repair_result.json ok: true"
+commands:
+  - cmd: cairn workbench real flash approval
+    expected: WinUSB bound; gated wipe proceeds
+    observed: "driver repair ok; samsung_wipe exit 1 ERASE_USERDATA_UNSUPPORTED"
+result:
+  max_verification_level: V0
+  writes_performed: none
+  artifacts: []
+safety_impact: >
+  Confirms the Windows driver repair path works on this host and isolates the
+  remaining real-flash blocker to HF-0006 firmware capability. No write was
+  performed; FRP and account checks were not bypassed.
+source_refs: [HF-0006, ADR-064, ADR-065]
+notes: >
+  Observed on a freshly connected A06 in Download Mode after operator UAC
+  confirmation. The workbench now refuses the known command before transport
+  and shows the cited recovery route. Serials and PnP instance IDs scrubbed.
 ```

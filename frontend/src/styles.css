@@ -3950,3 +3950,152 @@ select.input {
   gap: 10px;
   flex-wrap: wrap;
 }
+
+/* Cairn mind and cited remedy cards */
+.mind-card {
+  margin-top: 14px;
+  padding: 14px;
+  border: 1px solid rgba(96, 165, 250, 0.28);
+  border-radius: var(--radius-sm);
+  background: linear-gradient(160deg, rgba(56, 189, 248, 0.08), rgba(15, 22, 36, 0.6));
+  display: grid;
+  gap: 10px;
+}
+
+.mind-card-head,
+.learning-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mind-card-head strong {
+  flex: 1;
+}
+
+.mind-verdict {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  background: var(--neutral-bg);
+  color: var(--neutral);
+}
+
+.mind-verdict-blocked {
+  background: var(--bad-bg);
+  color: var(--bad);
+}
+
+.mind-verdict-completed {
+  background: var(--good-bg);
+  color: var(--good);
+}
+
+.mind-verdict-acting,
+.mind-verdict-thinking {
+  background: var(--info-bg);
+  color: var(--info);
+}
+
+.mind-goal {
+  margin: 0;
+  color: var(--text-soft);
+  font-size: 13px;
+}
+
+.mind-stats {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.mind-stats div {
+  min-width: 0;
+}
+
+.mind-stats dt {
+  color: var(--muted);
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.mind-stats dd {
+  margin: 2px 0 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.mind-blocker,
+.mind-next,
+.remedy-box {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: rgba(7, 10, 18, 0.45);
+  font-size: 12px;
+  display: grid;
+  gap: 6px;
+}
+
+.mind-blocker {
+  border-color: rgba(248, 113, 113, 0.35);
+  background: var(--bad-bg);
+}
+
+.mind-blocker strong {
+  color: var(--bad);
+  font-family: var(--font-mono);
+}
+
+.mind-blocker p,
+.mind-next p,
+.remedy-box p {
+  margin: 0;
+  color: var(--text-soft);
+}
+
+.mind-blocker span,
+.mind-next span,
+.remedy-citations {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.mind-next strong,
+.remedy-box strong {
+  color: var(--text);
+}
+
+.mind-next ol,
+.remedy-box ol {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 4px;
+  color: var(--text-soft);
+}
+
+.mind-reflection {
+  margin: 0;
+  padding-left: 10px;
+  border-left: 2px solid rgba(96, 165, 250, 0.4);
+  color: var(--text-soft);
+  font-size: 12px;
+  font-style: italic;
+}
+
+.mind-boundary {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.remedy-box {
+  margin-top: 8px;
+  border-color: rgba(251, 191, 36, 0.32);
+  background: var(--warn-bg);
+}

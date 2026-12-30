@@ -32,7 +32,12 @@ from cairn.evolve.features import (
 )
 
 FEATURE_DIM = 128
-DEFAULT_HIDDEN = (48, 48, 24)
+# Higher-capacity residual GELU stack (~41.7k parameters at the pinned feature
+# width) with priority sample weighting for blocker failures (ADR-066).
+DEFAULT_HIDDEN = (64, 64, 32)
+SAMPLE_WEIGHT_SUCCESS = 1.0
+SAMPLE_WEIGHT_FAILURE = 2.0
+SAMPLE_WEIGHT_BLOCKER = 4.0
 
 
 def _token_features(token: str) -> tuple[tuple[int, float], tuple[int, float]]:
@@ -124,6 +129,25 @@ def extract_features(
     return vector
 
 
+def sample_weights_for_rows(rows: Sequence[Mapping[str, Any]]) -> list[float]:
+    """Priority weights: blocker failures get the most gradient attention."""
+    weights: list[float] = []
+    for row in rows:
+        if row.get("outcome") == "success":
+            weights.append(SAMPLE_WEIGHT_SUCCESS)
+            continue
+        errors = row.get("errors")
+        blocker = ""
+        if isinstance(errors, Mapping):
+            reason = errors.get("reason") or errors.get("error")
+            if isinstance(reason, str):
+                blocker = reason
+        elif isinstance(errors, str):
+            blocker = errors
+        weights.append(SAMPLE_WEIGHT_BLOCKER if blocker.strip() else SAMPLE_WEIGHT_FAILURE)
+    return weights
+
+
 def rows_to_dataset(
     rows: Sequence[Mapping[str, Any]], *, extra_tokens: Sequence[str] | None = None
 ) -> tuple[list[list[float]], list[list[float]]]:
@@ -177,6 +201,8 @@ class LearningReport:
     loss_end: float | None = None
     candidate_saved: bool = False
     derived_features: list[str] | None = None
+    weighted_samples: int = 0
+    max_sample_weight: float = 1.0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -197,6 +223,8 @@ class LearningReport:
             "loss_end": self.loss_end,
             "candidate_saved": self.candidate_saved,
             "derived_features": list(self.derived_features or []),
+            "weighted_samples": self.weighted_samples,
+            "max_sample_weight": self.max_sample_weight,
         }
 
 
@@ -299,6 +327,9 @@ class LearningEngine:
             with contextlib.suppress(OSError):
                 save_feature_spec(derived_tokens, model_path.with_name("features.json"))
         xs, ys = rows_to_dataset(train_rows, extra_tokens=derived_tokens)
+        sample_weights = sample_weights_for_rows(train_rows)
+        weighted_samples = sum(1 for weight in sample_weights if weight > SAMPLE_WEIGHT_SUCCESS)
+        max_sample_weight = max(sample_weights, default=1.0)
         result = LearningReport(
             promoted=False,
             reason="no training data",
@@ -309,6 +340,8 @@ class LearningEngine:
             training_samples=len(xs),
             epochs=epochs,
             derived_features=derived_tokens,
+            weighted_samples=weighted_samples,
+            max_sample_weight=max_sample_weight,
         )
         if not xs:
             return result
@@ -337,6 +370,7 @@ class LearningEngine:
             patience=self.early_stopping_patience,
             lr_schedule="cosine",
             warmup_epochs=2,
+            sample_weights=sample_weights,
         )
         val_xs, val_ys = rows_to_dataset(holdout, extra_tokens=derived_tokens)
         real_labels = [label[0] for label in val_ys]
@@ -371,6 +405,13 @@ class LearningEngine:
                 "last_promoted": decision.promoted,
                 "last_reason": decision.reason,
                 "derived_features": list(derived_tokens),
+                "sample_weight_policy": {
+                    "success": SAMPLE_WEIGHT_SUCCESS,
+                    "failure": SAMPLE_WEIGHT_FAILURE,
+                    "blocker_failure": SAMPLE_WEIGHT_BLOCKER,
+                },
+                "last_weighted_samples": weighted_samples,
+                "last_max_sample_weight": max_sample_weight,
             }
         )
         self.model.metadata = metadata
@@ -399,6 +440,8 @@ class LearningEngine:
             loss_end=round(losses[-1], 6) if losses else None,
             candidate_saved=candidate_saved,
             derived_features=derived_tokens,
+            weighted_samples=weighted_samples,
+            max_sample_weight=max_sample_weight,
         )
 
     def predict_success(self, facts: Mapping[str, Any]) -> float:

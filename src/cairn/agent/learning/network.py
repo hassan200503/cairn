@@ -390,17 +390,22 @@ class MLP:
         targets: list[float],
         *,
         learning_rate: float | None = None,
+        sample_weight: float = 1.0,
     ) -> float:
         if len(targets) != self.layer_sizes[-1]:
             raise ValueError("target size does not match the output layer")
+        if not math.isfinite(sample_weight) or sample_weight < 0:
+            raise ValueError("sample_weight must be finite and non-negative")
         lr = self.learning_rate if learning_rate is None else learning_rate
         activations, _pre_activations, cache = self._forward_cache(
             inputs, training=True, dropout_rng=self._rng
         )
         output = activations[-1]
         grad_w, grad_b, grad_gamma, grad_beta = self._backprop(activations, targets, cache)
+        if sample_weight != 1.0:
+            self._scale_grads(grad_w, grad_b, grad_gamma, grad_beta, sample_weight)
         scale = self._clip(grad_w, grad_b, grad_gamma, grad_beta)
-        loss = 0.5 * sum((output[i] - targets[i]) ** 2 for i in range(len(output)))
+        loss = sample_weight * 0.5 * sum((output[i] - targets[i]) ** 2 for i in range(len(output)))
         if self.optimizer == "adam":
             self._step += 1
             for layer_index in range(len(self.weights)):
@@ -479,6 +484,28 @@ class MLP:
                         )
         return loss
 
+    @staticmethod
+    def _scale_grads(
+        grad_w: list[list[list[float]]],
+        grad_b: list[list[float]],
+        grad_gamma: list[list[float]],
+        grad_beta: list[list[float]],
+        weight: float,
+    ) -> None:
+        for weight_layer in grad_w:
+            for row in weight_layer:
+                for index in range(len(row)):
+                    row[index] *= weight
+        for bias_layer in grad_b:
+            for index in range(len(bias_layer)):
+                bias_layer[index] *= weight
+        for layer in grad_gamma:
+            for index in range(len(layer)):
+                layer[index] *= weight
+        for layer in grad_beta:
+            for index in range(len(layer)):
+                layer[index] *= weight
+
     def _epoch_lr(
         self,
         epoch: int,
@@ -510,9 +537,15 @@ class MLP:
         min_delta: float = 1e-7,
         lr_schedule: str = "constant",
         warmup_epochs: int = 0,
+        sample_weights: Sequence[float] | None = None,
     ) -> list[float]:
         if len(xs) != len(ys):
             raise ValueError("xs and ys must have the same length")
+        if sample_weights is not None and len(sample_weights) != len(xs):
+            raise ValueError("sample_weights must have the same length as xs")
+        weights = [1.0] * len(xs) if sample_weights is None else [float(w) for w in sample_weights]
+        if any(not math.isfinite(weight) or weight < 0 for weight in weights):
+            raise ValueError("sample_weights must be finite and non-negative")
         if epochs < 1:
             raise ValueError("epochs must be positive")
         if not (0.0 < lr_decay <= 1.0):
@@ -534,11 +567,17 @@ class MLP:
                 rng.shuffle(order)
             epoch_lr = self._epoch_lr(epoch, epochs, base_lr, lr_decay, lr_schedule, warmup_epochs)
             epoch_loss = 0.0
+            weight_total = 0.0
             for index in order:
+                weight = weights[index]
                 epoch_loss += self.train_one(
-                    list(xs[index]), list(ys[index]), learning_rate=epoch_lr
+                    list(xs[index]),
+                    list(ys[index]),
+                    learning_rate=epoch_lr,
+                    sample_weight=weight,
                 )
-            mean_loss = epoch_loss / max(1, len(xs))
+                weight_total += weight
+            mean_loss = epoch_loss / max(1e-12, weight_total)
             losses.append(mean_loss)
             if patience is not None:
                 if mean_loss < best_loss - min_delta:

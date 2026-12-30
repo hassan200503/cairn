@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from cairn.agent.mind import CairnMind
 from cairn.agent.providers.base import Completion, Message, Provider, ProviderError
 from cairn.agent.tools import ToolRegistry
 
@@ -93,6 +94,7 @@ class AgentLoop:
         trace_path: Path | None = None,
         cancel_check: Callable[[], bool] | None = None,
         on_event: Callable[[dict[str, Any]], None] | None = None,
+        mind: CairnMind | None = None,
     ) -> None:
         self.provider = provider
         self.tools = tools
@@ -100,6 +102,7 @@ class AgentLoop:
         self.trace_path = trace_path
         self.cancel_check = cancel_check or (lambda: False)
         self.on_event = on_event
+        self.mind = mind
 
     def run(
         self,
@@ -150,6 +153,10 @@ class AgentLoop:
             if time.monotonic() - started > self.limits.max_time_s:
                 stopped_reason = "time_budget_exhausted"
                 break
+            if self.mind is not None and step > 1 and self.mind.has_observations():
+                # Feed the deterministic self-observation back to the model so it can
+                # see its own actions and blockers while the work is in progress.
+                messages.append(Message(role="user", content=self.mind.observation_message()))
             try:
                 completion: Completion = self.provider.complete(
                     messages,
@@ -348,6 +355,10 @@ class AgentLoop:
         return outcome
 
     def _emit(self, event: dict[str, Any]) -> None:
+        if self.mind is not None:
+            kind = str(event.get("type") or "activity")
+            payload = {key: value for key, value in event.items() if key != "type"}
+            self.mind.observe(kind, payload)
         if self.on_event is not None:
             with contextlib.suppress(Exception):
                 self.on_event(event)

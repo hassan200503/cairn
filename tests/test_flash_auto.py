@@ -147,10 +147,21 @@ def test_profile_preflight_accepts_matching_plan_pit_and_token(monkeypatch, tmp_
     profile = profile_from_mapping(_profile_payload(tmp_path))
     result = evaluate_profile(profile)
     assert result["simulation_ready"] is True
-    assert result["real_ready"] is True
+    # HF-0006: this exact model/firmware NACKs Download-Mode erase-userdata, so
+    # the preflight keeps the simulation path but blocks the real phase with a
+    # cited recovery playbook instead of repeating a doomed command.
+    assert result["real_ready"] is False
     assert result["approval_state"] == "TRUE"
     assert result["consent_sentence"] == CONSENT
-    assert result["blocking"] == []
+    blocker = result["capability_blocker"]
+    assert isinstance(blocker, dict)
+    assert blocker["code"] == "ERASE_USERDATA_UNSUPPORTED"
+    assert blocker["citation"] == "HF-0006"
+    remedy = result["remedy"]
+    assert isinstance(remedy, dict)
+    assert remedy["code"] == "ERASE_USERDATA_UNSUPPORTED"
+    assert remedy["citations"] == ["HF-0006"]
+    assert any("capability:ERASE_USERDATA_UNSUPPORTED" in str(item) for item in result["blocking"])
     assert result["plan_model"] == "A065F"
 
     mismatched = profile_from_mapping({**_profile_payload(tmp_path), "device_model": "A066B"})
@@ -917,7 +928,8 @@ def test_real_profile_phase_blocks_before_transport_when_driver_fails(
     assert status == 200
     assert real["real_succeeded"] is False  # type: ignore[index]
     assert real["mode"] == "blocked"  # type: ignore[index]
-    assert "Samsung USB driver precondition failed" in str(real.get("final"))
+    assert "WinUSB" in str(real.get("final"))
+    assert "HF-0005" in str(real.get("final"))
     assert real_calls == []
 
 

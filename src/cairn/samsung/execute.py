@@ -773,8 +773,8 @@ def wipe_samsung(
         )
         journal.append(JournalKind.ABORTED, {"reason": "erase-userdata not confirmed"})
         raise SamsungRefused(
-            f"heimdall erase-userdata was not confirmed by the device (exit "
-            f"{result.exit_code}, {diagnosis.code}): {result.output.strip()[-500:]}; "
+            f"heimdall erase-userdata was not confirmed by the device "
+            f"(exit {result.exit_code}, {diagnosis.code}: {diagnosis.summary}); "
             f"next: {diagnosis.remediation}"
         )
     journal.append(

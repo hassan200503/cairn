@@ -25,6 +25,7 @@ from cairn.samsung.approval import (
     samsung_approval_inputs,
     verify_samsung_approval,
 )
+from cairn.samsung.capabilities import CapabilityMemory
 from cairn.samsung.heimdall import HeimdallTool
 from cairn.samsung.pit import parse_pit_text
 from cairn.samsung.plan import (
@@ -241,7 +242,7 @@ def _check(checks: list[dict[str, object]], name: str, ok: bool, detail: str) ->
     checks.append({"name": name, "ok": ok, "detail": detail})
 
 
-def evaluate_profile(profile: FlashProfile) -> dict[str, object]:
+def evaluate_profile(profile: FlashProfile, *, state_dir: Path | None = None) -> dict[str, object]:
     """Validate the profile's inputs read-only and return its readiness.
 
     This function never writes and never touches a device transport. It parses
@@ -406,9 +407,28 @@ def evaluate_profile(profile: FlashProfile) -> dict[str, object]:
         )
 
     simulation_ready = all(bool(item["ok"]) for item in checks)
+    blocking = [str(item["name"]) + ": " + str(item["detail"]) for item in checks if not item["ok"]]
+    capability_blocker: dict[str, object] | None = None
+    if plan is not None:
+        capability_blocker = CapabilityMemory(state_dir).blocker_for(
+            model=plan.model,
+            pda_version=plan.pda_version,
+            operation=profile.operation,
+        )
+        if capability_blocker is not None:
+            remedy = capability_blocker.get("remedy")
+            title = remedy.get("title") if isinstance(remedy, Mapping) else "use the cited remedy"
+            citations = capability_blocker.get("citation") or "UNKNOWN"
+            blocking.append(
+                f"capability:{capability_blocker.get('code')}: "
+                f"{capability_blocker.get('summary')} {title} "
+                f"(citations: {citations})"
+            )
     return {
         "simulation_ready": simulation_ready,
-        "real_ready": simulation_ready,
+        "real_ready": simulation_ready and capability_blocker is None,
+        "capability_blocker": capability_blocker,
+        "remedy": (capability_blocker.get("remedy") if capability_blocker is not None else None),
         "operation": profile.operation,
         "platform": profile.platform,
         "plan_model": plan.model if plan is not None else None,
@@ -422,7 +442,5 @@ def evaluate_profile(profile: FlashProfile) -> dict[str, object]:
         "approval_state": approval_state,
         "approval_reasons": approval_reasons,
         "checks": checks,
-        "blocking": [
-            str(item["name"]) + ": " + str(item["detail"]) for item in checks if not item["ok"]
-        ],
+        "blocking": blocking,
     }

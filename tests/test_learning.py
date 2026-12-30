@@ -216,6 +216,25 @@ def test_advanced_mlp_gelu_layernorm_residual_learns_xor(tmp_path: Path) -> None
     assert loaded.predict([0.0, 1.0]) == model.predict([0.0, 1.0])
 
 
+def test_mlp_sample_weight_scales_loss_and_gradient() -> None:
+    base = MLP([2, 4, 1], seed=7, learning_rate=0.01, activation="silu")
+    weighted = MLP([2, 4, 1], seed=7, learning_rate=0.01, activation="silu")
+    plain_loss = base.train_one([0.5, 1.0], [1.0], sample_weight=1.0)
+    weighted_loss = weighted.train_one([0.5, 1.0], [1.0], sample_weight=4.0)
+    assert weighted_loss == pytest.approx(plain_loss * 4.0)
+    base_delta = abs(base.weights[0][0][0] - weighted.weights[0][0][0])
+    assert base_delta > 0
+    with pytest.raises(ValueError, match="sample_weight"):
+        base.train_one([0.5, 1.0], [1.0], sample_weight=-1.0)
+    with pytest.raises(ValueError, match="sample_weights"):
+        base.train(
+            [[0.5, 1.0]],
+            [[1.0]],
+            epochs=1,
+            sample_weights=[2.0, 3.0],
+        )
+
+
 def test_advanced_mlp_silu_and_weight_decay_train() -> None:
     xs = [[0.0, 1.0], [1.0, 0.0], [1.0, 1.0], [0.0, 0.0]]
     ys = [[1.0], [1.0], [0.0], [0.0]]

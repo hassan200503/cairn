@@ -13,6 +13,7 @@ every real write, and every result is labelled with a verification level.
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -21,6 +22,7 @@ from typing import Any
 from cairn.agent.learning.engine import LearningEngine, LearningReport
 from cairn.agent.learning.experience import ExperienceStore
 from cairn.agent.loop import AgentResult, AgentTraceEntry
+from cairn.agent.mind import CairnMind
 
 Emit = Callable[[str, dict[str, Any]], None]
 Progress = Callable[[int, str], None]
@@ -230,6 +232,7 @@ class FlashFlow:
         strategy: str = "flash_flow",
         device_class: str | None = None,
         required_tool: str | None = None,
+        mind: CairnMind | None = None,
     ) -> None:
         self.run_agent = run_agent
         self.real_runner = real_runner
@@ -245,8 +248,13 @@ class FlashFlow:
         self.strategy = strategy
         self.device_class = device_class
         self.required_tool = required_tool
+        self.mind = mind if mind is not None else CairnMind()
 
     def _event(self, kind: str, payload: dict[str, Any]) -> None:
+        if self.mind is not None:
+            # Self-observation is diagnostic and must never break a safety path.
+            with contextlib.suppress(Exception):
+                self.mind.observe(kind, payload)
         try:
             self.emit(kind, payload)
         except Exception:
@@ -298,7 +306,8 @@ class FlashFlow:
                 assessment = self.learning_engine.assess(facts)
             except Exception:
                 assessment = {"model_loaded": False}
-        return {"cases": cases, "assessment": assessment}
+        mind_block = self.mind.prompt_block() if self.mind is not None else ""
+        return {"cases": cases, "assessment": assessment, "mind": mind_block}
 
     @staticmethod
     def _prompt(
@@ -334,6 +343,10 @@ class FlashFlow:
                 f"{assessment.get('success_probability')} "
                 f"(weights {str(assessment.get('weights_sha256', ''))[:12]})."
             )
+        mind = memory.get("mind")
+        if isinstance(mind, str) and mind.strip():
+            lines.append("")
+            lines.append(mind.strip())
         lines.append(
             "You must finish with a successful simulated execute or samsung_execute tool result. "
             "Real writes are disabled in this phase. Report a verification level with every claim."
@@ -474,6 +487,25 @@ class FlashFlow:
                     ],
                     stopped_reason="deterministic_fallback",
                 )
+            if self.mind is not None:
+                # Observe the tool evidence even when a custom run_agent is used
+                # without the agent loop's live events.
+                for entry in result.trace:
+                    if entry.kind != "tool":
+                        continue
+                    payload = entry.payload
+                    raw_result = payload.get("result")
+                    status_value = int(payload.get("status", 0) or 0)
+                    self.mind.observe(
+                        "tool_finished",
+                        {
+                            "name": str(payload.get("name", "")),
+                            "step": entry.step,
+                            "status": status_value,
+                            "ok": status_value < 400,
+                            "result": raw_result if isinstance(raw_result, Mapping) else {},
+                        },
+                    )
             last_final = result.final_text
             last_trace = [
                 {"step": entry.step, "kind": entry.kind, "payload": entry.payload}
@@ -492,6 +524,8 @@ class FlashFlow:
             attempts.append(record)
             observed_facts = dict(facts)
             observed_facts["attempt"] = attempt
+            if self.mind is not None:
+                observed_facts.update(self.mind.learning_facts())
             outcome_name = "success" if outcome.success else "failure"
 
             report_payload = self._learning(

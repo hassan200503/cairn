@@ -6,6 +6,49 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.17] - 2026-12-30
+
+### Fixed
+
+- Known firmware and host blockers now resolve to cited playbooks. The A06
+  firmware `A065FXXS7BYJ1` `ERASE_USERDATA_UNSUPPORTED` NACK (HF-0006) is a
+  non-retryable blocker: `flash_auto` preflight reports `capability_blocker` and
+  `remedy` and disables the real Approve path while keeping the simulation path,
+  and the real `samsung_wipe` service refuses known capability blockers before
+  constructing the transport. Real refusals record a per-state observation in
+  `<state-dir>/samsung/capabilities.json` (ADR-065).
+- The real wipe error no longer includes the raw Heimdall log tail; it reports a
+  clean code, summary, and cited next step (HF-0006, HF-0007).
+- The Windows host confirmation of the signed WinUSB repair is recorded with
+  HF-0007; KU-039 is resolved.
+
+### Added
+
+- `cairn.core.playbooks` with cited remedies for `ERASE_USERDATA_UNSUPPORTED`
+  (HF-0006), `TRANSFER_BUDGET_EXCEEDED` (HF-0003), the Samsung Windows driver
+  precondition (HF-0005), missing Samsung Download-Mode presence, and
+  `PROVIDER_UNAVAILABLE` (ADR-060); unknown failures remain `UNKNOWN`.
+- `cairn.samsung.capabilities` with the HF-0006 capability blocker and atomic
+  `CapabilityMemory` (ADR-065).
+- `cairn.agent.mind.CairnMind`, an advisory self-observation layer with bounded
+  working memory, blocker resolution, `mind_state` events, prompt self-state
+  injection in `AgentLoop` and `FlashFlow`, and learning-fact merging (ADR-066).
+  The workbench adds a Cairn Mind card, hides `mind_state` from the main feed,
+  and shows cited preflight and final resolution steps.
+- `MLP` sample weighting and a larger residual layer-normalised GELU stack
+  `(64, 64, 32)` (about 18.5k parameters) with priority weights 1.0 success /
+  2.0 failure / 4.0 blocker; reports and metadata expose weighted sample counts
+  and the weight policy (ADR-067).
+
+### Tests
+
+- Added `tests/test_mind.py` (playbooks, mind observation and unknown failures,
+  self-model and learning facts, capability memory, agent-loop prompt
+  injection, FlashFlow prompt integration, service refusal before transport),
+  weighted-loss tests in `tests/test_learning.py`, and updated the A065F
+  preflight and driver-blocked flash-flow assertions in `tests/test_flash_auto.py`.
+- Full suite: 960 passed, 7 skipped. Frontend production build passes.
+
 ## [0.3.16] - 2026-12-29
 
 ### Fixed

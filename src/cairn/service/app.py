@@ -116,6 +116,7 @@ from cairn.samsung.approval import (
     validate_samsung_issue_context,
     verify_samsung_approval,
 )
+from cairn.samsung.capabilities import CapabilityMemory
 from cairn.samsung.driver import (
     DriverRepairError,
     check_download_driver,
@@ -1894,6 +1895,22 @@ def _samsung_wipe(
                 f"{active.confirmation_phrase}",
                 status=400,
             )
+    state_dir = artifacts.state_dir if artifacts is not None else plan_path.parent
+    if real:
+        capability = CapabilityMemory(state_dir).blocker_for(
+            model=plan.model,
+            pda_version=plan.pda_version,
+            operation="erase-userdata",
+        )
+        if capability is not None:
+            remedy = capability.get("remedy")
+            title = remedy.get("title") if isinstance(remedy, Mapping) else "use the remedy"
+            citations = capability.get("citation") or "UNKNOWN"
+            raise ServiceError(
+                f"capability:{capability.get('code')}: {capability.get('summary')} "
+                f"Next: {title} (citations: {citations}). Do not retry the same command.",
+                status=409,
+            )
     tool = _samsung_tool(body, required=real)
     if real:
         assert tool is not None
@@ -1916,7 +1933,6 @@ def _samsung_wipe(
             key = load_approval_key(key_path)
         except ApprovalError as exc:
             raise ServiceError(str(exc), status=400) from exc
-    state_dir = artifacts.state_dir if artifacts is not None else plan_path.parent
     journal = _opt_path(body, "journal") or (
         state_dir
         / "samsung-journals"
@@ -1984,7 +2000,16 @@ def _samsung_wipe(
             approval_key=key,
         )
     except SamsungRefused as exc:
-        raise ServiceError(str(exc), status=409) from exc
+        message = str(exc)
+        if real and "ERASE_USERDATA_UNSUPPORTED" in message:
+            CapabilityMemory(state_dir).record(
+                model=plan.model,
+                pda_version=plan.pda_version,
+                operation="erase-userdata",
+                code="ERASE_USERDATA_UNSUPPORTED",
+                citation="HF-0006",
+            )
+        raise ServiceError(message, status=409) from exc
     except (ToolError, VerificationError, ProtocolError, ValueError) as exc:
         raise ServiceError(str(exc), status=400) from exc
     return {
@@ -2262,7 +2287,7 @@ def _flash_auto(
     active = policy if policy is not None else RealExecutionPolicy.from_env()
     preflight: dict[str, object] | None = None
     if profile is not None:
-        preflight = evaluate_profile(profile)
+        preflight = evaluate_profile(profile, state_dir=_state_dir_for(artifacts))
         preflight["policy_enabled"] = active.enabled
         preflight["confirmation_phrase"] = active.confirmation_phrase
         preflight["real_ready"] = bool(preflight.get("real_ready")) and active.enabled
@@ -2445,6 +2470,7 @@ def _flash_flow(
     from cairn.agent.learning.engine import LearningEngine
     from cairn.agent.learning.experience import ExperienceStore
     from cairn.agent.loop import AgentLimits, AgentLoop
+    from cairn.agent.mind import CairnMind
     from cairn.agent.providers import create_provider
     from cairn.agent.tools import build_tools
 
@@ -2563,7 +2589,13 @@ def _flash_flow(
         }
     )
 
+    mind = CairnMind(on_change=lambda snapshot: report_event("mind_state", snapshot))
+
     def emit(kind: str, payload: dict[str, Any]) -> None:
+        report_event(kind, payload)
+
+    def publish(kind: str, payload: dict[str, Any]) -> None:
+        mind.observe(kind, payload)
         report_event(kind, payload)
 
     def progress(percent: int, message: str) -> None:
@@ -2608,6 +2640,7 @@ def _flash_flow(
             limits=AgentLimits(max_steps=max_steps, max_time_s=max_time_s),
             cancel_check=cancel_requested,
             on_event=on_activity,
+            mind=mind,
         )
         return loop.run(prompt, context=context)
 
@@ -2623,7 +2656,7 @@ def _flash_flow(
         context = dict(attempt_context)
         context["platform"] = platform_label
         attempt_number = int(context.get("flash_attempt", 1) or 1)
-        report_event(
+        publish(
             "tool_started",
             {
                 "step": 1,
@@ -2672,7 +2705,7 @@ def _flash_flow(
                 summary[str(key)] = value if not isinstance(value, str) else value[:500]
             else:
                 summary[str(key)] = json.dumps(value, ensure_ascii=False, default=str)[:500]
-        report_event(
+        publish(
             "tool_finished",
             {
                 "step": 1,
@@ -2740,7 +2773,7 @@ def _flash_flow(
             "verification_level": "V0",
         }
         real_stage_event(1, "Real flash approved; starting the gated write")
-        report_event(
+        publish(
             "flash_phase",
             {**display, "label": "Checking Samsung USB driver"},
         )
@@ -2759,7 +2792,7 @@ def _flash_flow(
                 "driver": driver,
             }
         repaired = driver.get("already_winusb") is not True
-        report_event(
+        publish(
             "flash_phase",
             {
                 **display,
@@ -2774,7 +2807,7 @@ def _flash_flow(
         context = dict(real_context)
         context["platform"] = platform_label
         tools = build_tools(context)
-        report_event(
+        publish(
             "tool_started",
             {
                 "step": 1,
@@ -2819,7 +2852,7 @@ def _flash_flow(
                 summary[str(key)] = value if not isinstance(value, str) else value[:500]
             else:
                 summary[str(key)] = json.dumps(value, ensure_ascii=False, default=str)[:500]
-        report_event(
+        publish(
             "tool_finished",
             {
                 "step": 1,
@@ -2880,6 +2913,7 @@ def _flash_flow(
             limits=AgentLimits(max_steps=max_steps, max_time_s=max_time_s),
             cancel_check=cancel_requested,
             on_event=on_real_activity,
+            mind=mind,
         )
         if required_tool == "samsung_wipe":
             tool_instruction = (
@@ -2974,6 +3008,7 @@ def _flash_flow(
         emit=emit,
         progress=progress,
         cancel_check=cancel_requested,
+        mind=mind,
         strategy="samsung" if platform_label == "samsung" else "fastboot",
         device_class=(
             device_facts.get("device_class")
@@ -3021,15 +3056,30 @@ def _flash_flow(
         mode = "simulation"
     else:
         mode = "blocked"
+    mind_snapshot = mind.snapshot()
+    resolution = mind_snapshot.get("next_action")
     final_text = result.final
     if not final_text:
         if result.real_succeeded:
             final_text = "Real phase completed through the gated transport (V0)."
         elif result.real_attempted and result.real_error:
             final_text = f"Real phase blocked: {result.real_error}"
+    if result.real_attempted and not result.real_succeeded and mind.active_blocker is not None:
+        blocker = mind.active_blocker
+        citations = ", ".join(str(item) for item in blocker.get("citations", []))
+        if isinstance(resolution, Mapping):
+            final_text = (
+                f"Real phase blocked: {blocker.get('summary')} "
+                f"Next safe action: {resolution.get('title')} "
+                f"(citations: {citations})."
+            )
+        else:
+            final_text = f"Real phase blocked: {blocker.get('summary')} (citations: {citations})."
     payload = result.to_dict() | {
         "mode": mode,
         "final": final_text,
+        "mind": mind_snapshot,
+        "resolution": resolution,
         "model": config.model,
         "provider": config.provider,
         "advisory_only": True,

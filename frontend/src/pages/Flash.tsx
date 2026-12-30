@@ -11,7 +11,9 @@ import type {
   FlashAutoResult,
   Job,
   JobStreamEvent,
+  MindSnapshot,
   PolicyInfo,
+  ResolutionInfo,
   SamsungDetection,
 } from "../types";
 
@@ -44,6 +46,8 @@ interface LearningInfo {
   weightsSha256: string;
   lossStart: number | null;
   lossEnd: number | null;
+  maxSampleWeight: number;
+  weightedSamples: number;
 }
 
 const TERMINAL_KINDS = new Set(["finished", "failed", "cancelled", "done"]);
@@ -113,6 +117,13 @@ function eventText(event: JobStreamEvent): string {
   if (event.kind === "flash_learning") {
     if (data.ok === false) return `Learning update failed: ${safeText(data.error)}`;
     return `Trained on ${safeText(data.training_samples)} samples. Held-out candidate ${safeText(data.candidate_score)} vs baseline ${safeText(data.baseline_score)}. ${safeText(data.reason)}`;
+  }
+  if (event.kind === "mind_state") {
+    const blocker = data.active_blocker as Record<string, unknown> | null | undefined;
+    if (blocker && typeof blocker.code === "string") {
+      return `Self-observation: ${safeText(blocker.code)} — ${safeText(blocker.summary)}`;
+    }
+    return `Self-observation: verdict ${safeText(data.verdict)} (confidence ${safeText(data.confidence)}).`;
   }
   if (event.kind === "flash_real_result") {
     if (data.ok === false) return `Real flash blocked: ${safeText(data.error)}`;
@@ -228,7 +239,8 @@ function derivePhase(phaseInfo: PhaseInfo | null, events: SessionEvent[], state:
 function visibleEvents(events: SessionEvent[]): SessionEvent[] {
   return events.filter(
     (event) =>
-      event.kind === "thinking" ||
+      event.kind !== "mind_state" &&
+      (event.kind === "thinking" ||
       event.kind === "assistant" ||
       event.kind === "tool_started" ||
       event.kind === "tool_finished" ||
@@ -242,9 +254,22 @@ function visibleEvents(events: SessionEvent[]): SessionEvent[] {
       event.kind === "provider_error" ||
       event.kind === "flash_fallback" ||
       event.kind === "flash_learning" ||
-      event.kind === "flash_real_result" ||
-      event.kind === "tool_retry",
+        event.kind === "flash_real_result" ||
+        event.kind === "tool_retry"),
   );
+}
+
+function latestMind(events: SessionEvent[], result: Record<string, unknown> | null): MindSnapshot | null {
+  for (const event of [...events].reverse()) {
+    if (event.kind === "mind_state") return event.data as MindSnapshot;
+  }
+  const payload = result?.mind;
+  return payload && typeof payload === "object" ? (payload as MindSnapshot) : null;
+}
+
+function resolutionFrom(result: Record<string, unknown> | null): ResolutionInfo | null {
+  const payload = result?.resolution;
+  return payload && typeof payload === "object" ? (payload as ResolutionInfo) : null;
 }
 
 function learningFrom(event: JobStreamEvent): LearningInfo | null {
@@ -262,6 +287,8 @@ function learningFrom(event: JobStreamEvent): LearningInfo | null {
     weightsSha256: String(data.weights_sha256 ?? ""),
     lossStart: typeof data.loss_start === "number" ? data.loss_start : null,
     lossEnd: typeof data.loss_end === "number" ? data.loss_end : null,
+    maxSampleWeight: Number(data.max_sample_weight ?? 1),
+    weightedSamples: Number(data.weighted_samples ?? 0),
   };
 }
 
@@ -657,6 +684,7 @@ export function FlashPage() {
     [phaseInfo, events, job?.state],
   );
   const feed = useMemo(() => visibleEvents(events), [events]);
+  const mind = useMemo(() => latestMind(events, job?.result ?? null), [events, job]);
   const progress = job?.progress ?? 0;
   const realStageProgress = useMemo(() => {
     for (const event of [...events].reverse()) {
@@ -1129,6 +1157,31 @@ export function FlashPage() {
                     <p className="real-gate-note">
                       Blocking: {autoPreflight.blocking.join(" | ")}
                     </p>
+                  )}
+                  {autoPreflight.remedy && (
+                    <div className="remedy-box">
+                      <strong>
+                        Next safe action: {safeText(autoPreflight.remedy.title)}
+                      </strong>
+                      {autoPreflight.remedy.summary && (
+                        <p>{safeText(autoPreflight.remedy.summary)}</p>
+                      )}
+                      {autoPreflight.remedy.steps && autoPreflight.remedy.steps.length > 0 && (
+                        <ol>
+                          {autoPreflight.remedy.steps.map((step, index) => (
+                            <li key={index}>{safeText(step)}</li>
+                          ))}
+                        </ol>
+                      )}
+                      <span className="remedy-citations">
+                        {autoPreflight.remedy.retryable === false
+                          ? "Do not retry the same command."
+                          : "Bounded retry is allowed."}
+                        {" "}
+                        Citations:{" "}
+                        {(autoPreflight.remedy.citations ?? ["UNKNOWN"]).join(", ")}
+                      </span>
+                    </div>
                   )}
                 </div>
               )}
@@ -1616,6 +1669,75 @@ export function FlashPage() {
                 </div>
               </dl>
 
+              {mind && (
+                <div className="mind-card">
+                  <div className="mind-card-head">
+                    <span className="card-icon">
+                      <Icon name="brain" size={15} />
+                    </span>
+                    <strong>Cairn mind</strong>
+                    <span className={`mind-verdict mind-verdict-${safeText(mind.verdict ?? "thinking")}`}>
+                      {safeText(mind.verdict ?? "thinking").toUpperCase()}
+                    </span>
+                  </div>
+                  <p className="mind-goal">{safeText(mind.goal || "Reach the operator gate safely.")}</p>
+                  <dl className="mind-stats">
+                    <div>
+                      <dt>Phase</dt>
+                      <dd>{safeText(mind.phase ?? "starting")}</dd>
+                    </div>
+                    <div>
+                      <dt>Confidence</dt>
+                      <dd>{Math.round((mind.confidence ?? 0) * 100)}%</dd>
+                    </div>
+                    <div>
+                      <dt>Observed events</dt>
+                      <dd>{safeText((mind as MindSnapshot & { events_observed?: number }).events_observed ?? "—")}</dd>
+                    </div>
+                    <div>
+                      <dt>Level</dt>
+                      <dd>{safeText(mind.verification_level ?? "V0")}</dd>
+                    </div>
+                  </dl>
+                  {mind.active_blocker && (
+                    <div className="mind-blocker">
+                      <strong>{safeText(mind.active_blocker.code)}</strong>
+                      <p>{safeText(mind.active_blocker.summary)}</p>
+                      <span>
+                        Citations:{" "}
+                        {Array.isArray(mind.active_blocker.citations)
+                          ? mind.active_blocker.citations.join(", ")
+                          : "UNKNOWN"}
+                      </span>
+                    </div>
+                  )}
+                  {mind.next_action && (
+                    <div className="mind-next">
+                      <strong>Next safe action: {safeText(mind.next_action.title)}</strong>
+                      {mind.next_action.steps && mind.next_action.steps.length > 0 && (
+                        <ol>
+                          {mind.next_action.steps.map((step, index) => (
+                            <li key={index}>{safeText(step)}</li>
+                          ))}
+                        </ol>
+                      )}
+                      <span>
+                        {mind.next_action.retryable === false
+                          ? "Do not retry the failed call."
+                          : "One bounded retry is allowed."}{" "}
+                        Citations: {(mind.next_action.citations ?? ["UNKNOWN"]).join(", ")}
+                      </span>
+                    </div>
+                  )}
+                  {mind.reflections && mind.reflections.length > 0 && (
+                    <p className="mind-reflection">{safeText(mind.reflections[mind.reflections.length - 1])}</p>
+                  )}
+                  <p className="mind-boundary">
+                    Advisory only. Deterministic gates still decide every write.
+                  </p>
+                </div>
+              )}
+
               <div className="learning-card">
                 <div className="learning-card-head">
                   <span className="card-icon">
@@ -1671,6 +1793,12 @@ export function FlashPage() {
                         <dt>Weights</dt>
                         <dd className="mono">{learning.weightsSha256.slice(0, 12) || "—"}</dd>
                       </div>
+                      <div>
+                        <dt>Priority samples</dt>
+                        <dd>
+                          {learning.weightedSamples} × {learning.maxSampleWeight.toFixed(1)}
+                        </dd>
+                      </div>
                     </dl>
                     <p className="learning-note">{learning.reason}</p>
                   </>
@@ -1693,6 +1821,28 @@ export function FlashPage() {
                     <span>{job.result.simulated ? "SIMULATED" : "REAL"}</span>
                     {typeof job.result.mode === "string" && <span>{job.result.mode.toUpperCase()}</span>}
                   </div>
+                  {(() => {
+                    const resolution = resolutionFrom(job.result);
+                    if (!resolution || !resolution.title) return null;
+                    return (
+                      <div className="remedy-box">
+                        <strong>Next safe action: {safeText(resolution.title)}</strong>
+                        {resolution.steps && resolution.steps.length > 0 && (
+                          <ol>
+                            {resolution.steps.map((step, index) => (
+                              <li key={index}>{safeText(step)}</li>
+                            ))}
+                          </ol>
+                        )}
+                        <span className="remedy-citations">
+                          {resolution.retryable === false
+                            ? "Do not retry the same command."
+                            : "Bounded retry is allowed."}{" "}
+                          Citations: {(resolution.citations ?? ["UNKNOWN"]).join(", ")}
+                        </span>
+                      </div>
+                    );
+                  })()}
                 </div>
               )}
 
