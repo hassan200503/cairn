@@ -10,15 +10,20 @@ Everything here is verifiable against the repository. If a claim in this file
 cannot be checked from the code, the tests, the fixtures, or a cited source, it
 does not belong here; it belongs in [`KNOWN_UNKNOWNS.md`](KNOWN_UNKNOWNS.md).
 
-**Last updated:** 2026-12-30, after the v0.3.17 slice (cited blocker playbooks with persistent Samsung capability memory, HF-0006 real-device confirmation as HF-0007, the advisory self-observing Cairn Mind layer, and a larger priority-weighted neural network, ADR-065..ADR-067); previous v0.3.16 (the Samsung Windows driver helper now creates and self-signs a catalog for the generated WinUSB INF package because Windows with Code Integrity enforced rejects an unsigned INF with `0xE000022F`, ADR-064); v0.3.15 (the Samsung Windows driver helper now matches only an exact composite hardID WinUSB INF, generates a minimal inbox WinUSB INF when none is installed, always writes its result, and reports UAC/launcher diagnostics; the MLP is now a residual layer-normalised GELU network with cosine annealing and self-built advisory feature predicates, ADR-062/ADR-063; plus v0.3.14 fixed the deterministic Samsung wipe fallback's recursive nested progress reporter, ADR-061; plus v0.3.13 provider timeouts and other model provider failures no longer kill the AI Flash simulation flow; the flow records the failed attempt, gives each model call one request, and falls back to the deterministic simulation rehearsal through the same registered simulation-only tool and gates, with `provider_error` and `flash_fallback` events in the live timeline, ADR-060; plus v0.3.12 fixed UAC driver-repair argument quoting, composite-node SetupAPI probe that no longer selects the Modem child, live percentage ring and three-stage rows inside the DEVICE DETECTED circle, ADR-059; plus v0.3.11 instant deterministic Samsung real start after approval, fast SetupAPI driver probe with one retry and UAC repair, live three-stage progress board, blocker/fix learning memory, ADR-058; plus v0.3.10 one-click Samsung real-write approval dialog and real-enabled installer shortcut, ADR-057; plus v0.3.9 Linux `mypy` guard fix; plus v0.3.8 model-called Windows driver repair behind UAC and portaled real-write confirmation dialog, ADR-056; plus v0.3.7 Samsung Download Mode auto-flash profile, cached read-only detection, single-use simulation grants, typed confirmation dialog, ADR-055; provider connection-test timeout fix); previous release v0.3.6 covered gated real-phase model tool calls and provider connection checks, ADR-053, and read-only grounded Advisor mode, ADR-054; previous update released the NVIDIA NIM provider and locked AI provider admin slice as v0.3.5 (ADR-052, KU-038); earlier update 2026-12-26 after the simulation-first, self-healing flash flow and the warm-started 128-feature neural network slice (ADR-050, ADR-051), released as v0.3.4; earlier update 2026-12-25 after HF-0006 recorded and failure classifier hardened for the erase-userdata NACK: SM-A065F rejects `0x64/0x07` (NAND_ERASE); cairn cannot auto-remove a lock screen on this firmware via Download Mode
+**Last updated:** 2026-12-30, after the v0.3.18 slice (provenance-separated cited real/incident/journal ingestion, a 49-scenario cited critical curriculum, class-balanced deep training via `cairn evolve --deep-train`, and a live advisory training run that saved an unpromoted candidate because only 14 real rows exist, ADR-068); previous v0.3.17 (cited blocker playbooks with persistent Samsung capability memory, HF-0006 real-device confirmation as HF-0007, the advisory self-observing Cairn Mind layer, and a larger priority-weighted neural network, ADR-065..ADR-067); previous v0.3.16 (the Samsung Windows driver helper now creates and self-signs a catalog for the generated WinUSB INF package because Windows with Code Integrity enforced rejects an unsigned INF with `0xE000022F`, ADR-064); v0.3.15 (the Samsung Windows driver helper now matches only an exact composite hardID WinUSB INF, generates a minimal inbox WinUSB INF when none is installed, always writes its result, and reports UAC/launcher diagnostics; the MLP is now a residual layer-normalised GELU network with cosine annealing and self-built advisory feature predicates, ADR-062/ADR-063; plus v0.3.14 fixed the deterministic Samsung wipe fallback's recursive nested progress reporter, ADR-061; plus v0.3.13 provider timeouts and other model provider failures no longer kill the AI Flash simulation flow; the flow records the failed attempt, gives each model call one request, and falls back to the deterministic simulation rehearsal through the same registered simulation-only tool and gates, with `provider_error` and `flash_fallback` events in the live timeline, ADR-060; plus v0.3.12 fixed UAC driver-repair argument quoting, composite-node SetupAPI probe that no longer selects the Modem child, live percentage ring and three-stage rows inside the DEVICE DETECTED circle, ADR-059; plus v0.3.11 instant deterministic Samsung real start after approval, fast SetupAPI driver probe with one retry and UAC repair, live three-stage progress board, blocker/fix learning memory, ADR-058; plus v0.3.10 one-click Samsung real-write approval dialog and real-enabled installer shortcut, ADR-057; plus v0.3.9 Linux `mypy` guard fix; plus v0.3.8 model-called Windows driver repair behind UAC and portaled real-write confirmation dialog, ADR-056; plus v0.3.7 Samsung Download Mode auto-flash profile, cached read-only detection, single-use simulation grants, typed confirmation dialog, ADR-055; provider connection-test timeout fix); previous release v0.3.6 covered gated real-phase model tool calls and provider connection checks, ADR-053, and read-only grounded Advisor mode, ADR-054; previous update released the NVIDIA NIM provider and locked AI provider admin slice as v0.3.5 (ADR-052, KU-038); earlier update 2026-12-26 after the simulation-first, self-healing flash flow and the warm-started 128-feature neural network slice (ADR-050, ADR-051), released as v0.3.4; earlier update 2026-12-25 after HF-0006 recorded and failure classifier hardened for the erase-userdata NACK: SM-A065F rejects `0x64/0x07` (NAND_ERASE); cairn cannot auto-remove a lock screen on this firmware via Download Mode
 (ADR-041), the Samsung transfer-budget / failure-classifier slice (ADR-042),
 the source-cited knowledge-base slice (ADR-043), and the Samsung factory-reset
 (erase-userdata) slice (ADR-044, KU-037).
-The latest release is now v0.3.17 (cited blocker playbooks and persistent
-Samsung capability memory, the advisory self-observing Cairn Mind layer, and
-a larger priority-weighted neural network, ADR-065..ADR-067; HF-0007 confirms
-the Windows WinUSB repair and the HF-0006 firmware NACK, and KU-039 is
-resolved);
+The latest release is now v0.3.18 (provenance-separated cited real-finding,
+incident, real-journal, and 49-scenario curriculum ingestion plus
+`cairn evolve --deep-train` with source weighting and class balance; the live
+run trained 96 samples for 48 epochs, saved an advisory candidate, and kept it
+unpromoted because only 14 real rows exist against the unchanged 30-row gate,
+ADR-068);
+plus v0.3.17 (cited blocker playbooks and persistent Samsung capability
+memory, the advisory self-observing Cairn Mind layer, and a larger
+priority-weighted neural network, ADR-065..ADR-067; HF-0007 confirms the
+Windows WinUSB repair and the HF-0006 firmware NACK, and KU-039 is resolved);
 plus v0.3.16 (the elevated Windows driver helper packages
 the generated WinUSB INF with a version 2.0 catalog, creates or reuses a
 machine code-signing certificate `CN=Cairn WinUSB Driver`, trusts it in
@@ -81,16 +86,23 @@ service/job layer ADR-035, React workbench ADR-036, artifacts ADR-038, Samsung
 approval ADR-039, local real-execution policy ADR-040) remains as recorded below.
 The KU-032 external crypto/safety reviews remain open; real-device use before them
 is the operator's explicit risk decision, not a supported configuration. All
-checks are green after the v0.3.17 slice: 960 passed / 7 skipped, ruff/mypy/format
+checks are green after the v0.3.18 slice: 971 passed / 7 skipped, ruff/mypy/format
 clean, and the frontend production build passes; the mutation harness last
-reported 66/66 killed. v0.3.17 adds cited blocker playbooks and persistent
-Samsung capability memory for HF-0006 (ADR-065), the advisory self-observing
-Cairn Mind layer wired into the agent loop, flash flow, service events, and
-workbench (ADR-066), and a larger priority-weighted residual GELU network
-(ADR-067). The gated real run on the Windows host confirmed the WinUSB repair
-and the HF-0006 firmware NACK (HF-0007); KU-039 is resolved. KU-038 still tracks
-unencrypted at-rest provider keys and the lack of an external security review of
-the admin auth/WebAuthn module.
+reported 66/66 killed. v0.3.18 adds provenance-separated experience ingestion
+from cited hardware findings, documented host incidents, real local journals,
+and a 49-scenario cited curriculum (SR-001..SR-023, HF, ADR), plus class-balanced
+deep training through `cairn evolve --deep-train` and real-phase `FlashFlow`
+recording (ADR-068). The live run ingested 63 rows into the existing 35 simulated
+rows (98 total, 14 real) and trained 48 epochs, but the saved candidate remains
+unpromoted (`not enough data`, 14 real rows below the 30-row floor). v0.3.17
+added cited blocker playbooks and persistent Samsung capability memory for
+HF-0006 (ADR-065), the advisory self-observing Cairn Mind layer wired into the
+agent loop, flash flow, service events, and workbench (ADR-066), and a larger
+priority-weighted residual GELU network (ADR-067). The gated real run on the
+Windows host confirmed the WinUSB repair and the HF-0006 firmware NACK
+(HF-0007); KU-039 is resolved. KU-038 still tracks unencrypted at-rest provider
+keys and the lack of an external security review of the admin auth/WebAuthn
+module.
 
 **How to maintain it:** update this file in the *same commit* as the code change
 it describes. If a slice changes what is implemented, this file changes with it.
@@ -103,7 +115,7 @@ If it gets stale, the next model will trust it and be wrong.
 1. [`STATE.md`](STATE.md) — this file.
 2. [`SPEC_V2.md`](SPEC_V2.md) — the reviewed v2 specification.
 3. [`SAFETY_RULES.md`](SAFETY_RULES.md) — rule IDs, defaults, provenance requirements.
-4. [`DECISIONS.md`](DECISIONS.md) — architecture decision records (ADR-001 … ADR-067).
+4. [`DECISIONS.md`](DECISIONS.md) — architecture decision records (ADR-001 … ADR-068).
 5. [`KNOWN_UNKNOWNS.md`](KNOWN_UNKNOWNS.md) — everything not yet known.
 6. [`EXECUTION_PLAN.md`](EXECUTION_PLAN.md) — workstreams T01…T33.
 7. [`ROADMAP.md`](ROADMAP.md) — milestones M0…M12.
@@ -1640,6 +1652,62 @@ real-flashing configuration while those remain open.
   pasted operator run was on v0.3.16. HF-0006 still blocks Download-Mode factory
   reset on this firmware; the device recovery factory reset is an operator
   action and FRP is never bypassed.
+
+## 11x. Deep training with cited real incidents and critical scenarios (2026-12-30, ADR-068)
+
+- **Provenance store.** `ExperienceStore` migrates nullable `source` and
+  `source_key` columns (unique index on `source_key`), adds idempotent
+  `add_if_new`, and keeps scrubbing facts/errors. Existing rows fall back to
+  `real_flow`/`simulated_flow`; `summary` and `list_outcomes` report source
+  counts. The database stays the local scrubbed store under
+  `<state-dir>/agent/learning/experiences.sqlite3`.
+- **Cited ingestion.** `cairn.agent.learning.ingest` creates real rows only from
+  documented real hardware findings HF-0001..HF-0007 (10 rows), documented host
+  incidents ADR-062/ADR-064 (3 rows), and whitelisted session/diagnosis fields
+  of local real journals (`transport` `heimdall-real` or `fastboot-real`).
+  Simulated journals are ignored; raw tool output, plan/token/binding hashes,
+  and serials are never copied, and provenance keys hash journal filenames.
+  `cairn.agent.learning.curriculum` defines 49 cited scenarios covering
+  SR-001..SR-023 plus HF/ADR lessons; every scenario has explicit citations and
+  is stored `simulated=True`, `source="curriculum"`, so it cannot satisfy the
+  held-out real-sample promotion gate.
+- **Deep training.** `cairn.agent.learning.training.run_deep_training` ingests
+  and trains with source multipliers (real/incident/journal 3x, curriculum
+  1.5x, simulated 1x) and class balancing (`DEEP_FAILURE_CLASS_RATIO = 1.5`),
+  exposing source counts, held-out counts, class balance, and the warm-start
+  flag in reports and metadata. `MLP` metadata now records
+  `MODEL_FORMAT_VERSION` (3) instead of the stale `2`. Training defaults to a
+  fresh class-balanced model because an un-balanced warm-started run on the
+  failure-heavy curriculum collapsed to always-failure (loss 0.034 -> 0.069,
+  probes 0.0); `--warm-start` remains opt-in. Promotion still uses
+  `evaluate_promotion` unchanged: at least 30 real samples, held-out real
+  scoring, and better than the majority baseline.
+- **CLI and boundary.** `cairn evolve --deep-train [--state-dir DIR] [--epochs N]
+  [--seed N] [--warm-start] [--json]` bounds epochs to 1..400 (default 48),
+  honors `CAIRN_EVOLVE_KILL_SWITCH`, writes the candidate for advisory warm
+  start, and never changes a verdict, approval, or write path. `FlashFlow` now
+  records real-phase outcomes as `simulated=False`, `source="flash_flow_real"`
+  without changing flow learning reports or gates.
+- **Live run (2026-12-30).** Ran `cairn evolve --deep-train --epochs 48 --seed 7
+  --json` against `~/.cairn/agent/learning` and the local journals: 63 new rows
+  were ingested (10 hardware findings, 3 incidents, 1 real journal row from the
+  HF-0006 `A065FXXS7BYJ1` `ERASE_USERDATA_UNSUPPORTED` failure, 49 curriculum
+  rows) alongside 35 existing simulated rows, for 98 total rows (14 real, 84
+  simulated). Training used 96 samples (newest 2 real failures held out); loss
+  went 0.097638 -> 0.000283 over 48 epochs; stored-row accuracy 98/98
+  (in-sample) and held-out real 2/2 at majority baseline 1.0; advisory probes
+  gave 0.9992 for a clean fastboot flash and 0.0044 for the HF-0006 wipe
+  failure; model weights sha256
+  `ff7ca2dc05a0654c81b916466747bbca19490e2452759c25195a233f7dde2925`. The
+  candidate was saved but not promoted (`last_promoted: false`,
+  `last_reason: "not enough data"`) because 14 real rows are below the 30-row
+  floor; in-sample accuracy is not a generalization claim. This was a local
+  training run against existing journals, not a hardware test; no device write
+  occurred.
+- **Verification.** `uv run ruff check .`, `uv run ruff format --check .`,
+  `uv run mypy src`, and `uv run pytest -q` pass: 971 passed / 7 skipped. The
+  frontend production build passes. Safety-rule and approval-binding logic was
+  not changed, so the mutation harness was not rerun (last 66/66 killed).
 
 ## 12. Working agreements
 

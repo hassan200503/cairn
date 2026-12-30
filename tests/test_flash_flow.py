@@ -153,6 +153,12 @@ def test_flow_retries_failed_simulation_learns_and_then_runs_real(tmp_path: Path
             real_requested=True,
             real_context={"confirm": True},
         )
+        stored_rows = store.list_outcomes()
+    real_rows = [row for row in stored_rows if not row["simulated"]]
+    assert len(real_rows) == 1
+    assert real_rows[0]["source"] == "flash_flow_real"
+    assert real_rows[0]["outcome"] == "success"
+    assert real_rows[0]["device_facts"]["phase"] == "real"
     assert result.simulated_succeeded is True
     assert result.real_attempted is True
     assert result.real_succeeded is True

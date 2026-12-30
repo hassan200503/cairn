@@ -6,6 +6,69 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.18] - 2026-12-30
+
+### Added
+
+- Provenance-separated advisory learning: `ExperienceStore` migrates nullable
+  `source` and `source_key` columns with a unique index, idempotent
+  `add_if_new`, scrubbed facts/errors, and source-aware summaries. Existing rows
+  fall back to `real_flow`/`simulated_flow` (ADR-068).
+- `cairn.agent.learning.ingest` seeds real rows only from cited hardware
+  findings HF-0001..HF-0007 (10 rows), documented host incidents ADR-062/ADR-064
+  (3 rows), and whitelisted fields of real local journals (`heimdall-real` or
+  `fastboot-real`). Simulated journals are ignored; raw logs, output, hashes,
+  tokens, bindings, and serials are never ingested (ADR-068).
+- `cairn.agent.learning.curriculum` with 49 cited critical scenarios covering
+  SR-001..SR-023 plus HF/ADR lessons. Curriculum rows are marked
+  `simulated=True`, `source="curriculum"`, and never count toward the
+  held-out real promotion gate (ADR-068).
+- `cairn evolve --deep-train [--state-dir DIR] [--epochs N] [--seed N]
+  [--warm-start] [--json]` runs ingestion plus deep training with source
+  multipliers (real/incident 3x, curriculum 1.5x) and class balancing
+  (`DEEP_FAILURE_CLASS_RATIO = 1.5`). It respects `CAIRN_EVOLVE_KILL_SWITCH`,
+  saves an advisory candidate, and leaves the promotion gate unchanged
+  (ADR-068).
+- `FlashFlow` real-phase outcomes are recorded as real rows
+  (`source="flash_flow_real"`) without changing flow learning reports or any
+  gate (ADR-068).
+
+### Fixed
+
+- Learning model metadata now records `MODEL_FORMAT_VERSION` (3) instead of the
+  stale `format: 2`; reports and metadata expose source counts, held-out counts,
+  class balance, and warm-start state (ADR-068).
+- Deep training defaults to a fresh class-balanced model because an un-balanced
+  warm-started run on the failure-heavy curriculum collapsed to always-failure
+  (loss 0.034 -> 0.069, advisory probes 0.0). `--warm-start` remains opt-in.
+
+### Live training run
+
+- Ran `cairn evolve --deep-train --epochs 48 --seed 7 --json` against
+  `~/.cairn/agent/learning`: ingested 10 hardware-finding rows, 3 incident rows,
+  1 real journal row (the HF-0006 `ERASE_USERDATA_UNSUPPORTED` failure on
+  `A065FXXS7BYJ1`), and 49 curriculum rows alongside the existing 35 simulated
+  rows (98 total: 14 real, 84 simulated).
+- 96 training samples (2 newest real failures held out): loss 0.097638 ->
+  0.000283 over 48 epochs; stored-row fit 98/98 and held-out real 2/2 at
+  majority baseline 1.0; advisory probes 0.9992 for a clean fastboot flash and
+  0.0044 for the HF-0006 wipe failure; weights
+  `ff7ca2dc05a0654c81b916466747bbca19490e2452759c25195a233f7dde2925`.
+- The candidate was saved but **not promoted**: `last_promoted: false`,
+  `last_reason: "not enough data"` because only 14 real rows exist and the
+  unchanged gate requires at least 30 held-out real samples. Learning remains
+  advisory only; no verdict, approval, or write path reads the model.
+
+### Tests
+
+- Added `tests/test_deep_training.py` (schema migration and dedupe, scrubbing,
+  journal parser whitelist/failure markers, cited curriculum coverage of
+  SR-001..SR-023, idempotent ingestion, source/class weighting, deep-train
+  report and metadata, kill switch, CLI wiring/bounds, advisory boundary) and
+  extended `tests/test_flash_flow.py` to assert real outcome recording.
+- Full suite: 971 passed, 7 skipped. Safety-rule and approval-binding logic was
+  not changed, so the mutation harness was not rerun.
+
 ## [0.3.17] - 2026-12-30
 
 ### Fixed

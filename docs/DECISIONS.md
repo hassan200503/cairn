@@ -1837,3 +1837,72 @@ held-out real samples.
 of a success without changing the architecture's inference format, saved
 checksum behavior, or safety boundary. Tests cover weighted loss/gradient
 scaling, invalid weights, weighted learning reports, and engine promotion.
+
+## ADR-068 - Provenance-separated deep training with cited real incidents, critical curriculum, and class balancing
+
+Date: 2026-12-30
+
+**Context.** The live experience store held 35 near-duplicate simulated Samsung
+wipe rows and no real rows, even though cited real evidence existed in
+`docs/HARDWARE_FINDINGS.md` (HF-0001..HF-0007), documented host incidents
+(ADR-062, ADR-064), and one real `heimdall-real` journal on this host (the
+HF-0006 `ERASE_USERDATA_UNSUPPORTED` failure). The operator asked for real
+training now using real experiences, critical moments, and complex scenarios.
+A first deep-training attempt with raw priority weights collapsed to
+always-failure (loss 0.034 -> 0.069, advisory probes 0.0) because failure rows
+outweighed successes about 6:1, and the saved model metadata carried a stale
+`format: 2` while the file format was 3.
+
+**Decision.** Add a provenance-separated advisory learning pipeline:
+
+- `ExperienceStore` migrates nullable `source` and `source_key` columns with a
+  unique index on `source_key`, adds idempotent `add_if_new`, keeps
+  `scrub_value` for facts/errors, and reports per-source counts. Existing rows
+  fall back to `real_flow`/`simulated_flow`.
+- `cairn.agent.learning.ingest` creates real rows only from cited hardware
+  findings HF-0001..HF-0007 (10 rows), documented host incidents ADR-062/064
+  (3 rows), and whitelisted session/diagnosis fields of local real journals
+  (`heimdall-real` or `fastboot-real`). Simulated journals are ignored; raw
+  tool output, plan/token/binding hashes, and serials are excluded, and journal
+  provenance keys hash filenames. `cairn.agent.learning.curriculum` supplies 49
+  cited scenarios covering SR-001..SR-023 plus HF/ADR lessons; every scenario is
+  `simulated=True`, `source="curriculum"`, so it can never satisfy the real
+  promotion gate.
+- `cairn.agent.learning.training.run_deep_training` ingests then trains with
+  source multipliers (real/incident/journal 3x, curriculum 1.5x, simulated 1x)
+  and class balancing (`DEEP_FAILURE_CLASS_RATIO = 1.5`: success weights average
+  1.0, failure weights average 1.5, preserving within-class priority). Deep
+  training defaults to a fresh model (`warm_start=False`) because the
+  warm-started run collapsed and the balanced warm-started trial still
+  generalized poorly; `--warm-start` opts in. It saves the candidate even when
+  unpromoted, records `MODEL_FORMAT_VERSION` (3) in metadata, and exposes source
+  counts, held-out counts, class balance, and warm-start state. Promotion uses
+  `evaluate_promotion` unchanged: at least 30 real samples, held-out real
+  scoring, and better than the majority baseline.
+- `cairn evolve --deep-train [--state-dir DIR] [--epochs N] [--seed N]
+  [--warm-start] [--json]` bounds epochs to 1..400 (default 48), respects
+  `CAIRN_EVOLVE_KILL_SWITCH`, and keeps learning advisory: no verdict, approval,
+  or write path reads weights (AGENTS.md rule 8). `FlashFlow` records real-phase
+  outcomes as `simulated=False`, `source="flash_flow_real"` without changing
+  flow learning reports or gates.
+
+**Live run result.** On 2026-12-30 the live run ingested 63 new rows (10
+hardware findings, 3 incidents, 1 real journal row, 49 curriculum rows) beside
+35 simulated rows (98 total: 14 real, 84 simulated). Training used 96 samples
+(newest 2 real failures held out), loss 0.097638 -> 0.000283 over 48 epochs,
+stored-row fit 98/98, held-out real 2/2 at majority baseline 1.0, and advisory
+probes 0.9992 for a clean fastboot flash versus 0.0044 for the HF-0006 wipe
+failure. The saved candidate has weights sha256
+`ff7ca2dc05a0654c81b916466747bbca19490e2452759c25195a233f7dde2925` and
+`last_promoted: false`, `last_reason: "not enough data"` because only 14 real
+rows exist; in-sample fit is not a generalization claim.
+
+**Consequences.** Learning now grows from cited real evidence and structured
+critical rehearsal without mixing simulated/curriculum rows into the real
+promotion count or weakening the 30-sample gate. More real hardware/journal
+attempts are required before promotion is possible. Deep training is
+reproducible via fixed seeds and provenance keys, and prerequisites remain pure
+Python stdlib. Tests cover schema migration and dedupe, scrubbing, whitelisted
+journal parsing, citation coverage of SR-001..SR-023, idempotent ingestion,
+source/class weighting, deep-train report and metadata, kill switch, CLI
+wiring, and real `FlashFlow` outcome recording.

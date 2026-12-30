@@ -293,6 +293,46 @@ class FlashFlow:
         self._event("flash_learning", payload)
         return payload
 
+    def _record_real_outcome(
+        self,
+        facts: dict[str, Any],
+        *,
+        outcome: str,
+        attempt: int,
+        error: str | None,
+    ) -> None:
+        """Store a real-phase outcome as a real row without touching the gates.
+
+        Recording does not train synchronously and never changes a verdict,
+        approval, or write path. The row is picked up by the next learning
+        update or deep-training run (AGENTS.md rule 8).
+        """
+        if self.experience_store is None or self.learning_engine is None:
+            return
+        fix: str | None = None
+        if error and self.mind is not None and self.mind.active_blocker is not None:
+            summary = self.mind.active_blocker.get("summary")
+            if isinstance(summary, str) and summary.strip():
+                fix = summary.strip()[:240]
+        observed = dict(facts)
+        observed["phase"] = "real"
+        observed["real_attempted"] = True
+        observed["real_succeeded"] = outcome == "success"
+        try:
+            self.learning_engine.observe(
+                observed,
+                outcome,
+                simulated=False,
+                strategy=self.strategy,
+                device_class=self.device_class,
+                errors=({"attempt": attempt, "reason": error} if error else None),
+                fix=fix,
+                source="flash_flow_real",
+            )
+        except Exception:
+            # Learning is advisory and must never break a safety path.
+            return
+
     def _recall(self, facts: dict[str, Any]) -> dict[str, Any]:
         cases: list[dict[str, Any]] = []
         if self.experience_store is not None:
@@ -659,6 +699,12 @@ class FlashFlow:
                             "flash_real_result",
                             {"ok": False, "error": reason, **real_payload},
                         )
+                    self._record_real_outcome(
+                        dict(facts),
+                        outcome="success" if ok else "failure",
+                        attempt=display_attempt,
+                        error=None if ok else reason,
+                    )
             else:
                 stopped_reason = "real_gate_waiting"
                 self._event(

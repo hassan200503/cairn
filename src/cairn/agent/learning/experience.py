@@ -17,9 +17,21 @@ _SCRUBBED_KEYS = {
     "device_fingerprint",
     "nonce",
     "token",
+    "token_sha256",
+    "binding_sha256",
+    "key_id",
     "path",
     "journal_path",
 }
+
+_SCRUBBED_SUBSTRINGS = (
+    "serial",
+    "secret",
+    "passphrase",
+    "password",
+    "private_key",
+    "api_key",
+)
 
 
 def scrub_value(value: Any, depth: int = 0) -> Any:
@@ -29,7 +41,8 @@ def scrub_value(value: Any, depth: int = 0) -> Any:
         result: dict[str, Any] = {}
         for key, item in value.items():
             key_text = str(key)
-            if key_text.lower() in _SCRUBBED_KEYS or "serial" in key_text.lower():
+            lowered = key_text.lower()
+            if lowered in _SCRUBBED_KEYS or any(part in lowered for part in _SCRUBBED_SUBSTRINGS):
                 continue
             result[key_text] = scrub_value(item, depth + 1)
         return result
@@ -42,6 +55,10 @@ def scrub_value(value: Any, depth: int = 0) -> Any:
     if isinstance(value, (int, float, bool)) or value is None:
         return value
     return str(value)[:200]
+
+
+def _fallback_source(simulated: bool) -> str:
+    return "simulated_flow" if simulated else "real_flow"
 
 
 class ExperienceStore:
@@ -68,30 +85,48 @@ class ExperienceStore:
                 outcome TEXT NOT NULL,
                 simulated INTEGER NOT NULL,
                 strategy TEXT,
-                device_class TEXT
+                device_class TEXT,
+                source TEXT,
+                source_key TEXT
             )
             """
         )
+        columns = {
+            str(row["name"])
+            for row in self._conn.execute("PRAGMA table_info(experiences)").fetchall()
+        }
+        if "source" not in columns:
+            self._conn.execute("ALTER TABLE experiences ADD COLUMN source TEXT")
+        if "source_key" not in columns:
+            self._conn.execute("ALTER TABLE experiences ADD COLUMN source_key TEXT")
+        self._conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_experiences_source_key "
+            "ON experiences(source_key)"
+        )
         self._conn.commit()
 
-    def add(
+    def _insert(
         self,
         *,
         device_facts: Mapping[str, Any],
-        firmware_hash: str | None = None,
-        plan: Any = None,
-        steps: Any = None,
-        errors: Any = None,
-        hypotheses: Any = None,
-        fix: str | None = None,
+        firmware_hash: str | None,
+        plan: Any,
+        steps: Any,
+        errors: Any,
+        hypotheses: Any,
+        fix: str | None,
         outcome: str,
         simulated: bool,
-        strategy: str | None = None,
-        device_class: str | None = None,
+        strategy: str | None,
+        device_class: str | None,
+        source: str | None,
+        source_key: str | None,
+        created_at: float | None,
     ) -> int:
         if outcome not in {"success", "failure", "blocked"}:
             raise ValueError("outcome must be success, failure, or blocked")
         facts = scrub_value(dict(device_facts))
+        timestamp = time.time() if created_at is None else float(created_at)
         cur = self._conn.execute(
             """
             INSERT INTO experiences
@@ -107,27 +142,120 @@ class ExperienceStore:
                 outcome,
                 simulated,
                 strategy,
-                device_class
+                device_class,
+                source,
+                source_key
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
-                time.time(),
+                timestamp,
                 json.dumps(facts, sort_keys=True),
                 firmware_hash,
                 None if plan is None else json.dumps(plan, default=str),
                 None if steps is None else json.dumps(steps, default=str),
-                None if errors is None else json.dumps(errors, default=str),
+                None if errors is None else json.dumps(scrub_value(errors), default=str),
                 None if hypotheses is None else json.dumps(hypotheses, default=str),
                 fix,
                 outcome,
                 1 if simulated else 0,
                 strategy,
                 device_class,
+                source,
+                source_key,
             ),
         )
         self._conn.commit()
         return int(cur.lastrowid or 0)
+
+    def add(
+        self,
+        *,
+        device_facts: Mapping[str, Any],
+        firmware_hash: str | None = None,
+        plan: Any = None,
+        steps: Any = None,
+        errors: Any = None,
+        hypotheses: Any = None,
+        fix: str | None = None,
+        outcome: str,
+        simulated: bool,
+        strategy: str | None = None,
+        device_class: str | None = None,
+        source: str | None = None,
+        source_key: str | None = None,
+        created_at: float | None = None,
+    ) -> int:
+        return self._insert(
+            device_facts=device_facts,
+            firmware_hash=firmware_hash,
+            plan=plan,
+            steps=steps,
+            errors=errors,
+            hypotheses=hypotheses,
+            fix=fix,
+            outcome=outcome,
+            simulated=simulated,
+            strategy=strategy,
+            device_class=device_class,
+            source=source,
+            source_key=source_key,
+            created_at=created_at,
+        )
+
+    def add_if_new(
+        self,
+        *,
+        source_key: str,
+        device_facts: Mapping[str, Any],
+        outcome: str,
+        simulated: bool,
+        firmware_hash: str | None = None,
+        plan: Any = None,
+        steps: Any = None,
+        errors: Any = None,
+        hypotheses: Any = None,
+        fix: str | None = None,
+        strategy: str | None = None,
+        device_class: str | None = None,
+        source: str | None = None,
+        created_at: float | None = None,
+    ) -> tuple[int, bool]:
+        """Insert a provenance-keyed row once; return (row_id, was_created)."""
+        key = source_key.strip()
+        if not key:
+            raise ValueError("source_key must not be empty")
+        existing = self._conn.execute(
+            "SELECT id FROM experiences WHERE source_key = ?", (key,)
+        ).fetchone()
+        if existing is not None:
+            return int(existing["id"]), False
+        try:
+            row_id = self._insert(
+                device_facts=device_facts,
+                firmware_hash=firmware_hash,
+                plan=plan,
+                steps=steps,
+                errors=errors,
+                hypotheses=hypotheses,
+                fix=fix,
+                outcome=outcome,
+                simulated=simulated,
+                strategy=strategy,
+                device_class=device_class,
+                source=source,
+                source_key=key,
+                created_at=created_at,
+            )
+        except sqlite3.IntegrityError:
+            self._conn.rollback()
+            existing = self._conn.execute(
+                "SELECT id FROM experiences WHERE source_key = ?", (key,)
+            ).fetchone()
+            if existing is not None:
+                return int(existing["id"]), False
+            raise
+        return row_id, True
 
     def recall(self, facts: Mapping[str, Any], *, limit: int = 5) -> list[dict[str, Any]]:
         query_facts = scrub_value(dict(facts))
@@ -161,6 +289,8 @@ class ExperienceStore:
                         blocker = detail
                 elif isinstance(parsed_errors, str):
                     blocker = parsed_errors
+            simulated = bool(row["simulated"])
+            source = row["source"] or _fallback_source(simulated)
             result.append(
                 {
                     "id": row["id"],
@@ -168,9 +298,10 @@ class ExperienceStore:
                     "device_facts": json.loads(row["device_facts"]),
                     "firmware_hash": row["firmware_hash"],
                     "outcome": row["outcome"],
-                    "simulated": bool(row["simulated"]),
+                    "simulated": simulated,
                     "strategy": row["strategy"],
                     "device_class": row["device_class"],
+                    "source": source,
                     "fix": row["fix"],
                     "blocker": scrub_value(" ".join(blocker.split()))[:240],
                     "similarity": score,
@@ -199,14 +330,19 @@ class ExperienceStore:
                     errors = json.loads(raw_errors)
                 except (TypeError, json.JSONDecodeError):
                     errors = None
+            simulated = bool(row["simulated"])
+            source = row["source"] or _fallback_source(simulated)
             result.append(
                 {
                     "id": row["id"],
+                    "created_at": row["created_at"],
                     "device_facts": facts,
                     "strategy": row["strategy"],
                     "device_class": row["device_class"],
                     "outcome": row["outcome"],
-                    "simulated": bool(row["simulated"]),
+                    "simulated": simulated,
+                    "source": source,
+                    "source_key": row["source_key"],
                     "fix": row["fix"],
                     "errors": errors,
                 }
@@ -232,21 +368,32 @@ class ExperienceStore:
     def summary(self, *, real_only: bool = False) -> dict[str, Any]:
         if real_only:
             rows = self._conn.execute(
-                "SELECT outcome, simulated, COUNT(*) AS n "
-                "FROM experiences WHERE simulated = 0 "
-                "GROUP BY outcome, simulated"
+                "SELECT outcome, simulated, COUNT(*) AS n FROM experiences "
+                "WHERE simulated = 0 GROUP BY outcome, simulated"
+            ).fetchall()
+            source_rows = self._conn.execute(
+                "SELECT source, simulated, COUNT(*) AS n FROM experiences "
+                "WHERE simulated = 0 GROUP BY source, simulated"
             ).fetchall()
         else:
             rows = self._conn.execute(
-                "SELECT outcome, simulated, COUNT(*) AS n "
-                "FROM experiences GROUP BY outcome, simulated"
+                "SELECT outcome, simulated, COUNT(*) AS n FROM experiences "
+                "GROUP BY outcome, simulated"
+            ).fetchall()
+            source_rows = self._conn.execute(
+                "SELECT source, simulated, COUNT(*) AS n FROM experiences "
+                "GROUP BY source, simulated"
             ).fetchall()
         counts: dict[str, int] = {"success": 0, "failure": 0, "blocked": 0}
         simulated_counts: dict[str, int] = {"success": 0, "failure": 0, "blocked": 0}
         for row in rows:
             bucket = counts if not row["simulated"] else simulated_counts
             bucket[row["outcome"]] = bucket.get(row["outcome"], 0) + int(row["n"])
-        return {"real": counts, "simulated": simulated_counts}
+        sources: dict[str, int] = {}
+        for row in source_rows:
+            key = row["source"] or _fallback_source(bool(row["simulated"]))
+            sources[key] = sources.get(key, 0) + int(row["n"])
+        return {"real": counts, "simulated": simulated_counts, "sources": sources}
 
     def close(self) -> None:
         self._conn.close()

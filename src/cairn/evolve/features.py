@@ -25,6 +25,11 @@ MIN_INFORMATION_GAIN = 0.02
 _CANDIDATE_KEYS = (
     "product",
     "device_class",
+    "device_model",
+    "platform",
+    "operation",
+    "category",
+    "failure_class",
     "strategy",
     "bootloader",
     "fix",

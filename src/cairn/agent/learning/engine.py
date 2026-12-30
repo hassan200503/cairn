@@ -22,7 +22,7 @@ from typing import Any
 
 from cairn.agent.learning.estimates import BayesianEstimator
 from cairn.agent.learning.experience import ExperienceStore
-from cairn.agent.learning.network import MLP
+from cairn.agent.learning.network import MLP, MODEL_FORMAT_VERSION
 from cairn.agent.learning.promotion import PromotionDecision, evaluate_promotion
 from cairn.evolve.features import (
     derive_feature_tokens,
@@ -129,22 +129,74 @@ def extract_features(
     return vector
 
 
-def sample_weights_for_rows(rows: Sequence[Mapping[str, Any]]) -> list[float]:
-    """Priority weights: blocker failures get the most gradient attention."""
-    weights: list[float] = []
+def _row_source(row: Mapping[str, Any]) -> str:
+    source = row.get("source")
+    if isinstance(source, str) and source.strip():
+        return source.strip()
+    return "simulated_flow" if row.get("simulated") else "real_flow"
+
+
+def _source_counts(rows: Sequence[Mapping[str, Any]]) -> dict[str, int]:
+    counts: dict[str, int] = {}
     for row in rows:
-        if row.get("outcome") == "success":
-            weights.append(SAMPLE_WEIGHT_SUCCESS)
-            continue
-        errors = row.get("errors")
-        blocker = ""
-        if isinstance(errors, Mapping):
-            reason = errors.get("reason") or errors.get("error")
-            if isinstance(reason, str):
-                blocker = reason
-        elif isinstance(errors, str):
-            blocker = errors
-        weights.append(SAMPLE_WEIGHT_BLOCKER if blocker.strip() else SAMPLE_WEIGHT_FAILURE)
+        source = _row_source(row)
+        counts[source] = counts.get(source, 0) + 1
+    return dict(sorted(counts.items()))
+
+
+def sample_weights_for_rows(
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    source_multipliers: Mapping[str, float] | None = None,
+    class_balance_ratio: float | None = None,
+) -> list[float]:
+    """Priority weights: blocker failures get the most gradient attention.
+
+    Deep training can pass per-source multipliers so cited real incidents carry
+    more gradient than near-duplicate simulated rows, and a class-balance ratio
+    so the failure-heavy critical-scenario curriculum cannot collapse the model
+    to always predict failure. Within each class the priority ordering
+    (blocker > failure, real/incident > simulated) is preserved. The weights are
+    advisory tolerances only and never feed a safety decision (AGENTS.md rule 8).
+    """
+    multipliers = source_multipliers or {}
+    if class_balance_ratio is not None and (
+        not math.isfinite(class_balance_ratio) or class_balance_ratio <= 0
+    ):
+        raise ValueError("class_balance_ratio must be finite and positive")
+    weights: list[float] = []
+    outcomes: list[bool] = []
+    for row in rows:
+        is_success = row.get("outcome") == "success"
+        outcomes.append(is_success)
+        if is_success:
+            base = SAMPLE_WEIGHT_SUCCESS
+        else:
+            errors = row.get("errors")
+            blocker = ""
+            if isinstance(errors, Mapping):
+                reason = errors.get("reason") or errors.get("error")
+                if isinstance(reason, str):
+                    blocker = reason
+            elif isinstance(errors, str):
+                blocker = errors
+            base = SAMPLE_WEIGHT_BLOCKER if blocker.strip() else SAMPLE_WEIGHT_FAILURE
+        multiplier = float(multipliers.get(_row_source(row), 1.0))
+        if not math.isfinite(multiplier) or multiplier < 0:
+            raise ValueError("source weight multipliers must be finite and non-negative")
+        weights.append(base * multiplier)
+    if class_balance_ratio is not None and weights:
+        positive = [index for index, is_success in enumerate(outcomes) if is_success]
+        negative = [index for index, is_success in enumerate(outcomes) if not is_success]
+        if positive and negative:
+            positive_avg = sum(weights[index] for index in positive) / len(positive)
+            negative_avg = sum(weights[index] for index in negative) / len(negative)
+            if positive_avg > 0:
+                for index in positive:
+                    weights[index] *= 1.0 / positive_avg
+            if negative_avg > 0:
+                for index in negative:
+                    weights[index] *= class_balance_ratio / negative_avg
     return weights
 
 
@@ -203,6 +255,10 @@ class LearningReport:
     derived_features: list[str] | None = None
     weighted_samples: int = 0
     max_sample_weight: float = 1.0
+    holdout_samples: int = 0
+    holdout_correct: int = 0
+    source_counts: dict[str, int] | None = None
+    class_balance_ratio: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -225,6 +281,10 @@ class LearningReport:
             "derived_features": list(self.derived_features or []),
             "weighted_samples": self.weighted_samples,
             "max_sample_weight": self.max_sample_weight,
+            "holdout_samples": self.holdout_samples,
+            "holdout_correct": self.holdout_correct,
+            "source_counts": dict(self.source_counts or {}),
+            "class_balance_ratio": self.class_balance_ratio,
         }
 
 
@@ -284,6 +344,8 @@ class LearningEngine:
         firmware_hash: str | None = None,
         errors: Any = None,
         fix: str | None = None,
+        source: str | None = None,
+        source_key: str | None = None,
     ) -> int:
         """Record one attempt and keep the online Bayesian estimate current."""
         row_id = self.store.add(
@@ -295,6 +357,8 @@ class LearningEngine:
             firmware_hash=firmware_hash,
             errors=errors,
             fix=fix,
+            source=source,
+            source_key=source_key,
         )
         if strategy is not None:
             self.estimator.update(device_class or "unknown", strategy, outcome == "success")
@@ -310,11 +374,14 @@ class LearningEngine:
         warm_start: bool = True,
         max_training_rows: int = 5000,
         save_candidate: bool = True,
+        source_weight_multipliers: Mapping[str, float] | None = None,
+        class_balance_ratio: float | None = None,
     ) -> LearningReport:
         rows = self.store.list_outcomes(limit=max_training_rows, real_only=real_only_training)
         real_rows = [row for row in rows if not row.get("simulated")]
         simulated_rows = [row for row in rows if row.get("simulated")]
         real_samples = len(real_rows)
+        source_counts = _source_counts(rows)
         # Hold out the newest 20% of real attempts for honest scoring.
         holdout_count = max(1, real_samples // 5) if real_samples >= 2 else 0
         holdout = real_rows[:holdout_count]
@@ -327,7 +394,11 @@ class LearningEngine:
             with contextlib.suppress(OSError):
                 save_feature_spec(derived_tokens, model_path.with_name("features.json"))
         xs, ys = rows_to_dataset(train_rows, extra_tokens=derived_tokens)
-        sample_weights = sample_weights_for_rows(train_rows)
+        sample_weights = sample_weights_for_rows(
+            train_rows,
+            source_multipliers=source_weight_multipliers,
+            class_balance_ratio=class_balance_ratio,
+        )
         weighted_samples = sum(1 for weight in sample_weights if weight > SAMPLE_WEIGHT_SUCCESS)
         max_sample_weight = max(sample_weights, default=1.0)
         result = LearningReport(
@@ -342,6 +413,9 @@ class LearningEngine:
             derived_features=derived_tokens,
             weighted_samples=weighted_samples,
             max_sample_weight=max_sample_weight,
+            holdout_samples=len(holdout),
+            source_counts=source_counts,
+            class_balance_ratio=class_balance_ratio,
         )
         if not xs:
             return result
@@ -380,7 +454,13 @@ class LearningEngine:
             else 0.0
         )
         baseline_score = max(positive_rate, 1.0 - positive_rate) if real_labels else 0.0
-        candidate_score = self.model.evaluate(val_xs, val_ys) if val_xs else 0.0
+        holdout_correct = 0
+        for x, y in zip(val_xs, val_ys, strict=True):
+            predicted = 1.0 if float(self.model.predict(list(x))[0]) >= 0.5 else 0.0
+            expected = 1.0 if y[0] >= 0.5 else 0.0
+            if predicted == expected:
+                holdout_correct += 1
+        candidate_score = holdout_correct / len(val_xs) if val_xs else 0.0
         decision: PromotionDecision = evaluate_promotion(
             candidate_score=candidate_score,
             baseline_score=baseline_score,
@@ -392,7 +472,7 @@ class LearningEngine:
         metadata: dict[str, Any] = dict(prior_metadata)
         metadata.update(
             {
-                "format": 2,
+                "format": MODEL_FORMAT_VERSION,
                 "feature_dim": self.feature_dim,
                 "hidden": list(self.hidden),
                 "training_runs": training_runs,
@@ -400,6 +480,9 @@ class LearningEngine:
                 "last_training_samples": len(xs),
                 "last_real_samples": real_samples,
                 "last_simulated_samples": len(simulated_rows),
+                "last_holdout_samples": len(holdout),
+                "last_holdout_correct": holdout_correct,
+                "last_source_counts": source_counts,
                 "last_baseline_score": round(baseline_score, 4),
                 "last_candidate_score": round(candidate_score, 4),
                 "last_promoted": decision.promoted,
@@ -409,9 +492,12 @@ class LearningEngine:
                     "success": SAMPLE_WEIGHT_SUCCESS,
                     "failure": SAMPLE_WEIGHT_FAILURE,
                     "blocker_failure": SAMPLE_WEIGHT_BLOCKER,
+                    "source_multipliers": dict(source_weight_multipliers or {}),
+                    "class_balance_ratio": class_balance_ratio,
                 },
                 "last_weighted_samples": weighted_samples,
                 "last_max_sample_weight": max_sample_weight,
+                "last_warm_started": warm_start,
             }
         )
         self.model.metadata = metadata
@@ -442,6 +528,10 @@ class LearningEngine:
             derived_features=derived_tokens,
             weighted_samples=weighted_samples,
             max_sample_weight=max_sample_weight,
+            holdout_samples=len(holdout),
+            holdout_correct=holdout_correct,
+            source_counts=source_counts,
+            class_balance_ratio=class_balance_ratio,
         )
 
     def predict_success(self, facts: Mapping[str, Any]) -> float:

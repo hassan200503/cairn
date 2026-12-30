@@ -346,6 +346,39 @@ def build_parser() -> argparse.ArgumentParser:
         default=True,
         help="do not change code (default)",
     )
+    evolve.add_argument(
+        "--deep-train",
+        action="store_true",
+        help=(
+            "ingest cited real incidents and the critical-scenario curriculum, then "
+            "deep-train the advisory model now"
+        ),
+    )
+    evolve.add_argument(
+        "--state-dir",
+        type=Path,
+        help="state directory for deep training (default: CAIRN_STATE_DIR or ~/.cairn)",
+    )
+    evolve.add_argument(
+        "--epochs",
+        type=int,
+        default=48,
+        help="epochs for --deep-train (default 48, max 400)",
+    )
+    evolve.add_argument(
+        "--seed",
+        type=int,
+        default=7,
+        help="deterministic seed for --deep-train (default 7)",
+    )
+    evolve.add_argument(
+        "--warm-start",
+        action="store_true",
+        help=(
+            "warm-start --deep-train from an existing compatible model instead of "
+            "training a fresh balanced model"
+        ),
+    )
     evolve.add_argument("--json", action="store_true", help="emit machine-readable output")
 
     flash_now = subparsers.add_parser(
@@ -5257,6 +5290,76 @@ def _run_admin(args: argparse.Namespace) -> int:
 
 
 def _run_evolve(args: argparse.Namespace) -> int:
+    if getattr(args, "deep_train", False):
+        if args.epochs < 1 or args.epochs > 400:
+            print("cairn evolve: --epochs must be between 1 and 400", file=sys.stderr)
+            return EXIT_USAGE
+        from cairn.agent.learning.training import run_deep_training
+
+        result = run_deep_training(
+            state_dir=args.state_dir,
+            epochs=args.epochs,
+            seed=args.seed,
+            warm_start=bool(args.warm_start),
+        )
+        if args.json:
+            print(json.dumps(result, indent=2))
+            return EXIT_OK
+        status = result.get("status")
+        if status == "stopped":
+            print(f"cairn evolve deep-train: stopped - {result.get('reason', '')}")
+            return EXIT_OK
+        learning = result.get("learning", {})
+        ingest = result.get("ingest", {})
+        summary = result.get("store_summary", {})
+        print(
+            f"cairn evolve deep-train: {status} "
+            f"(promoted={str(bool(result.get('promoted'))).lower()}: "
+            f"{result.get('promotion_reason', '')})"
+        )
+        if isinstance(ingest, dict) and isinstance(learning, dict):
+            real_counts = summary.get("real", {}) if isinstance(summary, dict) else {}
+            sim_counts = summary.get("simulated", {}) if isinstance(summary, dict) else {}
+            print(
+                "  rows added: "
+                f"findings={ingest.get('hardware_findings_added', 0)} "
+                f"incidents={ingest.get('incidents_added', 0)} "
+                f"journals={ingest.get('journals_added', 0)} "
+                f"curriculum={ingest.get('curriculum_added', 0)}"
+            )
+            print(
+                "  real rows: "
+                f"success={real_counts.get('success', 0) if isinstance(real_counts, dict) else 0} "
+                f"failure={real_counts.get('failure', 0) if isinstance(real_counts, dict) else 0} "
+                f"blocked={real_counts.get('blocked', 0) if isinstance(real_counts, dict) else 0}; "
+                "simulated rows: "
+                f"success={sim_counts.get('success', 0) if isinstance(sim_counts, dict) else 0} "
+                f"failure={sim_counts.get('failure', 0) if isinstance(sim_counts, dict) else 0}"
+            )
+            print(
+                "  training: "
+                f"samples={learning.get('training_samples', 0)} "
+                f"epochs={learning.get('epochs', 0)} "
+                f"weighted={learning.get('weighted_samples', 0)} "
+                f"max_weight={learning.get('max_sample_weight', 1.0)}"
+            )
+            print(
+                "  loss: "
+                f"{learning.get('loss_start')} -> {learning.get('loss_end')}; "
+                "real holdout: "
+                f"{learning.get('candidate_score')} vs baseline "
+                f"{learning.get('baseline_score')} "
+                f"({learning.get('holdout_correct')}/{learning.get('holdout_samples')})"
+            )
+            print(
+                "  model: "
+                f"{result.get('model_path')} "
+                f"params={learning.get('parameter_count')} "
+                f"weights={str(learning.get('weights_sha256') or '')[:12]}"
+            )
+            print("  advisory only; learning never changes verdicts, approvals, or writes")
+        return EXIT_OK
+
     from cairn.evolve.runner import run_evolution
 
     repo = Path.cwd()
