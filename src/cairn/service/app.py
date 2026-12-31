@@ -138,6 +138,11 @@ from cairn.samsung.plan import (
     wipe_consent_sentence,
     write_plan,
 )
+from cairn.samsung.rescue import (
+    RescueUnavailable,
+    build_rescue_plan,
+    facts_from_mapping,
+)
 from cairn.samsung.transfer import analyze_entries, next_session
 from cairn.service.policy import RealExecutionPolicy
 from cairn.sim.invocation import fastboot_simulator_prefix
@@ -1596,6 +1601,89 @@ def _samsung_plan(body: dict[str, Any], artifacts: ArtifactStore | None) -> dict
     return payload | {"plan_artifact": stored.to_dict()}
 
 
+def _samsung_rescue(
+    body: dict[str, Any],
+    artifacts: ArtifactStore | None,
+) -> dict[str, object]:
+    package = _samsung_package(body)
+    pit = _samsung_pit(body)
+    tool = _samsung_tool(body, required=False)
+    pinned = _opt_str(body, "heimdall_version")
+    if pinned is None:
+        if tool is not None:
+            try:
+                pinned = tool.require_pinned_version()
+            except (ToolError, ConfigurationError) as exc:
+                raise ServiceError(str(exc), status=409) from exc
+        else:
+            pinned = "v2.1.0"
+    images_dir = _opt_path(body, "images_dir")
+    if images_dir is None:
+        if artifacts is None:
+            raise ServiceError("rescue requires images_dir or an artifact workspace", status=503)
+        images_dir = artifacts.state_dir / "samsung-rescue" / secrets.token_hex(8) / "images"
+    raw_size = body.get("userdata_size")
+    userdata_size: int | None
+    if raw_size in (None, ""):
+        userdata_size = None
+    elif isinstance(raw_size, bool) or not isinstance(raw_size, int):
+        raise ServiceError("userdata_size must be an integer number of bytes", status=400)
+    else:
+        userdata_size = raw_size
+    try:
+        facts = facts_from_mapping(
+            {
+                "recovery_factory_reset": body.get("recovery_factory_reset"),
+                "bootloader_unlocked": body.get("bootloader_unlocked"),
+                "fastboot_available": body.get("fastboot_available"),
+                "samsung_download_mode": body.get("samsung_download_mode"),
+            }
+        )
+        outcome = build_rescue_plan(
+            package=package,
+            pit=pit,
+            images_dir=images_dir,
+            heimdall_version=pinned,
+            strategy=_opt_str(body, "strategy") or "auto",
+            facts=facts,
+            userdata_size=userdata_size,
+            lz4_binary=_opt_path(body, "lz4"),
+        )
+    except RescueUnavailable as exc:
+        raise ServiceError(str(exc), status=409) from exc
+    except (VerificationError, ProtocolError, OSError, ValueError) as exc:
+        raise ServiceError(str(exc), status=400) from exc
+    payload = outcome.to_dict()
+    if outcome.plan is not None:
+        payload.update(_samsung_plan_payload(outcome.plan))
+        out = _opt_path(body, "out")
+        if out is not None:
+            try:
+                out.parent.mkdir(parents=True, exist_ok=True)
+                write_plan(outcome.plan, out)
+            except OSError as exc:
+                raise ServiceError(f"cannot write plan {out}: {exc}", status=400) from exc
+            payload["plan"] = str(out)
+        elif artifacts is not None:
+            plan_path = images_dir.parent / "rescue-plan.json"
+            try:
+                write_plan(outcome.plan, plan_path)
+                stored = artifacts.add_bytes(
+                    "samsung_plan",
+                    f"samsung-rescue-{outcome.plan.plan_sha256[:16]}.json",
+                    plan_path.read_bytes(),
+                )
+            except (OSError, ArtifactError) as exc:
+                raise ServiceError(f"cannot store rescue plan: {exc}", status=500) from exc
+            payload["plan_artifact"] = stored.to_dict()
+        else:
+            raise ServiceError(
+                "rescue produced a plan; supply out or an artifact workspace to store it",
+                status=503,
+            )
+    return payload
+
+
 def _samsung_approval(
     body: dict[str, Any],
     artifacts: ArtifactStore | None,
@@ -2089,6 +2177,8 @@ def _samsung(
         return _samsung_package_payload(_samsung_package(body))
     if action == "plan":
         return _samsung_plan(body, artifacts)
+    if action == "rescue":
+        return _samsung_rescue(body, artifacts)
     if action == "approval":
         return _samsung_approval(body, artifacts)
     if action == "execute":

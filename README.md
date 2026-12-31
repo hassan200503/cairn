@@ -25,9 +25,9 @@ loopback-only React workbench, and a per-user Windows installer.
 <p align="center">
   <img src="docs/screenshots/ui-overview.png" alt="Cairn Workbench overview with one-click demo preflight" width="900">
 </p>
-<p align="center"><em>The Cairn Workbench v0.3.18 with the one-click synthetic demo preflight (simulator-only by default).</em></p>
+<p align="center"><em>The Cairn Workbench v0.3.20 with the one-click synthetic demo preflight (simulator-only by default).</em></p>
 
-**Current release: v0.3.18 (alpha), with provenance-separated cited real/incident/journal ingestion, a 49-scenario cited critical curriculum, and class-balanced deep training (`cairn evolve --deep-train`) that saves an advisory candidate while keeping the unchanged held-out real promotion gate (the live run is unpromoted because only 14 real rows exist), plus v0.3.17's cited blocker playbooks and persistent Samsung capability memory for the HF-0006 firmware limit, the advisory self-observing Cairn Mind layer, a larger priority-weighted neural network, and the fixed Samsung Windows driver helper (exact composite WinUSB INF matching, signed catalog for the generated inbox WinUSB INF package, reliable UAC result delivery) and the upgraded residual layer-normalised GELU neural network with self-built advisory features, deterministic simulation fallback on model provider failure, the fixed UAC driver repair and composite-node probe, percentage ring and live rows inside the DEVICE DETECTED circle, the instant deterministic gated real
+**Current release: v0.3.20 (alpha), with at-rest encryption for stored AI provider keys (Windows DPAPI or a passphrase-derived PBKDF2-HMAC-SHA256 envelope), schema-2 migration with legacy-plaintext flagging, shared admin passcode/passkey sign-in lockout, and key-protection status in the admin page (ADR-070; external review still open in KU-038), plus v0.3.19's cited Samsung Rescue Engine (finite tri-state route planner, stock-recovery reflash plan, FILL-zero sparse userdata plan, CLI/service/UI integration, ADR-069), plus v0.3.18's provenance-separated cited real/incident/journal ingestion, a 49-scenario cited critical curriculum, and class-balanced deep training (`cairn evolve --deep-train`) that saves an advisory candidate while keeping the unchanged held-out real promotion gate (the live run is unpromoted because only 14 real rows exist), plus v0.3.17's cited blocker playbooks and persistent Samsung capability memory for the HF-0006 firmware limit, the advisory self-observing Cairn Mind layer, a larger priority-weighted neural network, and the fixed Samsung Windows driver helper (exact composite WinUSB INF matching, signed catalog for the generated inbox WinUSB INF package, reliable UAC result delivery) and the upgraded residual layer-normalised GELU neural network with self-built advisory features, deterministic simulation fallback on model provider failure, the fixed UAC driver repair and composite-node probe, percentage ring and live rows inside the DEVICE DETECTED circle, the instant deterministic gated real
 start after approval, fast SetupAPI driver probe with one retry and UAC repair,
 live stage progress (Detected → Simulation flash → Real flash), the one-click
 Samsung real-write approval dialog, model-called Windows driver repair behind a
@@ -47,9 +47,11 @@ models (ADR-052), a gated real fastboot transport, and a gated Samsung Download
 Mode path with its own bound approval token (ADR-039). The AI Flash flow always
 runs the simulation end to end first, learns from every attempt, and switches to
 the real phase only after success and all deterministic gates (ADR-050,
-ADR-051). Stored provider keys use owner-only file permissions, not encryption
-at rest yet, and the admin WebAuthn code awaits external security review
-(KU-038).
+ADR-051). Stored provider keys are encrypted at rest with Windows DPAPI or a
+passphrase-derived PBKDF2-HMAC-SHA256 envelope (legacy plaintext files are
+flagged and migratable via `cairn admin protect-keys`), and admin passcode and
+passkey sign-in share one exponential lockout (ADR-070); the admin WebAuthn and
+key-protection code still await external security review (KU-038).
 **Cairn is not yet supported for general real-device flashing.** See
 [Deployment readiness](#deployment-readiness) for the exact remaining gates.
 
@@ -102,14 +104,14 @@ Cairn has a complete, tested simulator workflow and explicit, gated paths for re
 hardware. Full deployment as a supported real-device flashing product is
 intentionally gated on the items below.
 
-| Area | State in v0.3.18 | What remains before full deployment |
+| Area | State in v0.3.20 | What remains before full deployment |
 | --- | --- | --- |
-| Local desktop workbench and demo | Ready for evaluation on PC/laptop; simulator-only by default, with uploads, approvals, devices, Samsung flow, job progress/cancel, AI Flash simulation-first flow with live model timeline and persistent neural learning, advisory AI explainer, locked AI Providers admin page (passcode + PC passkey), and an opt-in real path gated by local policy (ADR-037..068) | Supported real flashing still waits on the safety gates; no mobile app is planned |
-| AI Flash, providers, and learning | Simulation-first, self-healing flow with a mode banner, retry evidence, provenance-separated cited real/incident/journal/curriculum ingestion, deep training (`cairn evolve --deep-train`) with source weighting and class balancing, residual layer-normalised GELU network, cosine annealing, self-built advisory features, priority sample weights for blocker failures, the advisory self-observing Cairn Mind, checksums, and the unchanged held-out real promotion gate (ADR-048..051, ADR-063, ADR-066..068; live candidate saved but unpromoted with 14 real rows); provider keys and the active model are configured in the locked AI Providers admin page (ADR-052) | API-key encryption at rest and external admin auth review (KU-038), 16+ more real rows before promotion, live provider chat smoke test, real hardware run, and self-improvement PR/release automation remain open |
+| Local desktop workbench and demo | Ready for evaluation on PC/laptop; simulator-only by default, with uploads, approvals, devices, Samsung flow, job progress/cancel, AI Flash simulation-first flow with live model timeline and persistent neural learning, advisory AI explainer, locked AI Providers admin page (passcode + PC passkey) with encrypted stored keys and key-protection status, and an opt-in real path gated by local policy (ADR-037..070) | Supported real flashing still waits on the safety gates; no mobile app is planned |
+| AI Flash, providers, and learning | Simulation-first, self-healing flow with a mode banner, retry evidence, provenance-separated cited real/incident/journal/curriculum ingestion, deep training (`cairn evolve --deep-train`) with source weighting and class balancing, residual layer-normalised GELU network, cosine annealing, self-built advisory features, priority sample weights for blocker failures, the advisory self-observing Cairn Mind, checksums, and the unchanged held-out real promotion gate (ADR-048..051, ADR-063, ADR-066..068; live candidate saved but unpromoted with 14 real rows); provider keys are encrypted at rest (DPAPI or passphrase envelope, ADR-070) and the active model is configured in the locked AI Providers admin page (ADR-052) | External admin auth and key-protection review (KU-038), 16+ more real rows before promotion, a successful live configured-model end-to-end run, real hardware run, and self-improvement PR/release automation remain open |
 | CLI diagnostics, planning, AVB, rollback, VAB, recovery | Implemented and tested; read-only on real devices | Real vendor package corpus and golden plans; nested factory-zip support (KU-026); slot/retrofit modeling (KU-028) |
 | Safety catalog | Strict schema, bounds, HMAC signing, and rotation tests implemented | Populate with real packages and scrubbed device probes; bind remaining safety inputs (KU-031) |
 | Real fastboot writes | Implemented behind the full gate stack (`cairn execute --real`, ADR-032) | KU-032 external crypto and safety reviews; real M6 recovery drill; hardware-bound key anchor (KU-029); generic/OEM rollback policy (KU-030) |
-| Samsung Download Mode | Detect, PIT, package inspection, plan, simulator, and gated real execute (`cairn samsung`, ADR-033/034) | Two real models plus simulator acceptance; resolve Knox and Maintenance Mode unknowns (KU-006–KU-008); G0 fastboot-class hardware evidence |
+| Samsung Download Mode | Detect, PIT, package inspection, plan, simulator, gated real execute, and the cited Rescue Engine for HF-0006 (recovery reflash, sparse FILL-zero userdata; `cairn samsung`, ADR-033/034/069) | Two real models plus simulator acceptance; resolve Knox and Maintenance Mode unknowns (KU-006–KU-008); real hardware proof for recovery reflash and sparse userdata (KU-040/KU-041); G0 fastboot-class hardware evidence |
 | Hardware proof | One Samsung Galaxy A06 Download Mode observation (HF-0001–HF-0003, HF-0005, HF-0006) and one Galaxy A05 ADB-mode observation (HF-0004) | G0 real fastboot transcript; M7 three Verified devices and pilot reliability numbers |
 | Windows installer | Built, per-user, Start Menu + PATH integration | Authenticode code signing, Windows version resource, reproducible builds (KU-034) |
 | Catalog distribution | Detached HMAC signatures and key-rotation behavior tested (ADR-030) | Signed catalog update/rotation distribution and asymmetric-signing decision (KU-018) |
@@ -371,6 +373,9 @@ cairn samsung budget --plan plan.json --already-flashed vbmeta,vbmeta_system
 cairn samsung execute --plan plan.json --simulate --journal journal.jsonl
 cairn samsung wipe --plan plan.json --simulate --journal journal.jsonl \
     --consent "I ACCEPT THE FULL WIPE OF DEVICE A065F WITH CSC A065FOJM7BYJ1"
+cairn samsung rescue --ap AP_A065F.tar.md5 --csc CSC_A065F.tar.md5 \
+    --pit a06_pit.txt --images-dir rescue-images --strategy recovery-reflash \
+    --out rescue-plan.json
 cairn samsung diagnose --log heimdall_flash.log --partition super
 
 # Offline, source-cited plain-language explanations for rules, findings, levels.

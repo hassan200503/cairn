@@ -157,6 +157,13 @@ from cairn.samsung.plan import (
     wipe_consent_sentence,
     write_plan,
 )
+from cairn.samsung.rescue import (
+    STRATEGY_IDS,
+    RescueFacts,
+    RescueUnavailable,
+    build_rescue_plan,
+    tri_from_optional_bool,
+)
 from cairn.samsung.transfer import analyze_entries, next_session
 from cairn.sim.invocation import fastboot_simulator_prefix
 from cairn.sim.transcript import TRANSCRIPT_ENV
@@ -335,6 +342,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="directory for state (default: CAIRN_STATE_DIR or ~/.cairn)",
     )
     admin_status.add_argument("--json", action="store_true", help="emit machine-readable output")
+    admin_protect = admin_sub.add_parser(
+        "protect-keys",
+        help="encrypt any legacy plaintext provider API keys in place",
+    )
+    admin_protect.add_argument(
+        "--state-dir",
+        type=Path,
+        help="directory for state (default: CAIRN_STATE_DIR or ~/.cairn)",
+    )
+    admin_protect.add_argument("--json", action="store_true", help="emit machine-readable output")
 
     evolve = subparsers.add_parser(
         "evolve",
@@ -1666,6 +1683,99 @@ def build_parser() -> argparse.ArgumentParser:
     )
     samsung_wipe.add_argument("--key", type=Path, help="approval key file used to verify --token")
     samsung_wipe.add_argument("--json", action="store_true", help="emit machine-readable output")
+    samsung_rescue = samsung_sub.add_parser(
+        "rescue",
+        help="evaluate cited rescue routes and build a stock-recovery or sparse-userdata plan",
+    )
+    for flag in ("--bl", "--ap", "--cp", "--csc", "--home-csc"):
+        samsung_rescue.add_argument(flag, type=Path)
+    samsung_rescue.add_argument(
+        "--md5",
+        action="append",
+        metavar="ROLE=HEX",
+        help="publisher MD5 for a slot without an appended checksum, e.g. --md5 AP=<32 hex>",
+    )
+    samsung_rescue.add_argument(
+        "--pit", type=Path, required=True, help="saved heimdall print-pit dump"
+    )
+    samsung_rescue.add_argument(
+        "--images-dir",
+        type=Path,
+        required=True,
+        help="directory to extract the rescue image into",
+    )
+    samsung_rescue.add_argument("--out", type=Path, help="write the built rescue plan to this path")
+    samsung_rescue.add_argument(
+        "--strategy",
+        choices=("auto", *STRATEGY_IDS),
+        default="auto",
+        help="rescue strategy (default: auto picks the best cited buildable route)",
+    )
+    samsung_rescue.add_argument(
+        "--userdata-size",
+        type=int,
+        metavar="BYTES",
+        help="expanded userdata partition size for sparse-userdata when the PIT reports it dynamic",
+    )
+    samsung_rescue.add_argument(
+        "--lz4",
+        type=Path,
+        help="pinned lz4 binary, required only when the recovery member is lz4-compressed",
+    )
+    samsung_rescue.add_argument(
+        "--heimdall",
+        type=Path,
+        help="path to the pinned Heimdall binary (default: CAIRN_HEIMDALL or PATH)",
+    )
+    samsung_rescue.add_argument(
+        "--recovery-factory-reset",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="whether the phone's recovery menu shows Wipe data/factory reset",
+    )
+    samsung_rescue.add_argument(
+        "--bootloader-unlocked",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="whether the bootloader is legitimately unlocked",
+    )
+    samsung_rescue.add_argument(
+        "--fastboot-available",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="whether fastboot/fastbootd is reachable",
+    )
+    samsung_rescue.add_argument(
+        "--samsung-download-mode",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="whether the phone is currently in Download Mode",
+    )
+    samsung_rescue.add_argument(
+        "--simulate",
+        action="store_true",
+        help="rehearse the built rescue plan in the simulator; no device is touched (ADR-027)",
+    )
+    samsung_rescue.add_argument(
+        "--journal",
+        type=Path,
+        help="journal path for --simulate (required with --simulate)",
+    )
+    samsung_rescue.add_argument(
+        "--consent",
+        help="exact wipe sentence for a wiping sparse-userdata simulation",
+    )
+    samsung_rescue.add_argument(
+        "--device-model",
+        help="device model for the simulated safety checks (default: package model)",
+    )
+    samsung_rescue.add_argument(
+        "--device-binary-floor",
+        type=int,
+        metavar="N",
+        help="Knox binary floor for the simulated safety checks (default: package binary)",
+    )
+    samsung_rescue.add_argument("--json", action="store_true", help="emit machine-readable output")
     samsung_budget = samsung_sub.add_parser(
         "budget",
         help="analyze a plan against the HF-0003 Heimdall transfer budget (no device writes)",
@@ -4358,6 +4468,8 @@ def _run_samsung(args: argparse.Namespace) -> int:
         return _samsung_execute(args, command)
     if subcommand == "wipe":
         return _samsung_wipe(args, command)
+    if subcommand == "rescue":
+        return _samsung_rescue(args, command)
     if subcommand == "approval":
         return _samsung_approval(args, command)
     if subcommand == "budget":
@@ -4365,7 +4477,7 @@ def _run_samsung(args: argparse.Namespace) -> int:
     if subcommand == "diagnose":
         return _samsung_diagnose(args, command)
     print(
-        f"{command}: choose detect, pit, inspect, plan, execute, wipe, approval, "
+        f"{command}: choose detect, pit, inspect, plan, execute, wipe, rescue, approval, "
         "budget, or diagnose",
         file=sys.stderr,
     )
@@ -5144,6 +5256,182 @@ def _samsung_wipe(args: argparse.Namespace, command: str) -> int:
     return EXIT_OK
 
 
+def _samsung_rescue(args: argparse.Namespace, command: str) -> int:
+    package_paths = (args.bl, args.ap, args.cp, args.csc, args.home_csc)
+    if all(path is None for path in package_paths):
+        print(
+            f"{command}: supply at least one of --bl/--ap/--cp/--csc/--home-csc",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
+    if args.simulate and args.journal is None:
+        print(f"{command}: --simulate requires --journal", file=sys.stderr)
+        return EXIT_USAGE
+    try:
+        pit = parse_pit_file(args.pit)
+        package = inspect_package(
+            bl=args.bl,
+            ap=args.ap,
+            cp=args.cp,
+            csc=args.csc,
+            home_csc=args.home_csc,
+            expected_md5=_parse_md5_args(args.md5, command),
+        )
+    except (VerificationError, ProtocolError, OSError, ValueError) as exc:
+        print(f"{command}: {exc}", file=sys.stderr)
+        return EXIT_FAILED
+    heimdall_version = "v2.1.0"
+    if args.heimdall is not None:
+        pinned = _pinned_heimdall_version(args, command)
+        if pinned is None:
+            return EXIT_USAGE
+        heimdall_version = pinned
+    try:
+        facts = RescueFacts(
+            recovery_factory_reset=tri_from_optional_bool(args.recovery_factory_reset),
+            bootloader_unlocked=tri_from_optional_bool(args.bootloader_unlocked),
+            fastboot_available=tri_from_optional_bool(args.fastboot_available),
+            samsung_download_mode=tri_from_optional_bool(args.samsung_download_mode),
+        )
+    except VerificationError as exc:
+        print(f"{command}: {exc}", file=sys.stderr)
+        return EXIT_FAILED
+    try:
+        outcome = build_rescue_plan(
+            package=package,
+            pit=pit,
+            images_dir=args.images_dir,
+            heimdall_version=heimdall_version,
+            strategy=args.strategy,
+            facts=facts,
+            userdata_size=args.userdata_size,
+            lz4_binary=args.lz4,
+        )
+    except RescueUnavailable as exc:
+        print(f"{command}: {exc}", file=sys.stderr)
+        return EXIT_UNKNOWN
+    except (VerificationError, ProtocolError, OSError) as exc:
+        print(f"{command}: {exc}", file=sys.stderr)
+        return EXIT_FAILED
+    if outcome.plan is not None and args.out is not None:
+        try:
+            write_plan(outcome.plan, args.out)
+        except OSError as exc:
+            print(f"{command}: could not write plan: {exc}", file=sys.stderr)
+            return EXIT_FAILED
+    simulation_payload: dict[str, object] | None = None
+    simulated_flashed = 0
+    if args.simulate:
+        if outcome.plan is None:
+            print(
+                f"{command}: the selected route {outcome.selected_strategy!r} has no host "
+                "flash plan to simulate",
+                file=sys.stderr,
+            )
+            return EXIT_USAGE
+        assert args.journal is not None
+        try:
+            result = execute_samsung(
+                outcome.plan,
+                transport=SimulatedHeimdall(),
+                real=False,
+                journal_path=args.journal,
+                consent=args.consent,
+                device_model=args.device_model or package.model,
+                device_binary_floor=(
+                    args.device_binary_floor
+                    if args.device_binary_floor is not None
+                    else outcome.plan.binary_version
+                ),
+                live_pit=pit,
+                pit_digest_check=True,
+            )
+        except SamsungRefused as exc:
+            print(f"{command}: {exc}", file=sys.stderr)
+            return EXIT_UNKNOWN
+        except (ToolError, VerificationError, ProtocolError, ValueError) as exc:
+            print(f"{command}: {exc}", file=sys.stderr)
+            return EXIT_FAILED
+        simulated_flashed = len(result.flashed)
+        simulation_payload = {
+            "simulated": True,
+            "mode": "simulated",
+            "verification_level": "SIMULATED",
+            "ok": result.ok,
+            "flashed": list(result.flashed),
+            "journal": str(result.journal_path),
+            "duration_s": result.duration_s,
+        }
+    payload = outcome.to_dict()
+    if outcome.plan is not None:
+        payload["plan_path"] = str(args.out) if args.out is not None else None
+        payload["wipe"] = outcome.plan.wipe
+        payload["entry_count"] = len(outcome.plan.entries)
+        payload["entries"] = [
+            {
+                "partition": entry.partition,
+                "sha256": entry.sha256,
+                "size": entry.size,
+                "from_role": entry.from_role,
+                "member_name": entry.member_name,
+            }
+            for entry in outcome.plan.entries
+        ]
+        payload["consent_sentence"] = (
+            wipe_consent_sentence(outcome.plan.model, outcome.plan.csc_version)
+            if outcome.plan.wipe
+            else None
+        )
+    if simulation_payload is not None:
+        payload["simulation"] = simulation_payload
+    if args.json:
+        print(json.dumps(payload, indent=2))
+    else:
+        print(
+            f"cairn samsung rescue: recommended {outcome.report.recommended or 'none'}; "
+            f"selected {outcome.selected_strategy}"
+        )
+        for candidate in outcome.report.candidates:
+            print(
+                f"  {candidate.strategy:<22} {candidate.state.name:<7} "
+                f"{candidate.evidence_status:<18} {candidate.route}"
+            )
+            for reason in candidate.reasons:
+                print(f"      {reason}")
+            for citation in candidate.citations:
+                if citation == "UNKNOWN":
+                    continue
+                print(f"      citation: {citation}")
+        if outcome.plan is None:
+            next_candidate = outcome.report.candidate(outcome.selected_strategy)
+            if next_candidate is not None:
+                print(f"Next action: {next_candidate.title}")
+                for step in next_candidate.steps:
+                    print(f"  - {step}")
+        else:
+            print(
+                f"Rescue plan: {len(outcome.plan.entries)} entry, wipe={outcome.plan.wipe}, "
+                f"plan sha256 {outcome.plan.plan_sha256}"
+            )
+            for entry in outcome.plan.entries:
+                print(
+                    f"  {entry.partition:<16} <- {entry.from_role}/{entry.member_name} "
+                    f"({entry.size} B, sha256 {entry.sha256[:16]}...)"
+                )
+            if outcome.plan.wipe:
+                print("This plan WIPES the device. Consent sentence:")
+                print("  " + wipe_consent_sentence(outcome.plan.model, outcome.plan.csc_version))
+        for note in outcome.notes:
+            print(f"note: {note}")
+        if simulation_payload is not None:
+            print(
+                f"cairn samsung rescue [SIMULATED]: flashed {simulated_flashed} "
+                f"partition(s); journal {simulation_payload['journal']}"
+            )
+            print("No device was touched: this was a simulator rehearsal (ADR-027).")
+    return EXIT_OK
+
+
 if __name__ == "__main__":
     raise SystemExit(main())
 
@@ -5251,14 +5539,39 @@ def _run_admin(args: argparse.Namespace) -> int:
             print("Use it to unlock Admin -> AI Providers, then register this PC's passkey.")
             print("Rotate later with: cairn admin passcode --reset")
         return EXIT_OK
+    if command == "protect-keys":
+        settings_store = AiSettingsStore(state_dir)
+        try:
+            result = settings_store.migrate_legacy()
+        except Exception as exc:
+            if args.json:
+                print(json.dumps({"status": "error", "error": str(exc)}, indent=2))
+            else:
+                print(f"cairn admin protect-keys: {exc}", file=sys.stderr)
+            return EXIT_FAILED
+        payload = {"state_dir": str(state_dir), **result}
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print(f"cairn admin protect-keys ({state_dir})")
+            print(
+                f"  migrated: {result.get('migrated', 0)}; re-encrypted: "
+                f"{result.get('reencrypted', 0)}; encrypted keys: "
+                f"{result.get('keys_encrypted', 0)}/{result.get('keys_total', 0)} "
+                f"via {result.get('scheme', 'none')}"
+            )
+        return EXIT_OK
     if command == "status":
         store = AdminAuthStore(state_dir)
         passcode_configured = store.has_passcode()
         passkeys = store.list_credentials()
         active = runtime.active_provider_summary(state_dir)
+        settings_store = AiSettingsStore(state_dir)
         settings_error: str | None = None
+        provider_keys: dict[str, object] | None = None
         try:
-            AiSettingsStore(state_dir).load()
+            loaded_settings = settings_store.load()
+            provider_keys = settings_store.protection_status(loaded_settings)
         except Exception as exc:
             settings_error = str(exc)
         payload = {
@@ -5266,6 +5579,7 @@ def _run_admin(args: argparse.Namespace) -> int:
             "passcode_configured": passcode_configured,
             "passkey_count": len(passkeys),
             "active_ai": active,
+            "provider_keys": provider_keys,
             "settings_error": settings_error,
         }
         if args.json:
@@ -5282,10 +5596,16 @@ def _run_admin(args: argparse.Namespace) -> int:
             override = active.get("env_override")
             if isinstance(override, dict) and override.get("note"):
                 print(f"  env: {override.get('note')}")
+            if provider_keys is not None:
+                print(
+                    f"  provider keys: encrypted {provider_keys.get('keys_encrypted', 0)}/"
+                    f"{provider_keys.get('keys_total', 0)} "
+                    f"({provider_keys.get('scheme', 'none')})"
+                )
             if settings_error:
                 print(f"  settings error: {settings_error}")
         return EXIT_OK
-    print("cairn admin: use 'passcode' or 'status'", file=sys.stderr)
+    print("cairn admin: use 'passcode', 'status', or 'protect-keys'", file=sys.stderr)
     return EXIT_USAGE
 
 

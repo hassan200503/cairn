@@ -1273,7 +1273,9 @@ approval token, or write path; models remain advisory.
 the workbench with a passkey or passcode, see all models and the available free
 models, and the agent and advisor use the chosen model. The WebAuthn module is
 new code with unit and browser verification but no external security review yet;
-API keys are protected by file permissions, not encryption at rest (KU-038).
+API keys were initially protected by file permissions, not encryption at rest.
+ADR-070 adds at-rest encryption and shared sign-in lockout; the external security
+review remains open in KU-038.
 
 ## ADR-053 - Gated real-phase model tool calls and provider connection checks
 
@@ -1906,3 +1908,119 @@ Python stdlib. Tests cover schema migration and dedupe, scrubbing, whitelisted
 journal parsing, citation coverage of SR-001..SR-023, idempotent ingestion,
 source/class weighting, deep-train report and metadata, kill switch, CLI
 wiring, and real `FlashFlow` outcome recording.
+
+## ADR-069 - Cited Samsung Rescue Engine for firmware-blocked factory reset
+
+Date: 2026-12-30
+
+**Context.** The operator confirmed on real hardware that the Windows WinUSB
+repair works and the remaining SM-A065F blocker is the HF-0006 NACK on the
+Download-Mode erase-userdata command `0x64/0x07`. The operator then reported that
+the phone's recovery menu shows no factory-reset option. Repeating the dead
+command cannot help, and FRP, loader-authentication, or signature bypass is
+forbidden by the product rules. Cairn needs a persistent, evidence-driven way to
+find legal routes instead of a single hard-coded dead end.
+
+**Decision.** Add `cairn.samsung.rescue` as a finite, cited route planner and
+plan builder:
+
+- It evaluates every route with tri-state evidence (`TRUE`/`FALSE`/`UNKNOWN`) and
+  deterministic ordering: `recovery-wipe`, `recovery-reflash`, `sparse-userdata`,
+  `fastboot-unlocked`, `odin-style-userdata`, and `official-service`. Missing
+  facts stay `UNKNOWN`; `odin-style-userdata` stays `UNKNOWN` until KU-037 has a
+  real lab finding; the official-service stop path is always available.
+- `recovery-reflash` extracts only the verified stock `recovery` member from an
+  official AP package using the PIT mapping and builds a normal non-wipe
+  `SamsungFlashPlan`. HF-0002 and HF-0003 observed small partition writes one per
+  Download-Mode entry; restoring the stock recovery menu is a cited hypothesis,
+  not a hardware-proven result (KU-041).
+- `sparse-userdata` builds a one-entry wiping plan from a small Android sparse
+  image (`cairn.samsung.sparse`). The encoder uses FILL chunks with a zero fill
+  value because DONT_CARE lets a writer skip the blocks. For 16 GiB userdata the
+  image is 16,412 bytes, inside the HF-0003 transfer budget. The plan requires
+  verified AP plus CSC/HOME_CSC identity, the exact wipe-consent sentence, and an
+  explicit size when the PIT reports userdata dynamic (KU-040). Actual firmware
+  acceptance is UNKNOWN until a lab finding records it.
+- `execute_samsung` validates a sparse image's expanded size against a known PIT
+  capacity before any write, not just the compressed file size. Both rescue
+  plans reuse the existing approval token, local policy, live-PIT digest,
+  safety-rule subset, typed consent, journal, simulator-first execution, and
+  V0/SIMULATED labels. The executor still has no path for FRP, loader-auth, or
+  signature bypass.
+- `cairn samsung rescue` evaluates/builds/simulates plans; `POST /api/samsung`
+  action `rescue`, the read/simulate `samsung_rescue` agent tool, and a Samsung
+  workbench Rescue card expose the same service. Real writes stay on the existing
+  `cairn samsung execute --real` gate stack.
+
+**Consequences.** Cairn now turns the HF-0006 dead end into an evidence-labelled
+route search with real buildable plans, without weakening any safety gate or
+claiming unverified hardware success. Operators can reflash stock recovery,
+simulate a sparse userdata plan, and inspect cited blockers; hardware results
+must be recorded as findings before the hypotheses become supported facts.
+
+**Tests.** `tests/test_samsung_rescue.py` covers sparse golden layout and an
+independent decoder, the 16 GiB tiny payload, malformed-image refusals, route
+matrix and fallbacks, recovery-only plan build, sparse plan build and simulated
+execution, explicit size/identity refusals, expanded-size capacity refusal,
+CLI plan/simulation flows, and service artifact creation.
+
+## ADR-070 - At-rest protection for stored AI provider keys and shared admin sign-in lockout
+
+Date: 2026-12-31
+
+**Context.** AI provider API keys were stored in plaintext in
+`<state-dir>/ai/providers.json` with owner-only POSIX modes and atomic writes
+(ADR-052). On Windows `chmod` is mostly a no-op, so a copied settings file or
+offline backup exposed every stored key. The stored-file boundary needed
+encryption at rest without adding a runtime dependency (ADR-028), and the admin
+passcode and passkey sign-in paths needed one shared brute-force lockout instead
+of separate counters. KU-038 tracks both the encryption and the pending external
+security review of the admin auth and key-protection code.
+
+**Decision.** Add `cairn.ai.keyprotect` and schema 2 of `cairn.ai.store`:
+
+- On Windows the default protector is `dpapi-user-v1`: current-user DPAPI via
+  `ctypes` (`CryptProtectData`/`CryptUnprotectData`) with
+  `CRYPTPROTECT_UI_FORBIDDEN` and a fixed application entropy value. The
+  ciphertext is bound to the Windows account; copying the file to another
+  account or an offline backup does not expose the key. A process running as
+  the same user can still request decryption, which stays the stated local
+  boundary in `SECURITY.md`.
+- When `CAIRN_AI_SETTINGS_PASSPHRASE` is set (12..1024 characters, no control
+  characters), or on non-Windows hosts where a passphrase must be supplied, the
+  envelope scheme is `pbkdf2-hmac-sha256-ctr-v1`: PBKDF2-HMAC-SHA256 with
+  600,000 iterations derives 64 bytes split into domain-separated encryption and
+  MAC keys; encryption is an HMAC-SHA256-CTR keystream over a 16-byte nonce and
+  authentication is an encrypt-then-MAC HMAC-SHA256 tag covering the domain,
+  scheme, work factor, salt, nonce, and ciphertext. Envelope parsing is strict
+  and bounded (canonical base64url, field sizes, work-factor range 100,000..10M,
+  UTF-8 plaintext). This is hand-rolled stdlib cryptography pending the external
+  review tracked by KU-032/KU-038, not a claim of review.
+- Every saved key is written only as `api_key_protected`; saving fails closed
+  with a clear error when no protector is available. Schema 1 plaintext files
+  remain readable for migration and are flagged by `protection_status()`;
+  `cairn admin protect-keys` re-encrypts legacy plaintext keys and keys stored
+  under a different active protector, reporting counts without secrets.
+  `protection_status()` distinguishes the stored scheme (`none`, one scheme, or
+  `mixed`) from `new_key_scheme`, and the admin status/UI surface the state and
+  legacy-key warning without returning keys.
+- `AdminAuthStore` applies one exponential lockout (60 s base, 900 s cap) across
+  passcode and passkey sign-in. Passkey begin/finish check the lockout, failed
+  passkey attempts increment the shared counter, and a successful passkey login
+  resets it; successful passcode verification already reset it.
+
+**Consequences.** Windows hosts get OS-backed at-rest encryption by default and
+other hosts have an explicit passphrase option; legacy files are discoverable
+and migratable in place. The protection depends on the Windows account or the
+passphrase strength, and a same-user process can still decrypt the Windows
+protector, so this is a local-boundary control, not a defense against a fully
+compromised host. The envelope construction, DPAPI integration, WebAuthn
+implementation, and admin session handling still require the external KU-038
+review; no real-device or hardware claim changes.
+
+**Tests.** `tests/test_admin_ai.py` covers encrypted round trip and redaction,
+wrong passphrase and tamper refusal, malformed envelope fields and work
+factors, fail-closed saving without a protector, schema boolean and mixed-field
+rejection, legacy migration and protector-change re-encryption, CLI
+`admin protect-keys`/`status` redaction and failure, Windows DPAPI round
+trip/tamper, and shared passcode/passkey lockout.

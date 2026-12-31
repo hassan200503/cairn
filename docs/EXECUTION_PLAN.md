@@ -429,8 +429,8 @@ binding-hash/key-id checks, a dropped `binding_payload` field, disabled hex64
 validation, a dropped required fingerprint fact, and stale required facts
 accepted. The first run exposed a real gap — no test pinned the
 `archive_sha256` comparison — which `test_verify_is_false_when_the_archive_hash_changed`
-now kills. Recorded run: **48/48 mutants killed** (33 rule mutants + 15
-approval mutants).
+now kills. Recorded run at T20: **48/48 mutants killed** (33 rule mutants + 15
+approval mutants; later families bring the current harness to 66/66).
 
 ### T21 - Super metadata parser (SR-011 metadata half)
 

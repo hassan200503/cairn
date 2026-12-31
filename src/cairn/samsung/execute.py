@@ -52,6 +52,7 @@ from cairn.samsung.plan import (
     normalize_model,
     wipe_consent_sentence,
 )
+from cairn.samsung.sparse import inspect_sparse_image, is_sparse_image
 from cairn.samsung.transfer import analyze_entries
 
 _SESSION_SETTLE_S: Final = 5.0
@@ -113,8 +114,8 @@ def check_wipe_consent(plan: SamsungFlashPlan, consent: str | None) -> CheckStat
         )
     return CheckState(
         state=Tri.TRUE,
-        detail="plan uses HOME_CSC; data is preserved and no wipe acknowledgment is required",
-        evidence_ids=("consent:home-csc",),
+        detail="plan does not request a wipe; no wipe acknowledgment is required",
+        evidence_ids=("consent:no-wipe",),
     )
 
 
@@ -416,17 +417,22 @@ def execute_samsung(
             "(the digest-verified PIT dump) or run without --resume-from"
         )
     by_name = {e.partition_name: e for e in fit_pit.entries}
+    sparse_expanded: dict[str, int] = {}
     for entry in pending:
         pit_entry = by_name.get(entry.partition)
         if pit_entry is None:
             raise SamsungRefused(f"partition {entry.partition!r} is not in the device PIT")
+        if is_sparse_image(entry.image_path):
+            info = inspect_sparse_image(entry.image_path)
+            sparse_expanded[entry.partition] = info.expanded_size
         if pit_entry.block_count == 0:
             continue  # dynamically sized (e.g. userdata); nothing to compare
         block_size = 4096 if "UFS" in pit_entry.device_type else 512
         capacity = pit_entry.block_count * block_size
-        if entry.size > capacity:
+        write_size = sparse_expanded.get(entry.partition, entry.size)
+        if write_size > capacity:
             raise SamsungRefused(
-                f"image for {entry.partition!r} ({entry.size} bytes) does not fit "
+                f"image for {entry.partition!r} ({write_size} bytes) does not fit "
                 f"the partition ({capacity} bytes)"
             )
     journal.append(
@@ -434,6 +440,7 @@ def execute_samsung(
         {
             "step": "image-fit",
             "partitions": sorted(e.partition for e in pending),
+            "sparse_expanded_sizes": sparse_expanded,
             "detail": "every image fits its partition (exact arithmetic)",
         },
     )

@@ -147,6 +147,7 @@ def build_flash_entries(
     images_dir: Path,
     lz4_binary: Path | None = None,
     skip_partitions: tuple[str, ...] = (),
+    only_partitions: tuple[str, ...] | None = None,
 ) -> BuiltPlan:
     """Extract package members and map them to PIT partitions.
 
@@ -173,6 +174,7 @@ def build_flash_entries(
 
     entries_by_partition: dict[str, FlashEntry] = {}
     skipped: list[SkippedMember] = []
+    targets = None if only_partitions is None else {name.lower() for name in only_partitions}
     for file in package.files():
         for member in file.members:
             if _is_non_flashable(member):
@@ -198,6 +200,18 @@ def build_flash_entries(
                 )
                 continue
             partition = _map_member(member, file, by_partition, by_flash_name)
+            if targets is not None and partition.lower() not in targets:
+                skipped.append(
+                    SkippedMember(
+                        role=file.role,
+                        member_name=member.name,
+                        reason=(
+                            f"partition {partition!r} is outside the targeted extraction set; "
+                            "recorded so the plan hash covers the omission"
+                        ),
+                    )
+                )
+                continue
             if partition in skip_partitions:
                 skipped.append(
                     SkippedMember(

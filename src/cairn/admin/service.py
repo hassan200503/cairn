@@ -64,13 +64,13 @@ class AdminService:
         iterations: int = PBKDF2_ITERATIONS,
     ) -> None:
         self.state_dir = state_dir
+        self._env = env
         self.auth = AdminAuthStore(state_dir, clock=clock, iterations=iterations)
-        self.store = AiSettingsStore(state_dir)
+        self.store = AiSettingsStore(state_dir, env=self._env)
         self.origin = origin.rstrip("/")
         parsed = urlsplit(self.origin)
         self.rp_id = parsed.hostname or "localhost"
         self._transport = transport
-        self._env = env
         self._lock = threading.RLock()
 
     # ------------------------------------------------------------ helpers
@@ -238,6 +238,7 @@ class AdminService:
 
     def _passkey_login_begin(self, context: _RequestContext) -> tuple[int, dict[str, object]]:
         self._require_localhost(context.host)
+        self.auth.check_login_allowed()
         credentials = self.auth.list_credentials()
         if not credentials:
             raise AdminError(
@@ -268,6 +269,7 @@ class AdminService:
         self, body: Mapping[str, object], context: _RequestContext
     ) -> tuple[int, dict[str, object]]:
         self._require_localhost(context.host)
+        self.auth.check_login_allowed()
         credential = body.get("credential")
         if not isinstance(credential, Mapping):
             raise AdminError("credential is required", status=400)
@@ -276,6 +278,7 @@ class AdminService:
         credential_id = credential.get("id")
         stored = self.auth.get_credential(credential_id)
         if stored is None or not isinstance(credential_id, str):
+            self.auth.register_login_failure()
             raise AdminError("this passkey is not registered on this workbench", status=401)
         public_key = stored.get("public_key")
         sign_count = stored.get("sign_count")
@@ -293,7 +296,9 @@ class AdminService:
                 expected_rp_id=self.rp_id,
             )
         except webauthn.WebAuthnError as exc:
+            self.auth.register_login_failure()
             raise AdminError(f"passkey sign-in failed: {exc}", status=401) from exc
+        self.auth.reset_login_failures()
         self.auth.update_credential_login(
             credential_id, sign_count=new_count, last_used_at=utc_now()
         )

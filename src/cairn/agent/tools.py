@@ -280,6 +280,19 @@ def build_tools(context: Mapping[str, Any] | None = None) -> ToolRegistry:
 
     add("samsung_plan", "Build a Samsung flash plan.", "simulate", samsung_plan)
 
+    def samsung_rescue(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+        body = _read_body(args)
+        body.setdefault("action", "rescue")
+        return _service(ctx, "POST", "samsung", body)
+
+    add(
+        "samsung_rescue",
+        "Evaluate cited Samsung rescue routes and build a stock-recovery reflash or "
+        "sparse-userdata plan. It never bypasses FRP or approval gates.",
+        "simulate",
+        samsung_rescue,
+    )
+
     def samsung_budget(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
         body = _read_body(args)
         body.setdefault("action", "budget")

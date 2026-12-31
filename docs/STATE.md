@@ -10,16 +10,25 @@ Everything here is verifiable against the repository. If a claim in this file
 cannot be checked from the code, the tests, the fixtures, or a cited source, it
 does not belong here; it belongs in [`KNOWN_UNKNOWNS.md`](KNOWN_UNKNOWNS.md).
 
-**Last updated:** 2026-12-30, after the v0.3.18 slice (provenance-separated cited real/incident/journal ingestion, a 49-scenario cited critical curriculum, class-balanced deep training via `cairn evolve --deep-train`, and a live advisory training run that saved an unpromoted candidate because only 14 real rows exist, ADR-068); previous v0.3.17 (cited blocker playbooks with persistent Samsung capability memory, HF-0006 real-device confirmation as HF-0007, the advisory self-observing Cairn Mind layer, and a larger priority-weighted neural network, ADR-065..ADR-067); previous v0.3.16 (the Samsung Windows driver helper now creates and self-signs a catalog for the generated WinUSB INF package because Windows with Code Integrity enforced rejects an unsigned INF with `0xE000022F`, ADR-064); v0.3.15 (the Samsung Windows driver helper now matches only an exact composite hardID WinUSB INF, generates a minimal inbox WinUSB INF when none is installed, always writes its result, and reports UAC/launcher diagnostics; the MLP is now a residual layer-normalised GELU network with cosine annealing and self-built advisory feature predicates, ADR-062/ADR-063; plus v0.3.14 fixed the deterministic Samsung wipe fallback's recursive nested progress reporter, ADR-061; plus v0.3.13 provider timeouts and other model provider failures no longer kill the AI Flash simulation flow; the flow records the failed attempt, gives each model call one request, and falls back to the deterministic simulation rehearsal through the same registered simulation-only tool and gates, with `provider_error` and `flash_fallback` events in the live timeline, ADR-060; plus v0.3.12 fixed UAC driver-repair argument quoting, composite-node SetupAPI probe that no longer selects the Modem child, live percentage ring and three-stage rows inside the DEVICE DETECTED circle, ADR-059; plus v0.3.11 instant deterministic Samsung real start after approval, fast SetupAPI driver probe with one retry and UAC repair, live three-stage progress board, blocker/fix learning memory, ADR-058; plus v0.3.10 one-click Samsung real-write approval dialog and real-enabled installer shortcut, ADR-057; plus v0.3.9 Linux `mypy` guard fix; plus v0.3.8 model-called Windows driver repair behind UAC and portaled real-write confirmation dialog, ADR-056; plus v0.3.7 Samsung Download Mode auto-flash profile, cached read-only detection, single-use simulation grants, typed confirmation dialog, ADR-055; provider connection-test timeout fix); previous release v0.3.6 covered gated real-phase model tool calls and provider connection checks, ADR-053, and read-only grounded Advisor mode, ADR-054; previous update released the NVIDIA NIM provider and locked AI provider admin slice as v0.3.5 (ADR-052, KU-038); earlier update 2026-12-26 after the simulation-first, self-healing flash flow and the warm-started 128-feature neural network slice (ADR-050, ADR-051), released as v0.3.4; earlier update 2026-12-25 after HF-0006 recorded and failure classifier hardened for the erase-userdata NACK: SM-A065F rejects `0x64/0x07` (NAND_ERASE); cairn cannot auto-remove a lock screen on this firmware via Download Mode
+**Last updated:** 2026-12-31, after the v0.3.20 slice (at-rest encryption for stored AI provider keys via Windows DPAPI or passphrase envelope, schema-2 migration with legacy-plaintext flagging, shared admin passcode/passkey lockout, and live model-provider probes, ADR-070); previous v0.3.19 (cited Samsung Rescue Engine that evaluates legal HF-0006 rescue routes and builds stock-recovery reflash or FILL-zero sparse userdata plans, ADR-069); previous v0.3.18 (provenance-separated cited real/incident/journal ingestion, a 49-scenario cited critical curriculum, class-balanced deep training via `cairn evolve --deep-train`, and a live advisory training run that saved an unpromoted candidate because only 14 real rows exist, ADR-068); previous v0.3.17 (cited blocker playbooks with persistent Samsung capability memory, HF-0006 real-device confirmation as HF-0007, the advisory self-observing Cairn Mind layer, and a larger priority-weighted neural network, ADR-065..ADR-067); previous v0.3.16 (the Samsung Windows driver helper now creates and self-signs a catalog for the generated WinUSB INF package because Windows with Code Integrity enforced rejects an unsigned INF with `0xE000022F`, ADR-064); v0.3.15 (the Samsung Windows driver helper now matches only an exact composite hardID WinUSB INF, generates a minimal inbox WinUSB INF when none is installed, always writes its result, and reports UAC/launcher diagnostics; the MLP is now a residual layer-normalised GELU network with cosine annealing and self-built advisory feature predicates, ADR-062/ADR-063; plus v0.3.14 fixed the deterministic Samsung wipe fallback's recursive nested progress reporter, ADR-061; plus v0.3.13 provider timeouts and other model provider failures no longer kill the AI Flash simulation flow; the flow records the failed attempt, gives each model call one request, and falls back to the deterministic simulation rehearsal through the same registered simulation-only tool and gates, with `provider_error` and `flash_fallback` events in the live timeline, ADR-060; plus v0.3.12 fixed UAC driver-repair argument quoting, composite-node SetupAPI probe that no longer selects the Modem child, live percentage ring and three-stage rows inside the DEVICE DETECTED circle, ADR-059; plus v0.3.11 instant deterministic Samsung real start after approval, fast SetupAPI driver probe with one retry and UAC repair, live three-stage progress board, blocker/fix learning memory, ADR-058; plus v0.3.10 one-click Samsung real-write approval dialog and real-enabled installer shortcut, ADR-057; plus v0.3.9 Linux `mypy` guard fix; plus v0.3.8 model-called Windows driver repair behind UAC and portaled real-write confirmation dialog, ADR-056; plus v0.3.7 Samsung Download Mode auto-flash profile, cached read-only detection, single-use simulation grants, typed confirmation dialog, ADR-055; provider connection-test timeout fix); previous release v0.3.6 covered gated real-phase model tool calls and provider connection checks, ADR-053, and read-only grounded Advisor mode, ADR-054; previous update released the NVIDIA NIM provider and locked AI provider admin slice as v0.3.5 (ADR-052, KU-038); earlier update 2026-12-26 after the simulation-first, self-healing flash flow and the warm-started 128-feature neural network slice (ADR-050, ADR-051), released as v0.3.4; earlier update 2026-12-25 after HF-0006 recorded and failure classifier hardened for the erase-userdata NACK: SM-A065F rejects `0x64/0x07` (NAND_ERASE); cairn cannot auto-remove a lock screen on this firmware via Download Mode
 (ADR-041), the Samsung transfer-budget / failure-classifier slice (ADR-042),
 the source-cited knowledge-base slice (ADR-043), and the Samsung factory-reset
 (erase-userdata) slice (ADR-044, KU-037).
-The latest release is now v0.3.18 (provenance-separated cited real-finding,
-incident, real-journal, and 49-scenario curriculum ingestion plus
-`cairn evolve --deep-train` with source weighting and class balance; the live
-run trained 96 samples for 48 epochs, saved an advisory candidate, and kept it
-unpromoted because only 14 real rows exist against the unchanged 30-row gate,
-ADR-068);
+The latest release is now v0.3.20 (ADR-070: at-rest protection for stored AI
+provider keys using Windows current-user DPAPI or a PBKDF2-HMAC-SHA256 +
+HMAC-SHA256-CTR passphrase envelope, schema-2 migration with legacy-plaintext
+flagging and fail-closed saves, `cairn admin protect-keys`, key-protection
+status in admin CLI/API/UI, and shared passcode/passkey exponential sign-in
+lockout; KU-038 external review still open), plus v0.3.19 (the cited Samsung
+Rescue Engine with a tri-state route planner, stock-recovery reflash plan,
+FILL-zero sparse userdata plan, CLI/service/UI integration, and sparse
+expanded-size capacity check in the executor, ADR-069; KU-040 and KU-041 track
+the hardware hypotheses);
+plus v0.3.18 (provenance-separated cited real-finding, incident, real-journal,
+and 49-scenario curriculum ingestion plus `cairn evolve --deep-train` with
+source weighting and class balance; the live run trained 96 samples for 48
+epochs, saved an advisory candidate, and kept it unpromoted because only 14
+real rows exist against the unchanged 30-row gate, ADR-068);
 plus v0.3.17 (cited blocker playbooks and persistent Samsung capability
 memory, the advisory self-observing Cairn Mind layer, and a larger
 priority-weighted neural network, ADR-065..ADR-067; HF-0007 confirms the
@@ -85,10 +94,22 @@ real fastboot transport ADR-032, Samsung Heimdall path ADR-033/034, HF-0001–HF
 service/job layer ADR-035, React workbench ADR-036, artifacts ADR-038, Samsung
 approval ADR-039, local real-execution policy ADR-040) remains as recorded below.
 The KU-032 external crypto/safety reviews remain open; real-device use before them
-is the operator's explicit risk decision, not a supported configuration. All
-checks are green after the v0.3.18 slice: 971 passed / 7 skipped, ruff/mypy/format
-clean, and the frontend production build passes; the mutation harness last
-reported 66/66 killed. v0.3.18 adds provenance-separated experience ingestion
+is the operator's explicit risk decision, not a supported configuration. KU-038
+also remains open for external review of the admin auth/WebAuthn module and the
+new key-protection envelope; schema-2 at-rest encryption and shared lockout are
+implemented in ADR-070. All checks are green after the v0.3.20 slice:
+996 passed / 7 skipped, ruff/mypy/format clean, the frontend production build
+passes, and the mutation harness reports 66/66 mutants killed. v0.3.20 adds
+`cairn.ai.keyprotect` (Windows current-user DPAPI or a PBKDF2-HMAC-SHA256
+600,000-iteration envelope with domain-separated HMAC-SHA256-CTR encryption and
+encrypt-then-MAC tag), schema-2 settings with legacy-plaintext flagging and
+re-encryption, `cairn admin protect-keys`, key-protection status in admin
+CLI/API/UI, and shared passcode/passkey lockout (ADR-070); live provider probes
+and the configured-model status are recorded in section 11z. v0.3.19 adds the
+cited Samsung Rescue Engine (ADR-069): a finite tri-state route matrix,
+one-partition stock-recovery reflash plans, FILL-zero sparse userdata plans
+inside the HF-0003 budget, CLI/service/UI integration, and an expanded-size
+capacity check in the executor. v0.3.18 adds provenance-separated experience ingestion
 from cited hardware findings, documented host incidents, real local journals,
 and a 49-scenario cited curriculum (SR-001..SR-023, HF, ADR), plus class-balanced
 deep training through `cairn evolve --deep-train` and real-phase `FlashFlow`
@@ -100,9 +121,9 @@ HF-0006 (ADR-065), the advisory self-observing Cairn Mind layer wired into the
 agent loop, flash flow, service events, and workbench (ADR-066), and a larger
 priority-weighted residual GELU network (ADR-067). The gated real run on the
 Windows host confirmed the WinUSB repair and the HF-0006 firmware NACK
-(HF-0007); KU-039 is resolved. KU-038 still tracks unencrypted at-rest provider
-keys and the lack of an external security review of the admin auth/WebAuthn
-module.
+(HF-0007); KU-039 is resolved. KU-038 now tracks the pending external security
+review of the admin auth/WebAuthn module and the key-protection envelope;
+at-rest encryption and shared lockout are implemented in ADR-070.
 
 **How to maintain it:** update this file in the *same commit* as the code change
 it describes. If a slice changes what is implemented, this file changes with it.
@@ -115,7 +136,7 @@ If it gets stale, the next model will trust it and be wrong.
 1. [`STATE.md`](STATE.md) — this file.
 2. [`SPEC_V2.md`](SPEC_V2.md) — the reviewed v2 specification.
 3. [`SAFETY_RULES.md`](SAFETY_RULES.md) — rule IDs, defaults, provenance requirements.
-4. [`DECISIONS.md`](DECISIONS.md) — architecture decision records (ADR-001 … ADR-068).
+4. [`DECISIONS.md`](DECISIONS.md) — architecture decision records (ADR-001 … ADR-070).
 5. [`KNOWN_UNKNOWNS.md`](KNOWN_UNKNOWNS.md) — everything not yet known.
 6. [`EXECUTION_PLAN.md`](EXECUTION_PLAN.md) — workstreams T01…T33.
 7. [`ROADMAP.md`](ROADMAP.md) — milestones M0…M12.
@@ -789,8 +810,9 @@ push, confirm CI green.
     field, disabled hex64 validation, a dropped required fingerprint fact, and
     stale required facts accepted. The first run exposed a real gap — no test
     pinned the `archive_sha256` comparison — now killed by
-    `test_verify_is_false_when_the_archive_hash_changed`. Recorded run:
-    **48/48 mutants killed** (33 rule + 15 approval).
+    `test_verify_is_false_when_the_archive_hash_changed`. Recorded run at T20:
+    **48/48 mutants killed** (33 rule + 15 approval; later families bring the
+    current harness to 66/66).
 12. **T21 — Super metadata parser (landed, with the T24 oracle).** The
     official AOSP `lpmake` host tool is built from pinned source
     (`tools/oracle/build_lpmake.sh`, pins in `tools/oracle/PINNED.md`) in a
@@ -1194,11 +1216,11 @@ real-flashing configuration while those remain open.
   headless Chrome with a CDP virtual authenticator: passcode unlock, passkey
   registration, NVIDIA model fetch (33 models, 33 free, 18 free chat-capable),
   and passkey sign-in all succeeded with no console errors.
-- **Open limits.** KU-038 tracks unencrypted at-rest API keys and the lack of an
-  external review of the admin auth/WebAuthn module. No live NVIDIA chat
-  completion was run because no NVIDIA API key is configured on this machine;
-  the NIM provider and model list are tested with injected transports and the
-  public catalog endpoint.
+- **Open limits (updated 2026-12-31).** At-rest API-key encryption and shared
+  passcode/passkey lockout landed in ADR-070 (v0.3.20); KU-038 now tracks the
+  pending external security review of the admin auth/WebAuthn module and the
+  key-protection envelope. The earlier "no NVIDIA key configured" note was
+  superseded by section 11m and the live provider probes in section 11z.
 
 ## 11k. Gated real-phase tools and provider connection checks (2026-12-27, ADR-053)
 
@@ -1708,6 +1730,121 @@ real-flashing configuration while those remain open.
   `uv run mypy src`, and `uv run pytest -q` pass: 971 passed / 7 skipped. The
   frontend production build passes. Safety-rule and approval-binding logic was
   not changed, so the mutation harness was not rerun (last 66/66 killed).
+
+## 11y. Samsung Rescue Engine for the HF-0006 firmware limit (2026-12-30, ADR-069)
+
+- **Plan matrix.** `cairn.samsung.rescue` evaluates a finite cited route catalogue
+  with tri-state evidence: `recovery-wipe` (operator-confirmed stock recovery,
+  HF-0006), `recovery-reflash` (extract only `recovery.img` from a verified AP
+  package and flash it through the pinned one-partition-per-entry HF-0003
+  cadence), `sparse-userdata` (tiny Android FILL-zero sparse image that avoids
+  `0x64/0x07` and fits the transfer budget), `fastboot-unlocked` (existing
+  fastboot path only when the bootloader is already legitimately unlocked),
+  `odin-style-userdata` (UNKNOWN until KU-037 has a real lab finding), and
+  `official-service` (always-legal stop path). Unknown facts stay UNKNOWN; FRP,
+  loader-authentication, and signature bypass paths are absent.
+- **Sparse payload.** `cairn.samsung.sparse` writes and strictly parses the
+  documented Android sparse format. It uses FILL chunks with fill value zero
+  (not DONT_CARE, which an implementation may skip) and 4 KiB blocks; a 16 GiB
+  userdata overwrite is 16,412 bytes. The parser rejects bad magic/version,
+  truncation, zero blocks, chunk overrun, wrong RAW/FILL/CRC payload sizes,
+  trailing bytes, and sizes above the 64 GiB safety cap. The test suite checks a
+  golden layout and an independent decoder oracle.
+- **Plans and gates.** Recovery reflash builds a one-entry non-wipe plan for
+  `recovery` only and records every excluded member through
+  `build_flash_entries(..., only_partitions=("recovery",))`. Sparse userdata
+  builds a one-entry `userdata` plan with `wipe=True`, exact consent sentence,
+  verified AP plus CSC/HOME_CSC identity, explicit `--userdata-size` when the PIT
+  reports userdata dynamic, and an HF-0003 budget check. `execute_samsung` now
+  checks sparse expanded size against known PIT capacity instead of only the
+  tiny file size. Both plans use the existing approval token, local policy,
+  live PIT, safety engine, consent, journal, simulator-first transport, and
+  V0/SIMULATED labels; no gate was weakened. `cairn samsung rescue` plans and
+  can `--simulate` a built plan; real execution stays `cairn samsung execute
+  --real` with token/key/consent.
+- **Service and UI.** `POST /api/samsung` action `rescue` evaluates routes and
+  stores a rescue plan artifact; the registered `samsung_rescue` tool wraps it.
+  The Samsung workbench page adds a Rescue card to choose a strategy, state the
+  recovery-menu fact and userdata size, evaluate routes, and load the plan into
+  the existing approval/execute flow.
+- **Boundaries.** No real device write or hardware test ran in this slice. Stock
+  recovery reflash and sparse userdata hardware acceptance are hypotheses tracked
+  as KU-040/KU-041; the Odin-style path stays UNKNOWN under KU-037. HF-0006
+  remains confirmed; if the phone has no factory-reset option, Cairn builds cited
+  legal plans and still requires the operator to pass every gate. FRP, loader
+  authentication, and signature-check bypass remain forbidden.
+- **Verification (at v0.3.19).** `uv run ruff check .`, `uv run ruff format --check .`,
+  `uv run mypy src`, and `uv run pytest -q` passed: 987 passed / 7 skipped (16
+  tests in `tests/test_samsung_rescue.py`). Frontend production build passed.
+  Safety-rule and approval-binding logic were not changed, so the mutation
+  harness was not rerun (last recorded 66/66 killed). The v0.3.20 suite count is
+  recorded in section 11z.
+
+## 11z. At-rest AI key protection, shared admin lockout, and live provider probes (2026-12-31, ADR-070)
+
+- **At-rest key protection.** `cairn.ai.keyprotect` implements two stdlib-only
+  protectors: Windows current-user DPAPI (`dpapi-user-v1`, `ctypes`,
+  `CRYPTPROTECT_UI_FORBIDDEN`, fixed application entropy) and a passphrase
+  envelope (`pbkdf2-hmac-sha256-ctr-v1`, PBKDF2-HMAC-SHA256 600,000 iterations,
+  domain-separated HMAC-SHA256-CTR keystream, encrypt-then-MAC HMAC-SHA256 tag
+  over scheme/work factor/salt/nonce/ciphertext). `CAIRN_AI_SETTINGS_PASSPHRASE`
+  (12..1024 characters) selects the passphrase envelope on any host. Envelope
+  parsing is strict and bounded; tamper, wrong passphrase, bad field sizes, and
+  unsupported scheme/version fail closed.
+- **Settings schema 2 and migration.** `AiSettingsStore` writes only
+  `api_key_protected` under schema 2. Schema 1 plaintext remains readable and
+  is flagged in `protection_status()`; saving a key refuses when no protector is
+  available. `protection_status()` reports the stored scheme (`none`, a scheme,
+  or `mixed`), `new_key_scheme`, and encrypted/legacy counts;
+  `migrate_legacy()` encrypts legacy plaintext keys and re-encrypts keys stored
+  under a different active protector. `cairn admin protect-keys` performs the
+  migration and `cairn admin status --json` exposes the non-secret
+  `provider_keys` summary; the AI Providers admin page displays stored-key
+  protection state and a legacy-key warning. The real host state was migrated
+  on 2026-12-31: `cairn admin protect-keys --json` reported `migrated: 1`,
+  `keys_encrypted: 1`, `legacy_plaintext_keys: 0`, `scheme: dpapi-user-v1`, and
+  `cairn admin status --json` confirmed 1/1 encrypted; no secret was printed,
+  and the active model (`nvidia` / `moonshotai/kimi-k3.1-pro`) was unchanged.
+- **Admin lockout.** Passcode and passkey sign-in share one exponential lockout
+  (60 s base, 900 s cap): passkey begin/finish check `check_login_allowed()`,
+  failed passkey attempts call `register_login_failure()`, and a successful
+  passkey login calls `reset_login_failures()`; successful passcode login resets
+  the same counter. Sessions and WebAuthn challenges remain in memory and end on
+  restart.
+- **Security boundary.** On Windows a same-user process can still ask DPAPI to
+  decrypt; the passphrase envelope is hand-rolled ciphertext pending external
+  review. KU-038 remains open for external security review of `keyprotect`,
+  `store`, `admin.auth`, `admin.service`, and `admin.webauthn`; the review bundle
+  now includes this scope. No claim of external review is made.
+- **Live provider probes (2026-12-30/31).** Against the configured NVIDIA NIM
+  endpoint with the stored key (resolved in memory, never printed), the saved
+  active model `moonshotai/kimi-k3.1-pro` timed out on chat completions at
+  60/120/240 s and on a 90 s streaming probe. The catalog model
+  `qwen/qwen4-35b-a3b` answered a simple live probe in 31.5 s with
+  `CAIRN_LIVE_OK`. A simulation-only `cairn flash-now --simulate
+  tests/fixtures/fastboot/pixel8_getvar_all.json --json` run with a model-id
+  override to `qwen/qwen4-35b-a3b` timed out after 180 s
+  (`stopped_reason=provider_error`, `steps=0`); a later qwen retry with a 300 s
+  per-request timeout was killed by the 360 s wrapper timeout without output,
+  and a qwen tool-calling probe timed out at 90 s. With a temporary model-id
+  override to `nvidia/nemotron-3.5-lightning-30b-a3b`, a simulation-only
+  `cairn flash-now --simulate tests/fixtures/fastboot/pixel8_getvar_all.json
+  --json` run finished in 3 steps (`stopped_reason=completed`, 7,404 input /
+  1,064 output tokens) but asked the operator to connect a device instead of
+  driving the simulated flow. A direct `AgentLoop` trace with the same provider,
+  model, fixture context, and 6-step / 120 s limits called `devices`, `state`,
+  `probe`, `wizard`, `knowledge_search`, and `plan` in 26.2 s before stopping at
+  `step_budget_exhausted` (15,720 input / 2,040 output tokens); a tool-calling
+  probe with that model returned `state` in 1.3 s. The stored credential was
+  decrypted in memory via DPAPI and never printed. The saved active model
+  `moonshotai/kimi-k3.1-pro` remains unresponsive and was not changed; no live
+  run of the saved active model and no real write succeeded.
+- **Verification.** `uv run ruff check .`, `uv run ruff format --check .`,
+  `uv run mypy src`, and `uv run pytest -q` pass: 996 passed / 7 skipped;
+  frontend production build passes; `python tools/mutation_check.py` reports
+  66/66 mutants killed. No real device write or hardware test ran in this
+  slice; KU-032, KU-038, KU-040, KU-041, and the 14-real-row promotion block
+  remain open.
 
 ## 12. Working agreements
 

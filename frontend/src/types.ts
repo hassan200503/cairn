@@ -413,6 +413,52 @@ export interface SamsungPlanResult {
   error?: string;
 }
 
+export interface SamsungRescueCandidate {
+  strategy: string;
+  title: string;
+  summary: string;
+  route: string;
+  state: string;
+  reasons: string[];
+  steps: string[];
+  citations: string[];
+  requires_host_write: boolean;
+  buildable: boolean;
+  evidence_status: string;
+}
+
+export interface SamsungRescueResult {
+  kind?: string;
+  schema_version?: number;
+  model?: string | null;
+  pda_version?: string | null;
+  recommended?: string | null;
+  selected_strategy?: string;
+  next_action?: SamsungRescueCandidate | null;
+  candidates?: SamsungRescueCandidate[];
+  blockers?: string[];
+  notes?: string[];
+  outcome_notes?: string[];
+  plan_sha256?: string | null;
+  wipe?: boolean;
+  consent_sentence?: string | null;
+  sparse_image?: {
+    path: string;
+    file_size: number;
+    sha256: string;
+    block_size: number;
+    total_blocks: number;
+    total_chunks: number;
+    expanded_size: number;
+    data_chunks: number;
+    fill_chunks: number;
+    dont_care_chunks: number;
+  } | null;
+  plan?: string;
+  plan_artifact?: Artifact;
+  error?: string;
+}
+
 export interface SamsungTransferEntry {
   partition: string;
   size: number;
@@ -566,14 +612,25 @@ export interface AdminStatus {
   security: AdminSecurity;
 }
 
+export interface AiKeyProtection {
+  available: boolean;
+  scheme: string;
+  new_key_scheme: string;
+  keys_total: number;
+  keys_encrypted: number;
+  legacy_plaintext_keys: number;
+  at_rest: string;
+}
+
 export interface AdminSecurity {
   passcode_storage?: string;
   passkey_storage?: string;
   sessions?: string;
   api_keys_returned?: boolean;
   at_rest?: string;
+  key_protection?: AiKeyProtection;
   override_note?: string;
-  [key: string]: string | boolean | undefined;
+  [key: string]: string | boolean | AiKeyProtection | undefined;
 }
 
 export interface AiModelItem {

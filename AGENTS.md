@@ -115,7 +115,7 @@ Update the relevant doc in the same change:
   tests, the Samsung detect/PIT/inspect/plan/execute path (SR-021..023), the
   application service layer with a durable SQLite job queue and SSE stream
   (ADR-035), the React/Vite/TypeScript workbench shell with committed static
-  assets and tightened CSP (ADR-036), and the mutation harness (48/48 mutants
+  assets and tightened CSP (ADR-036), and the mutation harness (66/66 mutants
   killed) have landed in slices. `cairn plan` safety-gates its structural dry run and refuses FALSE or
   UNKNOWN rules. The external crypto/safety review of the vault (KU-032) must
   land before real-device use is a supported configuration; real writes before

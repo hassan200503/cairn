@@ -58,6 +58,11 @@ ERASE_USERDATA_UNSUPPORTED: Remedy = Remedy(
         ),
         "Select 'Reboot system now' after the wipe completes.",
         (
+            "If the recovery menu has no factory-reset option, run "
+            "`cairn samsung rescue` to build a cited stock-recovery reflash or "
+            "sparse-userdata plan; real writes still need the normal gates."
+        ),
+        (
             "If the phone asks for the previously synced Google or Samsung account, "
             "stop: that is FRP and Cairn never bypasses it (hard rule 5)."
         ),

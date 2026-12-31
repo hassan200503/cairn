@@ -21,6 +21,7 @@ import type {
   SamsungInspectResult,
   SamsungPitResult,
   SamsungPlanResult,
+  SamsungRescueResult,
 } from "../types";
 
 export function SamsungPage() {
@@ -48,6 +49,11 @@ export function SamsungPage() {
   const [alreadyFlashed, setAlreadyFlashed] = useState("");
   const [budget, setBudget] = useState<SamsungBudgetResult | null>(null);
   const [budgetError, setBudgetError] = useState<string | null>(null);
+  const [rescue, setRescue] = useState<SamsungRescueResult | null>(null);
+  const [rescueError, setRescueError] = useState<string | null>(null);
+  const [rescueStrategy, setRescueStrategy] = useState("auto");
+  const [rescueUserdataSize, setRescueUserdataSize] = useState("");
+  const [rescueFactoryReset, setRescueFactoryReset] = useState("unknown");
 
   const [keyId, setKeyId] = useState("");
   const [tokenId, setTokenId] = useState("");
@@ -148,6 +154,29 @@ export function SamsungPage() {
       );
     } catch (err) {
       setBudgetError(err instanceof Error ? err.message : "Transfer budget analysis failed");
+    }
+  }
+
+  async function buildRescue() {
+    setRescueError(null);
+    setRescue(null);
+    try {
+      const body: Record<string, unknown> = {
+        action: "rescue",
+        ...packageBody(),
+        ...(pitId ? { pit_artifact: pitId } : heimdall ? { heimdall } : {}),
+        strategy: rescueStrategy,
+      };
+      if (rescueUserdataSize !== "") body.userdata_size = Number(rescueUserdataSize);
+      if (rescueFactoryReset === "true") body.recovery_factory_reset = true;
+      if (rescueFactoryReset === "false") body.recovery_factory_reset = false;
+      const result = (await runStep("rescue", body)) as SamsungRescueResult;
+      setRescue(result);
+      if (result.plan_artifact?.id) setPlanId(result.plan_artifact.id);
+      if (result.consent_sentence) setConsent(result.consent_sentence);
+      await refresh();
+    } catch (err) {
+      setRescueError(err instanceof Error ? err.message : "Rescue planning failed");
     }
   }
 
@@ -475,6 +504,73 @@ export function SamsungPage() {
                 detail: `${entry.sequences} sequences · ${entry.reason} (${entry.citations.join(", ")})`,
               }))}
             />
+          </div>
+        )}
+      </Card>
+
+      <Card title="Rescue · when factory reset is missing or blocked" subtitle="Cited stock-recovery reflash, sparse userdata, or official stop path" icon="recovery">
+        <p className="muted">
+          The HF-0006 erase command is never retried. Cairn evaluates legal routes and can build a
+          one-partition stock-recovery plan or a tiny sparse userdata plan. Real execution still
+          uses the normal approval, policy, PIT, safety, and consent gates.
+        </p>
+        <div className="form-grid form-grid-3">
+          <Field label="strategy" hint="auto picks the best cited buildable route">
+            <select className="input" value={rescueStrategy} onChange={(event) => setRescueStrategy(event.target.value)}>
+              <option value="auto">auto</option>
+              <option value="recovery-wipe">recovery-wipe</option>
+              <option value="recovery-reflash">recovery-reflash</option>
+              <option value="sparse-userdata">sparse-userdata</option>
+              <option value="fastboot-unlocked">fastboot-unlocked</option>
+              <option value="odin-style-userdata">odin-style-userdata</option>
+              <option value="official-service">official-service</option>
+            </select>
+          </Field>
+          <Field label="recovery menu">
+            <select className="input" value={rescueFactoryReset} onChange={(event) => setRescueFactoryReset(event.target.value)}>
+              <option value="unknown">unknown</option>
+              <option value="true">has factory reset</option>
+              <option value="false">no factory reset option</option>
+            </select>
+          </Field>
+          <Field label="userdata size (bytes)" hint="Required for sparse-userdata when PIT reports dynamic userdata">
+            <input className="input mono" type="number" min={4096} value={rescueUserdataSize} onChange={(event) => setRescueUserdataSize(event.target.value)} placeholder="17179869184" />
+          </Field>
+        </div>
+        <div className="form-actions">
+          <Button
+            variant="secondary"
+            icon="search"
+            loading={loading === "rescue"}
+            disabled={!hasPackage}
+            onClick={() => void buildRescue()}
+          >
+            Evaluate rescue routes
+          </Button>
+          <span className="muted">No device access; this only evaluates and builds a plan.</span>
+        </div>
+        {rescueError && <ErrorBox message={rescueError} />}
+        {rescue && (
+          <div className="result-area" aria-live="polite">
+            <KeyValue
+              rows={[
+                ["Recommended", rescue.recommended ?? "none"],
+                ["Selected", rescue.selected_strategy ?? "none"],
+                ["Plan", rescue.plan_sha256 ? <span className="mono">{rescue.plan_sha256}</span> : "no host plan"],
+                ["Wipe", rescue.wipe === undefined ? "—" : String(rescue.wipe)],
+                ["Sparse expanded", rescue.sparse_image ? `${rescue.sparse_image.expanded_size} bytes` : "—"],
+              ]}
+            />
+            <StepList
+              steps={(rescue.candidates ?? []).map((candidate) => ({
+                name: `${candidate.strategy} · ${candidate.title}`,
+                state: candidate.state,
+                detail: `${candidate.reasons.join(" ")} (${candidate.citations.join(", ")})`,
+              }))}
+            />
+            {rescue.consent_sentence && <p className="muted mono">Consent: {rescue.consent_sentence}</p>}
+            {(rescue.notes ?? []).map((note) => <p className="muted" key={note}>{note}</p>)}
+            {(rescue.outcome_notes ?? []).map((note) => <p className="muted" key={note}>{note}</p>)}
           </div>
         )}
       </Card>

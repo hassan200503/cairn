@@ -49,10 +49,12 @@ def _advisor_env_present(source: Mapping[str, str]) -> bool:
     )
 
 
-def _load_settings(state_dir: Path | None) -> tuple[AiSettings | None, str | None]:
+def _load_settings(
+    state_dir: Path | None, source: Mapping[str, str]
+) -> tuple[AiSettings | None, str | None]:
     directory = state_dir if state_dir is not None else default_state_dir()
     try:
-        return AiSettingsStore(directory).load(), None
+        return AiSettingsStore(directory, env=source).load(), None
     except SettingsError as exc:
         return None, str(exc)
 
@@ -93,7 +95,7 @@ def resolve_agent_config(
     source = os.environ if env is None else env
     if _agent_env_present(source):
         return ProviderConfig.from_env(source)
-    settings, _error = _load_settings(state_dir)
+    settings, _error = _load_settings(state_dir, source)
     base = ProviderConfig.from_env(source)
     if settings is None or settings.active is None:
         return replace(base, model=None)
@@ -123,7 +125,7 @@ def resolve_advisor_config(
     source = os.environ if env is None else env
     if _advisor_env_present(source):
         return AdvisorConfig.from_env(source)
-    settings, _error = _load_settings(state_dir)
+    settings, _error = _load_settings(state_dir, source)
     if settings is None or settings.active is None:
         return AdvisorConfig()
     active = settings.active
@@ -179,7 +181,7 @@ def active_provider_summary(
 ) -> dict[str, object]:
     """Non-secret summary for the admin status endpoint and CLI."""
     source = os.environ if env is None else env
-    settings, error = _load_settings(state_dir)
+    settings, error = _load_settings(state_dir, source)
     override = env_override_status(source)
     if settings is None or settings.active is None:
         return {

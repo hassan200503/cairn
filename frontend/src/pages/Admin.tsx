@@ -645,6 +645,18 @@ export function AdminPage() {
               </ul>
               <ul className="check-list">
                 <li>{providers?.security.at_rest ?? "API keys stay in the local state directory."}</li>
+                {providers?.security.key_protection && (
+                  <li>
+                    Stored API keys: {providers.security.key_protection.keys_encrypted}/
+                    {providers.security.key_protection.keys_total} encrypted at rest
+                    {providers.security.key_protection.scheme !== "none"
+                      ? ` (${providers.security.key_protection.scheme})`
+                      : ""}
+                    {providers.security.key_protection.legacy_plaintext_keys > 0
+                      ? "; run cairn admin protect-keys to encrypt legacy plaintext keys."
+                      : "."}
+                  </li>
+                )}
                 <li>{providers?.security.api_keys_returned === false ? "The API never returns a stored key; only a masked hint is shown." : ""}</li>
                 <li>{providers?.security.override_note ?? ""}</li>
                 <li>

@@ -6,6 +6,86 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.20] - 2026-12-31
+
+### Added
+
+- At-rest protection for stored AI provider API keys (`cairn.ai.keyprotect`,
+  ADR-070). Windows hosts encrypt each key with current-user DPAPI
+  (`dpapi-user-v1`, `CRYPTPROTECT_UI_FORBIDDEN`) through stdlib `ctypes`; other
+  hosts, or when `CAIRN_AI_SETTINGS_PASSPHRASE` is set to at least 12
+  characters, use a PBKDF2-HMAC-SHA256 (600,000 iterations) envelope with
+  domain-separated HMAC-SHA256-CTR encryption and an encrypt-then-MAC
+  HMAC-SHA256 tag (`pbkdf2-hmac-sha256-ctr-v1`). No plaintext key is written to
+  a new settings file, and the admin API still returns only a masked hint.
+- `AiSettingsStore` schema 2 (`api_key_protected`): schema 1 plaintext files
+  remain readable and are flagged in admin status; saving a key fails closed
+  when no protector is available; `protection_status()` reports the stored
+  scheme, the scheme for new saves, and encrypted/legacy counts;
+  `migrate_legacy()` encrypts legacy plaintext keys and re-encrypts keys after a
+  protector change. `cairn admin protect-keys` and the admin status payload
+  expose the migration result and `security.key_protection`; the AI Providers
+  admin page shows stored-key protection state and the legacy warning.
+- Admin passcode and passkey sign-in now share the same exponential lockout
+  policy (`check_login_allowed`, `register_login_failure`,
+  `reset_login_failures`), so failed passkey attempts cannot bypass the
+  passcode backoff and a successful passkey login clears the counter.
+
+### Fixed
+
+- Schema-version validation rejects booleans (`true` is no longer accepted as
+  schema version 1), and settings containing both `api_key` and
+  `api_key_protected` fail closed. Docs no longer claim `chmod` protects files
+  on Windows: DPAPI encryption is the Windows confidentiality boundary, while
+  POSIX modes are tightened best-effort.
+- Samsung Rescue Engine test documentation now records the 16-test suite and
+  the full-suite count accurately.
+
+### Tests
+
+- Added key-protection and admin-auth tests for encrypted round trip and
+  redaction, wrong-passphrase and tamper refusal, malformed envelope fields and
+  work factors, fail-closed saves without a protector, schema boolean and mixed
+  field rejection, legacy migration and re-encryption under a changed
+  protector, CLI `admin protect-keys`/`status` redaction and failure, Windows
+  DPAPI round trip/tamper, and shared passcode/passkey lockout. Full suite:
+  996 passed / 7 skipped; ruff/format/mypy clean; frontend production build passes;
+  `python tools/mutation_check.py` reports 66/66 mutants killed.
+
+## [0.3.19] - 2026-12-30
+
+### Added
+
+- Cited Samsung Rescue Engine (`cairn.samsung.rescue`, ADR-069): evaluates a
+  finite tri-state route matrix for the HF-0006 firmware dead end
+  (`recovery-wipe`, `recovery-reflash`, `sparse-userdata`, `fastboot-unlocked`,
+  `odin-style-userdata` UNKNOWN, `official-service`) and builds normal
+  simulator-first plans for stock recovery reflash and sparse userdata overwrite.
+- Android sparse payload writer/parser (`cairn.samsung.sparse`) using FILL-zero
+  chunks (not DONT_CARE), strict fail-closed validation, a 64 GiB safety cap,
+  and an independent decoder oracle in tests.
+- `cairn samsung rescue` CLI, `POST /api/samsung` action `rescue`, registered
+  `samsung_rescue` agent tool, and a Samsung workbench Rescue card. Recovery
+  reflash extracts only `recovery` from a verified AP package; sparse userdata
+  requires AP plus CSC/HOME_CSC identity, exact wipe consent, and an explicit
+  size when the PIT reports userdata dynamic.
+
+### Fixed
+
+- `execute_samsung` now checks the expanded size of a sparse image against a
+  known PIT partition capacity before any write, instead of checking only the
+  tiny compressed file size. Non-wipe plans record `consent:no-wipe` evidence.
+
+### Tests
+
+- Added `tests/test_samsung_rescue.py` (16 tests): sparse golden layout and
+  independent decoder, 16 GiB tiny payload, malformed-image refusals, route
+  matrix and fallbacks, recovery-only plan, sparse plan and simulated execute,
+  identity/size refusals, expanded-size capacity refusal, CLI plan/simulation,
+  and service artifact creation. Full suite: 987 passed / 7 skipped; frontend production
+  build passes. Safety-rule and approval-binding logic were not changed, so the
+  mutation harness was not rerun (last recorded 66/66 killed).
+
 ## [0.3.18] - 2026-12-30
 
 ### Added

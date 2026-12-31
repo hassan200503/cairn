@@ -17,10 +17,20 @@ import pytest
 from cairn.admin import AdminError, AdminService, webauthn
 from cairn.admin.auth import AdminAuthStore, generate_passcode, normalize_passcode
 from cairn.agent.providers import Message, ProviderConfig, create_provider
-from cairn.ai import runtime
+from cairn.ai import keyprotect, runtime
 from cairn.ai.catalog import CatalogError, fetch_models, get_spec, parse_models
 from cairn.ai.store import AiSettings, AiSettingsStore, ProviderState, SettingsError
+from cairn.cli import main
 from cairn.ui.server import _Handler
+
+_SETTINGS_PASSPHRASE = "cairn-test-settings-passphrase-2026"
+_PASSPHRASE_ENV = "CAIRN_AI_SETTINGS_PASSPHRASE"
+
+
+@pytest.fixture(autouse=True)
+def _configure_settings_passphrase(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(_PASSPHRASE_ENV, _SETTINGS_PASSPHRASE)
+
 
 # ---------------------------------------------------------------- P-256 signer
 
@@ -308,10 +318,26 @@ def test_settings_store_roundtrip_redacts_keys_and_validates(tmp_path: Path) -> 
     store.save_provider("nvidia", api_key="nvapi-secret-value-1234", set_key=True)
     settings = store.load()
     assert settings.provider("nvidia").api_key == "nvapi-secret-value-1234"
+    assert settings.provider("nvidia").key_scheme == keyprotect.KDF_ENVELOPE_SCHEME
+    raw = (tmp_path / "ai" / "providers.json").read_text(encoding="utf-8")
+    assert "nvapi-secret-value-1234" not in raw
+    document = json.loads(raw)
+    assert document["schema_version"] == 2
+    assert document["providers"]["nvidia"]["api_key_protected"]["scheme"] == (
+        keyprotect.KDF_ENVELOPE_SCHEME
+    )
+    assert "api_key" not in document["providers"]["nvidia"]
     view = store.provider_view(get_spec("nvidia"), settings)
     assert view["api_key_set"] is True
     assert view["api_key_hint"] == "••••1234"
     assert "nvapi-secret-value-1234" not in json.dumps(view)
+    protection = store.protection_status(settings)
+    assert protection["keys_total"] == 1
+    assert protection["keys_encrypted"] == 1
+    assert protection["legacy_plaintext_keys"] == 0
+    assert protection["scheme"] == keyprotect.KDF_ENVELOPE_SCHEME
+    assert protection["new_key_scheme"] == keyprotect.KDF_ENVELOPE_SCHEME
+    assert "1 of 1 stored key(s) are encrypted at rest" in str(protection["at_rest"])
 
     with pytest.raises(SettingsError):
         store.save_provider("nvidia", api_key="https://integrate.api.nvidia.com/v1", set_key=True)
@@ -328,19 +354,32 @@ def test_settings_store_roundtrip_redacts_keys_and_validates(tmp_path: Path) -> 
         store.save_provider("custom", set_base_url=True, base_url=None)
     assert not (tmp_path / "ai" / "providers.json").read_text(encoding="utf-8").endswith(" ")
 
+    # Wrong passphrase and any ciphertext tampering fail closed.
+    with pytest.raises(SettingsError):
+        AiSettingsStore(tmp_path, passphrase="wrong-passphrase-for-this-file").load()
+    tampered = json.loads(raw)
+    envelope = tampered["providers"]["nvidia"]["api_key_protected"]
+    envelope["ciphertext"] = ("A" if envelope["ciphertext"][0] != "A" else "B") + envelope[
+        "ciphertext"
+    ][1:]
+    (tmp_path / "ai" / "providers.json").write_text(json.dumps(tampered), encoding="utf-8")
+    with pytest.raises(SettingsError):
+        store.load()
+
 
 def test_runtime_resolution_uses_active_model_and_env_precedence(tmp_path: Path) -> None:
     store = AiSettingsStore(tmp_path)
     store.save_provider("nvidia", api_key="nvapi-runtime-key-9999", set_key=True)
     store.set_active("nvidia", "nvidia/nemotron-3.5-bolt-e4b")
 
-    config = runtime.resolve_agent_config(tmp_path, env={})
+    pass_env = {_PASSPHRASE_ENV: _SETTINGS_PASSPHRASE}
+    config = runtime.resolve_agent_config(tmp_path, env=pass_env)
     assert config.enabled is True
     assert config.provider == "nvidia"
     assert config.model == "nvidia/nemotron-3.5-bolt-e4b"
     assert config.api_key == "nvapi-runtime-key-9999"
 
-    advisor = runtime.resolve_advisor_config(tmp_path, env={})
+    advisor = runtime.resolve_advisor_config(tmp_path, env=pass_env)
     assert advisor.enabled is True
     assert advisor.base_url == "https://integrate.api.nvidia.com/v1"
     assert advisor.model == "nvidia/nemotron-3.5-bolt-e4b"
@@ -358,7 +397,7 @@ def test_runtime_resolution_uses_active_model_and_env_precedence(tmp_path: Path)
     assert env_config.model == "gpt-4.1"
 
     store.set_active(None, None)
-    assert runtime.resolve_agent_config(tmp_path, env={}).enabled is False
+    assert runtime.resolve_agent_config(tmp_path, env=pass_env).enabled is False
 
 
 def test_runtime_fails_closed_on_corrupt_settings(tmp_path: Path) -> None:
@@ -368,6 +407,240 @@ def test_runtime_fails_closed_on_corrupt_settings(tmp_path: Path) -> None:
     config = runtime.resolve_agent_config(tmp_path, env={})
     assert config.enabled is False
     assert runtime.resolve_advisor_config(tmp_path, env={}).enabled is False
+
+
+def _write_legacy_settings(path: Path, api_key: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "providers": {
+                    "nvidia": {
+                        "api_key": api_key,
+                        "base_url": None,
+                        "models": [],
+                        "models_fetched_at": None,
+                        "updated_at": None,
+                    }
+                },
+                "active": None,
+                "updated_at": "2026-12-27T00:00:00+00:00",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def test_settings_store_migrates_legacy_plaintext_keys(tmp_path: Path) -> None:
+    path = tmp_path / "ai" / "providers.json"
+    _write_legacy_settings(path, "nvapi-legacy-plaintext-9876")
+    store = AiSettingsStore(tmp_path)
+    loaded = store.load()
+    assert loaded.provider("nvidia").api_key == "nvapi-legacy-plaintext-9876"
+    assert loaded.provider("nvidia").key_scheme is None
+    before = store.protection_status(loaded)
+    assert before["legacy_plaintext_keys"] == 1
+    assert before["keys_encrypted"] == 0
+    assert before["scheme"] == "none"
+    assert "legacy plaintext" in str(before["at_rest"])
+
+    result = store.migrate_legacy()
+    assert result["status"] == "migrated"
+    assert result["migrated"] == 1
+    assert result["keys_encrypted"] == 1
+    assert result["legacy_plaintext_keys"] == 0
+    raw = path.read_text(encoding="utf-8")
+    assert "nvapi-legacy-plaintext-9876" not in raw
+    reloaded = store.load()
+    assert reloaded.provider("nvidia").api_key == "nvapi-legacy-plaintext-9876"
+    assert reloaded.provider("nvidia").key_scheme == keyprotect.KDF_ENVELOPE_SCHEME
+    again = store.migrate_legacy()
+    assert again["status"] == "already_protected"
+    assert again["migrated"] == 0
+    assert again["reencrypted"] == 0
+
+
+def test_cli_admin_protect_keys_and_status_never_print_the_key(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "ai" / "providers.json"
+    secret = "nvapi-cli-protect-secret-2468"
+    _write_legacy_settings(path, secret)
+    code = main(["admin", "protect-keys", "--state-dir", str(tmp_path), "--json"])
+    assert code == 0
+    output = capsys.readouterr().out
+    assert secret not in output
+    payload = json.loads(output)
+    assert payload["migrated"] == 1
+    assert payload["keys_encrypted"] == 1
+    assert payload["scheme"] == keyprotect.KDF_ENVELOPE_SCHEME
+    assert secret not in path.read_text(encoding="utf-8")
+
+    code = main(["admin", "status", "--state-dir", str(tmp_path), "--json"])
+    assert code == 0
+    status_output = capsys.readouterr().out
+    assert secret not in status_output
+    status = json.loads(status_output)
+    assert status["provider_keys"]["keys_encrypted"] == 1
+    assert status["provider_keys"]["legacy_plaintext_keys"] == 0
+
+
+def test_cli_admin_protect_keys_fails_closed_without_a_protector(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(keyprotect, "dpapi_available", lambda: False)
+    monkeypatch.delenv(_PASSPHRASE_ENV, raising=False)
+    path = tmp_path / "ai" / "providers.json"
+    _write_legacy_settings(path, "nvapi-unprotectable-secret-1357")
+    code = main(["admin", "protect-keys", "--state-dir", str(tmp_path), "--json"])
+    assert code == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["status"] == "error"
+    assert "CAIRN_AI_SETTINGS_PASSPHRASE" in payload["error"]
+    assert "nvapi-unprotectable-secret-1357" not in json.dumps(payload)
+    assert "nvapi-unprotectable-secret-1357" in path.read_text(encoding="utf-8")
+
+
+def test_key_protection_envelope_validation_and_non_windows_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    secret = "nvapi-keyprotect-unit-secret-7777"
+    envelope = keyprotect.protect_secret(secret, passphrase=_SETTINGS_PASSPHRASE)
+    assert envelope["scheme"] == keyprotect.KDF_ENVELOPE_SCHEME
+    assert secret not in json.dumps(envelope)
+    assert keyprotect.unprotect_secret(envelope, passphrase=_SETTINGS_PASSPHRASE) == secret
+
+    with pytest.raises(keyprotect.KeyProtectError):
+        keyprotect.protect_secret("", passphrase=_SETTINGS_PASSPHRASE)
+    with pytest.raises(keyprotect.KeyProtectError):
+        keyprotect.protect_secret(secret, passphrase="too-short")
+    with pytest.raises(keyprotect.KeyProtectError):
+        keyprotect.unprotect_secret(envelope, passphrase=None)
+    with pytest.raises(keyprotect.KeyProtectError):
+        keyprotect.unprotect_secret(envelope, passphrase="wrong-passphrase-12345")
+    with pytest.raises(keyprotect.KeyProtectError):
+        keyprotect.unprotect_secret({**envelope, "version": 2}, passphrase=_SETTINGS_PASSPHRASE)
+    with pytest.raises(keyprotect.KeyProtectError):
+        keyprotect.unprotect_secret(
+            {**envelope, "scheme": "rot13"}, passphrase=_SETTINGS_PASSPHRASE
+        )
+    with pytest.raises(keyprotect.KeyProtectError):
+        keyprotect.unprotect_secret({**envelope, "iterations": 1}, passphrase=_SETTINGS_PASSPHRASE)
+    with pytest.raises(keyprotect.KeyProtectError):
+        keyprotect.unprotect_secret(
+            {**envelope, "iterations": True}, passphrase=_SETTINGS_PASSPHRASE
+        )
+    with pytest.raises(keyprotect.KeyProtectError):
+        keyprotect.unprotect_secret(
+            {**envelope, "salt": "not base64!"}, passphrase=_SETTINGS_PASSPHRASE
+        )
+    with pytest.raises(keyprotect.KeyProtectError):
+        keyprotect.unprotect_secret(
+            {**envelope, "tag": envelope["tag"][:-2]}, passphrase=_SETTINGS_PASSPHRASE
+        )
+    tampered = {key: value for key, value in envelope.items() if key != "nonce"}
+    with pytest.raises(keyprotect.KeyProtectError):
+        keyprotect.unprotect_secret(tampered, passphrase=_SETTINGS_PASSPHRASE)
+
+    monkeypatch.setattr(keyprotect, "dpapi_available", lambda: False)
+    with pytest.raises(keyprotect.KeyProtectError):
+        keyprotect.protect_secret(secret, passphrase=None)
+    with pytest.raises(keyprotect.KeyProtectError):
+        keyprotect._dpapi(b"data", decrypt=False)
+
+
+def test_settings_store_without_a_protector_refuses_new_keys_but_reads_legacy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(keyprotect, "dpapi_available", lambda: False)
+    path = tmp_path / "ai" / "providers.json"
+    _write_legacy_settings(path, "nvapi-legacy-readable-1111")
+    store = AiSettingsStore(tmp_path, env={})
+    loaded = store.load()
+    assert loaded.provider("nvidia").api_key == "nvapi-legacy-readable-1111"
+    status = store.protection_status(loaded)
+    assert status["available"] is False
+    assert status["legacy_plaintext_keys"] == 1
+    with pytest.raises(SettingsError, match="CAIRN_AI_SETTINGS_PASSPHRASE"):
+        store.save_provider("openai", api_key="sk-new-key-requires-protector", set_key=True)
+
+
+@pytest.mark.skipif(not keyprotect.dpapi_available(), reason="Windows DPAPI only")
+def test_settings_store_reencrypts_dpapi_keys_to_the_configured_passphrase(
+    tmp_path: Path,
+) -> None:
+    store_dpapi = AiSettingsStore(tmp_path, env={})
+    store_dpapi.save_provider("nvidia", api_key="nvapi-reencrypt-secret-2222", set_key=True)
+    path = tmp_path / "ai" / "providers.json"
+    assert "nvapi-reencrypt-secret-2222" not in path.read_text(encoding="utf-8")
+    other = "different-settings-passphrase-2027"
+    selected = AiSettingsStore(tmp_path, passphrase=other)
+    loaded = selected.load()
+    assert loaded.provider("nvidia").api_key == "nvapi-reencrypt-secret-2222"
+    assert loaded.provider("nvidia").key_scheme == keyprotect.DPAPI_SCHEME
+    status = selected.protection_status(loaded)
+    assert status["scheme"] == keyprotect.DPAPI_SCHEME
+    assert status["new_key_scheme"] == keyprotect.KDF_ENVELOPE_SCHEME
+    assert "new saves use" in str(status["at_rest"])
+    result = selected.migrate_legacy()
+    assert result["migrated"] == 0
+    assert result["reencrypted"] == 1
+    assert result["status"] == "migrated"
+    assert result["scheme"] == keyprotect.KDF_ENVELOPE_SCHEME
+    assert selected.load().provider("nvidia").api_key == "nvapi-reencrypt-secret-2222"
+    with pytest.raises(SettingsError):
+        AiSettingsStore(tmp_path, env={}).load()
+
+
+def test_settings_store_rejects_bool_schema_and_mixed_plaintext_protected_fields(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "ai" / "providers.json"
+    _write_legacy_settings(path, "nvapi-schema-test-3333")
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["schema_version"] = True
+    path.write_text(json.dumps(document), encoding="utf-8")
+    with pytest.raises(SettingsError, match="schema version"):
+        AiSettingsStore(tmp_path).load()
+
+    document["schema_version"] = 2
+    document["providers"]["nvidia"]["api_key_protected"] = keyprotect.protect_secret(
+        "nvapi-second-key-4444", passphrase=_SETTINGS_PASSPHRASE
+    )
+    path.write_text(json.dumps(document), encoding="utf-8")
+    with pytest.raises(SettingsError, match="both plaintext and protected"):
+        AiSettingsStore(tmp_path).load()
+
+
+@pytest.mark.skipif(not keyprotect.dpapi_available(), reason="Windows DPAPI only")
+def test_settings_store_uses_windows_dpapi_without_a_passphrase(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv(_PASSPHRASE_ENV, raising=False)
+    store = AiSettingsStore(tmp_path, env={})
+    secret = "nvapi-dpapi-secret-4321"
+    store.save_provider("nvidia", api_key=secret, set_key=True)
+    path = tmp_path / "ai" / "providers.json"
+    raw = path.read_text(encoding="utf-8")
+    assert secret not in raw
+    document = json.loads(raw)
+    assert document["providers"]["nvidia"]["api_key_protected"]["scheme"] == (
+        keyprotect.DPAPI_SCHEME
+    )
+    assert store.load().provider("nvidia").api_key == secret
+    protection = store.protection_status(store.load())
+    assert protection["scheme"] == keyprotect.DPAPI_SCHEME
+    assert protection["keys_encrypted"] == 1
+
+    # A tampered DPAPI envelope is refused.
+    data = document["providers"]["nvidia"]["api_key_protected"]["data"]
+    document["providers"]["nvidia"]["api_key_protected"]["data"] = (
+        "A" if data[0] != "A" else "B"
+    ) + data[1:]
+    path.write_text(json.dumps(document), encoding="utf-8")
+    with pytest.raises(SettingsError):
+        store.load()
 
 
 # ---------------------------------------------------------------- admin service
@@ -383,7 +656,7 @@ def _service(tmp_path: Path, clock: list[float], **kwargs: Any) -> AdminService:
         tmp_path,
         origin=_ORIGIN,
         clock=lambda: clock[0],
-        env={},
+        env={_PASSPHRASE_ENV: _SETTINGS_PASSPHRASE},
         iterations=100_000,
         **kwargs,
     )
@@ -438,6 +711,12 @@ def test_admin_requires_auth_and_never_returns_api_keys(tmp_path: Path, clock: l
     assert nvidia["api_key_set"] is True
     assert nvidia["api_key_hint"] == "••••cdef"
     assert nvidia["free_policy"]
+    protection = payload["security"]["key_protection"]
+    assert protection["keys_total"] == 1
+    assert protection["keys_encrypted"] == 1
+    assert protection["legacy_plaintext_keys"] == 0
+    assert protection["scheme"] == keyprotect.KDF_ENVELOPE_SCHEME
+    assert protection["new_key_scheme"] == keyprotect.KDF_ENVELOPE_SCHEME
 
     code, payload = service.handle_post(
         "providers/models", {"provider": "nvidia"}, session_token=session
@@ -458,7 +737,10 @@ def test_admin_requires_auth_and_never_returns_api_keys(tmp_path: Path, clock: l
     )
     assert code == 200
     assert payload["active"] == {"provider": "nvidia", "model": "nvidia/nemotron-3.5-bolt-e4b"}
-    assert runtime.resolve_agent_config(tmp_path, env={}).model == "nvidia/nemotron-3.5-bolt-e4b"
+    assert (
+        runtime.resolve_agent_config(tmp_path, env={_PASSPHRASE_ENV: _SETTINGS_PASSPHRASE}).model
+        == "nvidia/nemotron-3.5-bolt-e4b"
+    )
 
     code, payload = service.handle_post(
         "providers/save", {"provider": "openai", "api_key": "x"}, session_token=session
@@ -605,6 +887,47 @@ def test_passcode_lockout_backs_off_and_recovers(tmp_path: Path, clock: list[flo
     assert locked.value.status == 429
     clock[0] += 61
     auth.verify_passcode(passcode)
+
+
+def test_passkey_failures_share_lockout_with_passcode(tmp_path: Path, clock: list[float]) -> None:
+    service = _service(tmp_path, clock, transport=_model_transport)
+    passcode = service.auth.rotate_passcode()
+    _, login = service.handle_post("auth/passcode", {"passcode": passcode})
+    session = str(login["session"])
+    _, begin = service.handle_post(
+        "passkeys/register/begin", {}, session_token=session, host="localhost:8722"
+    )
+    options = begin["publicKey"]
+    assert isinstance(options, dict)
+    code, finished = service.handle_post(
+        "passkeys/register/finish",
+        {"credential": _registration_credential(challenge=options["challenge"])},
+        session_token=session,
+        host="localhost:8722",
+    )
+    assert code == 200, finished
+
+    for _ in range(5):
+        _, begin_login = service.handle_post("auth/passkey/login/begin", {}, host="localhost:8722")
+        login_options = begin_login["publicKey"]
+        assert isinstance(login_options, dict)
+        wrong = _assertion_credential(
+            challenge=login_options["challenge"], private_key=_PRIVATE_KEY + 1
+        )
+        code, refused = service.handle_post(
+            "auth/passkey/login/finish", {"credential": wrong}, host="localhost:8722"
+        )
+        assert code == 401
+        assert "signature" in str(refused["error"])
+    code, blocked = service.handle_post("auth/passkey/login/begin", {}, host="localhost:8722")
+    assert code == 429
+    assert "try again" in str(blocked["error"])
+    code, _blocked = service.handle_post("auth/passcode", {"passcode": passcode})
+    assert code == 429
+    clock[0] += 61
+    code, result = service.handle_post("auth/passcode", {"passcode": passcode})
+    assert code == 200
+    assert result["authenticated"] is True
 
 
 def test_passkey_registration_and_login_roundtrip(tmp_path: Path, clock: list[float]) -> None:

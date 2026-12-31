@@ -174,6 +174,17 @@ class AdminAuthStore:
         self._failures = 0
         self._locked_until = 0.0
 
+    def check_login_allowed(self) -> None:
+        """Raise 429 while authentication is locked out after repeated failures."""
+        with self._lock:
+            now = self._clock()
+            if self._locked_until > now:
+                remaining = max(1, int(self._locked_until - now))
+                raise AdminError(
+                    f"too many failed sign-in attempts; try again in {remaining} seconds",
+                    status=429,
+                )
+
     def verify_passcode(self, supplied: object) -> None:
         """Verify a passcode or raise AdminError. Never reveals which part failed."""
         if not isinstance(supplied, str) or not supplied.strip():
@@ -181,13 +192,8 @@ class AdminAuthStore:
         if len(supplied) > MAX_PASSCODE_INPUT:
             raise AdminError("the passcode is too long", status=400)
         with self._lock:
+            self.check_login_allowed()
             now = self._clock()
-            if self._locked_until > now:
-                remaining = max(1, int(self._locked_until - now))
-                raise AdminError(
-                    f"too many failed passcode attempts; try again in {remaining} seconds",
-                    status=429,
-                )
             document = self._load()
             record = document.get("passcode")
             if not isinstance(record, dict):
@@ -210,6 +216,16 @@ class AdminAuthStore:
             if not hmac.compare_digest(candidate, expected):
                 self._register_failure(now)
                 raise AdminError("invalid passcode", status=401)
+            self._reset_failures()
+
+    def register_login_failure(self) -> None:
+        """Record a failed passkey sign-in under the shared lockout policy."""
+        with self._lock:
+            self._register_failure(self._clock())
+
+    def reset_login_failures(self) -> None:
+        """Clear the shared authentication failure counter after a successful login."""
+        with self._lock:
             self._reset_failures()
 
     def _register_failure(self, now: float) -> None:

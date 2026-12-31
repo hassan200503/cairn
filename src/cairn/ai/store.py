@@ -1,10 +1,13 @@
 """Durable AI provider settings for the local workbench.
 
-The store keeps operator-supplied API keys in a single owner-only JSON file in
-the workbench state directory. Keys are never returned by the API: callers get
-a set flag and a short hint only. Writes are atomic (temp file + replace) and
-bounded. This is local at-rest protection by file permissions, not encryption;
-the admin endpoints and the loopback-only server are the access boundary.
+The store keeps operator-supplied API keys in a single JSON file in the
+workbench state directory. Keys are never returned by the API: callers get a
+set flag and a short hint only. Writes are atomic (temp file + replace) and
+bounded. Schema 2 encrypts every stored key with Windows DPAPI or a
+passphrase-derived envelope from ``cairn.ai.keyprotect`` (ADR-070); schema 1
+plaintext files remain readable for migration and are flagged in status.
+POSIX modes are tightened to 0700/0600 best-effort; on Windows the directory
+ACL and DPAPI encryption, not ``chmod``, are the confidentiality boundary.
 """
 
 from __future__ import annotations
@@ -21,6 +24,7 @@ from pathlib import Path
 from typing import Final
 
 from cairn.agent.providers.base import ProviderConfig, ProviderError
+from cairn.ai import keyprotect
 from cairn.ai.catalog import (
     PROVIDER_SPECS,
     CatalogError,
@@ -29,7 +33,9 @@ from cairn.ai.catalog import (
     model_counts,
 )
 
-SCHEMA_VERSION: Final = 1
+SCHEMA_VERSION: Final = 2
+SUPPORTED_SCHEMA_VERSIONS: Final = (1, 2)
+SETTINGS_UNLOCK_ENV: Final = "CAIRN_AI_SETTINGS_PASSPHRASE"
 MIN_API_KEY_CHARS: Final = 8
 MAX_API_KEY_CHARS: Final = 512
 MAX_BASE_URL_CHARS: Final = 400
@@ -123,6 +129,7 @@ class ProviderState:
     models_fetched_at: str | None = None
     models: list[dict[str, object]] = field(default_factory=list)
     updated_at: str | None = None
+    key_scheme: str | None = None
 
 
 @dataclass(slots=True)
@@ -158,10 +165,32 @@ def _clean_models(raw: object) -> list[dict[str, object]]:
 
 
 class AiSettingsStore:
-    def __init__(self, state_dir: Path) -> None:
+    def __init__(
+        self,
+        state_dir: Path,
+        *,
+        passphrase: str | None = None,
+        env: Mapping[str, str] | None = None,
+    ) -> None:
         self.state_dir = state_dir
         self.path = state_dir / "ai" / "providers.json"
+        self._passphrase = passphrase
+        self._env = env
         self._lock = threading.RLock()
+
+    def _passphrase_value(self) -> str | None:
+        if self._passphrase is not None:
+            value = self._passphrase.strip()
+        else:
+            source = os.environ if self._env is None else self._env
+            value = (source.get(SETTINGS_UNLOCK_ENV) or "").strip()
+        return value or None
+
+    def _protect(self, api_key: str) -> dict[str, object]:
+        try:
+            return keyprotect.protect_secret(api_key, passphrase=self._passphrase_value())
+        except keyprotect.KeyProtectError as exc:
+            raise SettingsError(str(exc)) from exc
 
     def load(self) -> AiSettings:
         with self._lock:
@@ -173,7 +202,12 @@ class AiSettingsStore:
                 raise SettingsError("the AI provider settings file is unreadable") from exc
             if not isinstance(raw, Mapping):
                 raise SettingsError("the AI provider settings file is not a JSON object")
-            if raw.get("schema_version") != SCHEMA_VERSION:
+            schema_version = raw.get("schema_version")
+            if (
+                isinstance(schema_version, bool)
+                or not isinstance(schema_version, int)
+                or schema_version not in SUPPORTED_SCHEMA_VERSIONS
+            ):
                 raise SettingsError("unsupported AI provider settings schema version")
             settings = AiSettings()
             providers_raw = raw.get("providers")
@@ -185,12 +219,34 @@ class AiSettingsStore:
                         spec = get_spec(provider_id)
                     except CatalogError:
                         continue
-                    api_key = entry.get("api_key")
+                    protected_raw = entry.get("api_key_protected")
+                    legacy_raw = entry.get("api_key")
+                    if protected_raw is not None and legacy_raw is not None:
+                        raise SettingsError(
+                            "the AI provider settings file has both plaintext and protected "
+                            "fields for one key"
+                        )
+                    api_key: str | None = None
+                    key_scheme: str | None = None
+                    if protected_raw is not None:
+                        try:
+                            decrypted = keyprotect.unprotect_secret(
+                                protected_raw, passphrase=self._passphrase_value()
+                            )
+                        except keyprotect.KeyProtectError as exc:
+                            raise SettingsError(str(exc)) from exc
+                        api_key = decrypted if decrypted else None
+                        if isinstance(protected_raw, Mapping):
+                            scheme_value = protected_raw.get("scheme")
+                            key_scheme = scheme_value if isinstance(scheme_value, str) else None
+                    elif isinstance(legacy_raw, str) and legacy_raw:
+                        api_key = legacy_raw
                     base_url = entry.get("base_url")
                     fetched_at = entry.get("models_fetched_at")
                     updated_at = entry.get("updated_at")
                     settings.providers[spec.id] = ProviderState(
-                        api_key=api_key if isinstance(api_key, str) and api_key else None,
+                        api_key=api_key,
+                        key_scheme=key_scheme,
                         base_url=base_url if isinstance(base_url, str) and base_url else None,
                         models_fetched_at=(
                             fetched_at if isinstance(fetched_at, str) and fetched_at else None
@@ -227,13 +283,18 @@ class AiSettingsStore:
                 state.api_key is None and state.base_url is None and not state.models
             ):
                 continue
-            providers_payload[spec.id] = {
-                "api_key": state.api_key,
+            entry: dict[str, object] = {
                 "base_url": state.base_url,
                 "models_fetched_at": state.models_fetched_at,
                 "models": state.models,
                 "updated_at": state.updated_at,
             }
+            if state.api_key is not None:
+                envelope = self._protect(state.api_key)
+                entry["api_key_protected"] = envelope
+                scheme_value = envelope.get("scheme")
+                state.key_scheme = scheme_value if isinstance(scheme_value, str) else None
+            providers_payload[spec.id] = entry
         payload: dict[str, object] = {
             "schema_version": SCHEMA_VERSION,
             "providers": providers_payload,
@@ -241,6 +302,103 @@ class AiSettingsStore:
             "updated_at": utc_now(),
         }
         _atomic_write(self.path, payload)
+
+    def _active_scheme(self) -> tuple[str, str]:
+        passphrase = self._passphrase_value()
+        if passphrase is not None:
+            return (
+                keyprotect.KDF_ENVELOPE_SCHEME,
+                "New and re-saved API keys are encrypted at rest with PBKDF2-HMAC-SHA256 "
+                "and HMAC-SHA256-CTR using CAIRN_AI_SETTINGS_PASSPHRASE; the plaintext "
+                "key is not written to ai/providers.json.",
+            )
+        if keyprotect.dpapi_available():
+            return (
+                keyprotect.DPAPI_SCHEME,
+                "New and re-saved API keys are encrypted at rest with Windows DPAPI "
+                "(current-user scope); the plaintext key is not written to ai/providers.json.",
+            )
+        return (
+            "none",
+            "No at-rest key protector is available on this host. Saving a new API key "
+            f"is refused until {SETTINGS_UNLOCK_ENV} is set to at least 12 characters.",
+        )
+
+    def protection_status(self, settings: AiSettings) -> dict[str, object]:
+        active_scheme, capability = self._active_scheme()
+        keys_total = 0
+        keys_encrypted = 0
+        stored_schemes: set[str] = set()
+        for state in settings.providers.values():
+            if state.api_key is None:
+                continue
+            keys_total += 1
+            if state.key_scheme is not None:
+                keys_encrypted += 1
+                stored_schemes.add(state.key_scheme)
+        legacy = keys_total - keys_encrypted
+        if not stored_schemes:
+            scheme = "none"
+        elif len(stored_schemes) == 1:
+            scheme = next(iter(stored_schemes))
+        else:
+            scheme = "mixed"
+        at_rest = capability
+        if keys_total == 0:
+            at_rest += " No provider API keys are stored."
+        elif legacy:
+            at_rest += (
+                f" {legacy} of {keys_total} stored key(s) are still legacy plaintext; "
+                "run `cairn admin protect-keys` to encrypt them."
+            )
+        else:
+            at_rest += f" {keys_encrypted} of {keys_total} stored key(s) are encrypted at rest."
+        if stored_schemes and active_scheme not in stored_schemes and active_scheme != "none":
+            at_rest += (
+                f" Stored keys use {scheme}; new saves use {active_scheme}. Run "
+                "`cairn admin protect-keys` to re-encrypt them with the configured protector."
+            )
+        return {
+            "available": active_scheme != "none",
+            "scheme": scheme,
+            "new_key_scheme": active_scheme,
+            "keys_total": keys_total,
+            "keys_encrypted": keys_encrypted,
+            "legacy_plaintext_keys": legacy,
+            "at_rest": at_rest,
+        }
+
+    def migrate_legacy(self) -> dict[str, object]:
+        """Encrypt legacy plaintext keys and re-encrypt stale schemes in place."""
+        with self._lock:
+            settings = self.load()
+            active_scheme, _capability = self._active_scheme()
+            before = self.protection_status(settings)
+            legacy_raw = before["legacy_plaintext_keys"]
+            assert isinstance(legacy_raw, int)
+            migrated = legacy_raw
+            reencrypted = sum(
+                1
+                for state in settings.providers.values()
+                if state.api_key is not None
+                and state.key_scheme is not None
+                and state.key_scheme != active_scheme
+                and active_scheme != "none"
+            )
+            if migrated or reencrypted:
+                self._save(settings)
+            after = self.protection_status(settings)
+            changed = migrated + reencrypted
+            return {
+                "status": "migrated" if changed else "already_protected",
+                "migrated": migrated,
+                "reencrypted": reencrypted,
+                "keys_total": after["keys_total"],
+                "keys_encrypted": after["keys_encrypted"],
+                "legacy_plaintext_keys": after["legacy_plaintext_keys"],
+                "scheme": after["scheme"],
+                "new_key_scheme": after["new_key_scheme"],
+            }
 
     def save_provider(
         self,
@@ -378,15 +536,14 @@ def provider_payload(
         view["env_key_detected"] = bool(
             isinstance(env_name, str) and source.get(env_name, "").strip()
         )
+    protection = store.protection_status(loaded)
     return {
         "providers": providers,
         "active": loaded.active.to_dict() if loaded.active is not None else None,
         "security": {
             "api_keys_returned": False,
-            "at_rest": (
-                "API keys stay in the local state directory (ai/providers.json) with "
-                "owner-only permissions. The server never returns a stored key."
-            ),
+            "at_rest": protection["at_rest"],
+            "key_protection": protection,
             "override_note": (
                 "CAIRN_AGENT_PROVIDER/CAIRN_AGENT_MODEL and CAIRN_LLM_* environment "
                 "variables take precedence over the active model saved here."

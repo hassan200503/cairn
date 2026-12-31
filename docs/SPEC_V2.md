@@ -734,6 +734,17 @@ flash in the bootloader with the force mode. Unknown `super` metadata is
   HF-0003 sequence wall is a device limit or a Heimdall artifact, are open
   (KU-037).
 
+- The Rescue Engine (`cairn.samsung.rescue`, ADR-069) evaluates a finite cited
+  route matrix when firmware rejects `0x64/0x07`: recovery-wipe, stock recovery
+  reflash, FILL-zero sparse userdata, unlocked fastboot, official service, and an
+  UNKNOWN Odin-style route. It builds normal Samsung plans for recovery-reflash
+  and sparse-userdata; both use the existing approval, PIT, safety, consent,
+  journal, and simulator-first gates. Recovery reflash extracts only `recovery`;
+  sparse userdata requires verified AP plus CSC/HOME_CSC identity, an exact
+  userdata size when the PIT reports dynamic userdata, and an expanded-size
+  capacity check in the executor. Sparse FILL chunks write zeros; they are not
+  DONT_CARE. Hardware acceptance stays UNKNOWN until KU-040/KU-041 are resolved.
+
 Sources: [SAMSUNG-2026], [WIKI-ODIN], [GH-THOR].
 
 ### 6.5 EDL and MediaTek (Assisted)
