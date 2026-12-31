@@ -38,6 +38,9 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `api_key_protected` fail closed. Docs no longer claim `chmod` protects files
   on Windows: DPAPI encryption is the Windows confidentiality boundary, while
   POSIX modes are tightened best-effort.
+- Windows DPAPI error formatting now resolves the Windows-only
+  `ctypes.get_last_error`/`ctypes.FormatError` helpers via `getattr`, so the
+  Linux CI mypy run passes without weakening the Windows error path.
 - Samsung Rescue Engine test documentation now records the 16-test suite and
   the full-suite count accurately.
 

@@ -1840,11 +1840,11 @@ real-flashing configuration while those remain open.
   `moonshotai/kimi-k3.1-pro` remains unresponsive and was not changed; no live
   run of the saved active model and no real write succeeded.
 - **Verification.** `uv run ruff check .`, `uv run ruff format --check .`,
-  `uv run mypy src`, and `uv run pytest -q` pass: 996 passed / 7 skipped;
-  frontend production build passes; `python tools/mutation_check.py` reports
-  66/66 mutants killed. No real device write or hardware test ran in this
-  slice; KU-032, KU-038, KU-040, KU-041, and the 14-real-row promotion block
-  remain open.
+  `uv run mypy src`, `uv run mypy --platform linux src`, and `uv run pytest -q`
+  pass: 996 passed / 7 skipped; frontend production build passes;
+  `python tools/mutation_check.py` reports 66/66 mutants killed. No real device
+  write or hardware test ran in this slice; KU-032, KU-038, KU-040, KU-041, and
+  the 14-real-row promotion block remain open.
 
 ## 12. Working agreements
 

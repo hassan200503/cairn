@@ -211,8 +211,11 @@ def _dpapi(data: bytes, *, decrypt: bool) -> bytes:
     except OSError as exc:
         raise KeyProtectError("Windows DPAPI call failed") from exc
     if not ok:
-        code = int(ctypes.get_last_error())
-        detail = ctypes.FormatError(code) if code else "unknown error"
+        # get_last_error/FormatError exist only on Windows builds of ctypes.
+        last_error: Any = getattr(ctypes, "get_last_error", None)
+        format_error: Any = getattr(ctypes, "FormatError", None)
+        code = int(last_error()) if callable(last_error) else 0
+        detail = str(format_error(code)) if code and callable(format_error) else "unknown error"
         raise KeyProtectError(f"Windows DPAPI failed: {detail} (error {code})")
     try:
         if out_blob.cbData > MAX_DPAPI_BYTES:
