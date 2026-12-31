@@ -38,6 +38,25 @@ _ENV_ALLOWLIST: tuple[str, ...] = (
 
 
 @dataclass(frozen=True, slots=True)
+class BinaryToolResult:
+    """Outcome of one binary-capturing tool invocation."""
+
+    argv: tuple[str, ...]
+    exit_code: int
+    stdout_bytes: bytes
+    stderr: str
+    duration_s: float
+    stdout_truncated: bool = False
+    stderr_truncated: bool = False
+    timed_out: bool = False
+    cancelled: bool = False
+
+    @property
+    def ok(self) -> bool:
+        return self.exit_code == 0 and not self.timed_out and not self.cancelled
+
+
+@dataclass(frozen=True, slots=True)
 class ToolResult:
     """Outcome of one bounded tool invocation."""
 
@@ -77,6 +96,9 @@ class _BoundedBuffer:
 
     def text(self) -> str:
         return self._data.decode("utf-8", errors="replace")
+
+    def raw(self) -> bytes:
+        return bytes(self._data)
 
 
 def _drain(stream: IO[bytes], buffer: _BoundedBuffer, tee: IO[bytes] | None = None) -> None:
@@ -244,6 +266,87 @@ class ToolRunner:
             stdout=stdout_buffer.text(),
             stderr=stderr_buffer.text(),
             duration_s=duration,
+            stdout_truncated=stdout_buffer.truncated,
+            stderr_truncated=stderr_buffer.truncated,
+            timed_out=timed_out,
+            cancelled=cancelled,
+        )
+
+    def run_bytes(
+        self,
+        argv: Sequence[str],
+        *,
+        timeout_s: float = DEFAULT_TIMEOUT_S,
+        cancel: threading.Event | None = None,
+        extra_env: Mapping[str, str] | None = None,
+        cwd: Path | None = None,
+    ) -> BinaryToolResult:
+        """Run a tool and keep raw stdout bytes bounded by ``max_output_bytes``."""
+        if not argv:
+            raise ValueError("argv must not be empty")
+        if timeout_s < 0:
+            raise ValueError("timeout_s must not be negative")
+
+        env = self.scrub_env()
+        if extra_env is not None:
+            env.update(extra_env)
+        creationflags = 0
+        if os.name == "nt":
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        started = time.monotonic()
+        try:
+            process = subprocess.Popen(
+                list(argv),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                env=env,
+                cwd=None if cwd is None else str(cwd),
+                shell=False,
+                creationflags=creationflags,
+            )
+        except OSError as exc:
+            raise ToolError(f"could not start tool {argv[0]!r}: {exc}") from exc
+        if process.stdout is None or process.stderr is None:
+            _stop(process)
+            raise ToolError("tool process did not expose stdout/stderr pipes")
+
+        stdout_buffer = _BoundedBuffer(self._max_output_bytes)
+        stderr_buffer = _BoundedBuffer(self._max_output_bytes)
+        stdout_thread = threading.Thread(
+            target=_drain, args=(process.stdout, stdout_buffer), daemon=True
+        )
+        stderr_thread = threading.Thread(
+            target=_drain, args=(process.stderr, stderr_buffer), daemon=True
+        )
+        stdout_thread.start()
+        stderr_thread.start()
+        deadline = None if timeout_s == 0 else started + timeout_s
+        timed_out = False
+        cancelled = False
+        while True:
+            try:
+                process.wait(timeout=0.05)
+                break
+            except subprocess.TimeoutExpired:
+                pass
+            if cancel is not None and cancel.is_set():
+                cancelled = True
+                _stop(process)
+                break
+            if deadline is not None and time.monotonic() >= deadline:
+                timed_out = True
+                _stop(process)
+                break
+
+        stdout_thread.join(timeout=_THREAD_JOIN_S)
+        stderr_thread.join(timeout=_THREAD_JOIN_S)
+        return BinaryToolResult(
+            argv=tuple(argv),
+            exit_code=process.returncode if process.returncode is not None else -1,
+            stdout_bytes=stdout_buffer.raw(),
+            stderr=stderr_buffer.text(),
+            duration_s=time.monotonic() - started,
             stdout_truncated=stdout_buffer.truncated,
             stderr_truncated=stderr_buffer.truncated,
             timed_out=timed_out,

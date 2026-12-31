@@ -2082,3 +2082,40 @@ post-outcome leaks, shuffled-label refusal, shared-entity grouping, exact
 interval/p-value checks, gate refusal of a model that does not beat the rules
 baseline, deterministic evaluation reproduction, and gate simulation rates.
 Phase 2 (data engine and sealed future holdout) is next.
+
+## ADR-072 - Read-only screen capture backends and operator-gated device control
+
+Date: 2026-12-31
+
+**Context.** The model needs to understand the screen of the phone being
+flashed. A booted device with authorized USB debugging exposes `adb exec-out
+screencap -p`. A locked phone without USB debugging, fastboot, and Samsung
+Download mode expose no standard screen API; bypassing those boundaries would
+violate hard rules 4 and 5. USB also cannot power on a fully off phone, and
+fastboot/Download mode have no standard reboot path.
+
+**Decision.** Add `cairn.adapters.screenshot` with a `ScreenCaptureBackend`
+protocol and manager: authorized adb (`device` or `recovery` state, one
+offline reconnect retry), external PNG inbox, UVC/HDMI camera through pinned
+ffmpeg, HTTP PNG camera, and explicit simulator. Frames are validated as PNG,
+bounded, stripped of text/EXIF/time chunks, stored under serial-free names, and
+reported with device state and actionable blockers. No lock, FRP, or USB-debug
+authorization bypass is implemented. Expose it as `cairn screenshot` and the
+read-only agent tool `capture_screenshot`, which accepts only an optional
+serial; paths and backends are operator/service controlled.
+
+Add `cairn.adapters.device_control` with explicit-argv adb/fastboot actions
+(reboot, recovery, bootloader, Download mode from booted Android via adb,
+power-off) behind the exact phrase `I AUTHORIZE CAIRN DEVICE CONTROL`. Refuse
+USB-impossible actions (power-on of an off phone, fastboot to Download mode,
+power-off in fastboot) with remedies. The agent tool `device_control` is write
+kind and needs explicit session authorization and the exact operator
+confirmation; model arguments cannot supply it. Then add `cairn control` and
+`POST /api/control`.
+
+**Consequences.** Screen capture works on a booted authorized device and
+through optical/inbox paths when ADB is unavailable (locked screen, Download
+mode, fastboot). It does not produce an image when no capture path exists; it
+reports the blocker instead. Device control is state-changing and never
+available to the model without an operator grant. Details and real host
+observations are in `docs/SCREEN_CAPTURE.md` and `docs/DEVICE_CONTROL.md`.

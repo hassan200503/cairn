@@ -26,8 +26,15 @@ from pathlib import Path
 from typing import Any
 
 from cairn import __version__
+from cairn.adapters.device_control import DeviceControlBlocker, run_control
 from cairn.adapters.fastboot import FastbootClient, ProbeResult
 from cairn.adapters.prepare import PrepareError, prepare_fastboot
+from cairn.adapters.screenshot import (
+    ScreenshotBlockers,
+    ScreenshotError,
+    default_capture_manager,
+    write_screenshot,
+)
 from cairn.advisor import AdvisorError, AdvisorService
 from cairn.ai import runtime as ai_runtime
 from cairn.approval.binding import ApprovalError, ApprovalInputs, ToolBinding
@@ -397,6 +404,64 @@ def _probe(body: dict[str, Any]) -> dict[str, object]:
     client, tool, simulated = _prepared_client(body)
     result = client.probe(serial=_opt_str(body, "serial"))
     return _probe_payload(result, simulated=simulated) | {"tool": tool}
+
+
+def _control(body: dict[str, Any]) -> dict[str, object]:
+    """Operator-gated device control; requires the exact confirmation phrase."""
+    action = _opt_str(body, "action") or ""
+    transport = _opt_str(body, "transport") or "auto"
+    serial = _opt_str(body, "serial")
+    confirmation = _opt_str(body, "confirm")
+    adb = _opt_path(body, "adb")
+    fastboot = _opt_path(body, "fastboot")
+    try:
+        result = run_control(
+            action,
+            transport=transport,
+            serial=serial,
+            confirmation=confirmation,
+            adb=adb,
+            fastboot=fastboot,
+        )
+    except DeviceControlBlocker as exc:
+        raise ServiceError(f"{exc.detail}; remedy: {exc.remedy}", status=409) from exc
+    return result.to_dict()
+
+
+def _screenshot(body: dict[str, Any], artifacts: ArtifactStore | None) -> dict[str, object]:
+    """Read-only screen capture through the capture backend chain."""
+    state_dir = artifacts.state_dir if artifacts is not None else Path(tempfile.gettempdir())
+    out_dir = _opt_path(body, "out_dir")
+    if out_dir is None:
+        out_dir = state_dir / "screenshots"
+    inbox = _opt_path(body, "inbox")
+    if inbox is None:
+        inbox = out_dir / "inbox"
+    simulate = _opt_path(body, "simulate")
+    adb = _opt_path(body, "adb")
+    serial = _opt_str(body, "serial")
+    camera = _opt_str(body, "camera")
+    camera_format = _opt_str(body, "camera_format")
+    ffmpeg = _opt_path(body, "ffmpeg")
+    http_camera = _opt_str(body, "http_camera")
+    try:
+        manager = default_capture_manager(
+            adb=adb,
+            serial=serial,
+            inbox_dir=inbox,
+            simulate=simulate,
+            camera=camera,
+            camera_format=camera_format,
+            ffmpeg=ffmpeg,
+            http_camera=http_camera,
+        )
+        result = manager.capture(serial)
+        path = write_screenshot(result, out_dir)
+    except ScreenshotBlockers as exc:
+        return exc.to_dict()
+    except ScreenshotError as exc:
+        raise ServiceError(str(exc), status=400) from exc
+    return result.to_dict(image_path=str(path))
 
 
 def _wizard(body: dict[str, Any], artifacts: ArtifactStore | None) -> dict[str, object]:
@@ -3193,6 +3258,8 @@ _ENDPOINTS: dict[tuple[str, str], Callable[[dict[str, Any]], dict[str, object]]]
     ("POST", "state"): _state,
     ("POST", "doctor"): _doctor,
     ("POST", "probe"): _probe,
+    ("POST", "screenshot"): lambda body: _screenshot(body, None),
+    ("POST", "control"): _control,
     ("POST", "plan"): _plan,
     ("POST", "sessions"): _sessions,
     ("POST", "avb"): _avb,
@@ -3214,7 +3281,12 @@ def dispatch(
 ) -> tuple[int, dict[str, object]]:
     """Run one service operation; returns (status, JSON payload)."""
     handler: Callable[[dict[str, Any]], dict[str, object]] | None
-    if (method, name) == ("POST", "approval"):
+    if (method, name) == ("POST", "screenshot"):
+
+        def handler(_body: dict[str, Any]) -> dict[str, object]:
+            return _screenshot(_body, artifacts)
+
+    elif (method, name) == ("POST", "approval"):
 
         def handler(_body: dict[str, Any]) -> dict[str, object]:
             return _approval(_body, artifacts)

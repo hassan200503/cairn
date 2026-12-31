@@ -158,6 +158,108 @@ def build_tools(context: Mapping[str, Any] | None = None) -> ToolRegistry:
         lambda args, ctx: _service(ctx, "POST", "probe", _read_body(args)),
     )
 
+    def capture_screenshot(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+        # Only a serial selector may come from the model; output paths and
+        # capture backends are chosen by the service, never by model arguments.
+        body: dict[str, Any] = {}
+        serial = args.get("serial")
+        if isinstance(serial, str) and serial.strip():
+            body["serial"] = serial.strip()
+        return _service(ctx, "POST", "screenshot", body)
+
+    add(
+        "capture_screenshot",
+        "Capture a read-only PNG of the connected Android device screen. "
+        "Uses authorized adb screencap, then operator-configured UVC/HTTP camera "
+        "or external capture inbox. Fastboot and Samsung Download mode have no "
+        "screen API; lock-screen or USB-debugging authorization bypass is never "
+        "attempted. The result gives an image path and scrubbed device metadata, "
+        "or actionable blockers.",
+        "read",
+        capture_screenshot,
+        parameters={
+            "type": "object",
+            "properties": {
+                "serial": {
+                    "type": "string",
+                    "description": "Optional device serial; omit when one device is ready",
+                }
+            },
+            "additionalProperties": False,
+        },
+    )
+
+    def device_control(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+        from cairn.adapters.device_control import CONTROL_CONFIRMATION
+
+        if ctx.get("control_authorized") is not True:
+            return {
+                "_status": 403,
+                "error": (
+                    "device control is not authorized for this session; the operator "
+                    "must grant it explicitly"
+                ),
+            }
+        confirmation = ctx.get("control_confirmation")
+        if confirmation != CONTROL_CONFIRMATION:
+            return {
+                "_status": 403,
+                "error": "device control confirmation is missing or not exact",
+            }
+        action = args.get("action")
+        if action not in {
+            "reboot",
+            "boot",
+            "recovery",
+            "bootloader",
+            "download",
+            "power-off",
+            "power-on",
+        }:
+            return {"_status": 400, "error": "unsupported device control action"}
+        body: dict[str, Any] = {
+            "action": action,
+            "transport": args.get("transport") or "auto",
+            "confirm": confirmation,
+        }
+        serial = args.get("serial")
+        if isinstance(serial, str) and serial.strip():
+            body["serial"] = serial.strip()
+        return _service(ctx, "POST", "control", body)
+
+    add(
+        "device_control",
+        "Operator-gated device state control: reboot, boot, recovery, bootloader, "
+        "Download mode, power-off, power-on. Refuses USB-impossible actions and "
+        "needs an explicit operator grant and confirmation in the session context.",
+        "write",
+        device_control,
+        parameters={
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": [
+                        "reboot",
+                        "boot",
+                        "recovery",
+                        "bootloader",
+                        "download",
+                        "power-off",
+                        "power-on",
+                    ],
+                },
+                "transport": {
+                    "type": "string",
+                    "enum": ["auto", "adb", "fastboot"],
+                },
+                "serial": {"type": "string"},
+            },
+            "required": ["action"],
+            "additionalProperties": False,
+        },
+    )
+
     def samsung_detect(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
         body = _read_body(args)
         body.setdefault("action", "detect")

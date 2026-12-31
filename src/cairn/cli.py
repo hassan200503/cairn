@@ -17,8 +17,21 @@ from pathlib import Path
 
 from cairn import __version__
 from cairn.adapters.capture import run_capture, write_capture
+from cairn.adapters.device_control import (
+    CONTROL_CONFIRMATION,
+    DeviceControlBlocker,
+    run_control,
+)
 from cairn.adapters.fastboot import FastbootClient, ProbedFact, ProbeResult
 from cairn.adapters.prepare import PrepareError, prepare_fastboot
+from cairn.adapters.screenshot import (
+    AdbScreenshotTransport,
+    ScreenshotBlockers,
+    ScreenshotError,
+    default_capture_manager,
+    resolve_adb,
+    write_screenshot,
+)
 from cairn.approval import (
     MAX_TOKEN_BYTES,
     ApprovalError,
@@ -492,6 +505,81 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="emit machine-readable output",
     )
+
+    screenshot = subparsers.add_parser(
+        "screenshot",
+        help="read-only screen capture from a connected Android device",
+    )
+    screenshot.add_argument("--serial", help="target device serial; omit when one device is ready")
+    screenshot.add_argument(
+        "--adb",
+        type=Path,
+        help="path to adb (default: CAIRN_ADB, ANDROID_HOME, PATH, or common SDK paths)",
+    )
+    screenshot.add_argument(
+        "--out",
+        type=Path,
+        help="output directory for the PNG (default: <state-dir>/screenshots)",
+    )
+    screenshot.add_argument(
+        "--inbox",
+        type=Path,
+        help=(
+            "external capture inbox directory for PNG frames (default: "
+            "CAIRN_SCREEN_INBOX or <state-dir>/screenshots/inbox)"
+        ),
+    )
+    screenshot.add_argument(
+        "--camera",
+        help="UVC/HDMI camera device name for ffmpeg capture (works in Download mode/locked)",
+    )
+    screenshot.add_argument(
+        "--camera-format",
+        help="ffmpeg input format override for --camera (e.g. dshow, v4l2, avfoundation)",
+    )
+    screenshot.add_argument(
+        "--ffmpeg",
+        type=Path,
+        help="path to ffmpeg for camera capture (default: CAIRN_FFMPEG or PATH)",
+    )
+    screenshot.add_argument(
+        "--http-camera",
+        help="HTTP camera snapshot URL that returns PNG (default: CAIRN_CAMERA_URL)",
+    )
+    screenshot.add_argument(
+        "--simulate",
+        type=Path,
+        metavar="PNG",
+        help="use a local PNG and label the result SIMULATED; never touches hardware",
+    )
+    screenshot.add_argument(
+        "--list",
+        action="store_true",
+        help="list adb devices with masked serial hashes and exit",
+    )
+    screenshot.add_argument("--json", action="store_true", help="emit machine-readable output")
+
+    control = subparsers.add_parser(
+        "control",
+        help=(
+            "operator-gated device control: reboot, power off, recovery, bootloader, Download mode"
+        ),
+    )
+    control.add_argument(
+        "--action",
+        required=True,
+        choices=["reboot", "boot", "recovery", "bootloader", "download", "power-off", "power-on"],
+        help="state-change action to perform",
+    )
+    control.add_argument("--transport", choices=["auto", "adb", "fastboot"], default="auto")
+    control.add_argument("--serial", help="target device serial; omit when one device is ready")
+    control.add_argument(
+        "--confirm",
+        help=f"exact operator confirmation phrase: {CONTROL_CONFIRMATION}",
+    )
+    control.add_argument("--adb", type=Path, help="path to adb")
+    control.add_argument("--fastboot", type=Path, help="path to fastboot")
+    control.add_argument("--json", action="store_true", help="emit machine-readable output")
 
     inspect = subparsers.add_parser(
         "inspect",
@@ -1982,6 +2070,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "probe":
         return _run_probe(args)
+    if args.command == "screenshot":
+        return _run_screenshot(args)
+    if args.command == "control":
+        return _run_control(args)
 
     if args.command == "inspect":
         return _run_inspect(args)
@@ -2094,6 +2186,120 @@ def _print_doctor(report: HostReport) -> None:
     else:
         print("verdict: UNKNOWN - required checks did not complete; treat as unsafe")
     print("read-only: no device writes were performed")
+
+
+def _run_control(args: argparse.Namespace) -> int:
+    try:
+        result = run_control(
+            args.action,
+            transport=args.transport,
+            serial=args.serial,
+            confirmation=args.confirm,
+            adb=args.adb,
+            fastboot=args.fastboot,
+        )
+    except DeviceControlBlocker as exc:
+        if args.json:
+            print(json.dumps(exc.to_dict(), indent=2))
+        else:
+            print(f"cairn control: {exc.code}: {exc.detail}", file=sys.stderr)
+            print(f"  remedy: {exc.remedy}", file=sys.stderr)
+        return EXIT_FAILED
+    payload = result.to_dict()
+    if args.json:
+        print(json.dumps(payload, indent=2))
+    else:
+        print(f"cairn control: {result.transport} accepted {result.action}")
+        print(f"  {result.detail}")
+        print(f"  argv: {' '.join(result.argv)}")
+        print("  state-changing operator action; device may disconnect briefly")
+    return EXIT_OK
+
+
+def _run_screenshot(args: argparse.Namespace) -> int:
+    state_raw = os.environ.get("CAIRN_STATE_DIR")
+    state_dir = Path(state_raw) if state_raw else Path.home() / ".cairn"
+    if args.list:
+        try:
+            adb = resolve_adb(args.adb)
+        except ScreenshotError as exc:
+            print(f"cairn screenshot: {exc}", file=sys.stderr)
+            return EXIT_FAILED
+        if adb is None:
+            print(
+                "cairn screenshot: adb not found; pass --adb or set CAIRN_ADB",
+                file=sys.stderr,
+            )
+            return EXIT_FAILED
+        transport = AdbScreenshotTransport((str(adb),))
+        ok, devices, error = transport.devices()
+        if not ok:
+            print(f"cairn screenshot: adb devices failed: {error}", file=sys.stderr)
+            return EXIT_FAILED
+        device_rows = [device.public() for device in devices]
+        payload = {"adb_version": transport.adb_version(), "devices": device_rows}
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print(f"adb: {payload['adb_version']}")
+            if not device_rows:
+                print("  no devices listed")
+            for device in device_rows:
+                print(
+                    f"  device serial_sha256={device['serial_sha256']} "
+                    f"state={device['state']} model={device['model']}"
+                )
+        return EXIT_OK
+
+    out_dir = args.out if args.out is not None else state_dir / "screenshots"
+    inbox = args.inbox
+    if inbox is None:
+        configured_inbox = os.environ.get("CAIRN_SCREEN_INBOX")
+        inbox = Path(configured_inbox) if configured_inbox else out_dir / "inbox"
+    try:
+        manager = default_capture_manager(
+            adb=args.adb,
+            serial=args.serial,
+            inbox_dir=inbox,
+            simulate=args.simulate,
+            camera=args.camera,
+            camera_format=args.camera_format,
+            ffmpeg=args.ffmpeg,
+            http_camera=args.http_camera,
+        )
+        result = manager.capture(args.serial)
+        path = write_screenshot(result, out_dir)
+    except ScreenshotBlockers as exc:
+        if args.json:
+            print(json.dumps(exc.to_dict(), indent=2))
+        else:
+            print("cairn screenshot: no screen image captured", file=sys.stderr)
+            for blocker in exc.blockers:
+                print(f"  [{blocker.backend}] {blocker.code}: {blocker.detail}", file=sys.stderr)
+                print(f"    remedy: {blocker.remedy}", file=sys.stderr)
+        return EXIT_FAILED
+    except ScreenshotError as exc:
+        if args.json:
+            print(json.dumps({"ok": False, "error": str(exc)}, indent=2))
+        else:
+            print(f"cairn screenshot: {exc}", file=sys.stderr)
+        return EXIT_FAILED
+    payload = result.to_dict(image_path=str(path))
+    if args.json:
+        print(json.dumps(payload, indent=2))
+    else:
+        print(
+            f"cairn screenshot: {result.width}x{result.height} "
+            f"backend={result.backend} simulated={str(result.simulated).lower()} "
+            f"bytes={len(result.image)}"
+        )
+        print(f"  file: {path}")
+        print(f"  sha256: {result.sha256}")
+        print(f"  device: {payload['device']}")
+        if result.simulated:
+            print("  note: SIMULATED image; not a real device capture")
+        print("  read-only capture; no input, unlock, or authorization bypass was attempted")
+    return EXIT_OK
 
 
 def _run_probe(args: argparse.Namespace) -> int:
