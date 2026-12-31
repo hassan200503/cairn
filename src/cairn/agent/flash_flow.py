@@ -280,10 +280,13 @@ class FlashFlow:
                     else None
                 ),
             )
+            # Advisory flow learning keeps its history across attempts. Gate
+            # evaluation stays fresh by default (ADR-071).
             report: LearningReport = self.learning_engine.fit_and_promote(
                 epochs=self.epochs,
                 model_path=self.model_path,
                 max_training_rows=400,
+                warm_start=True,
             )
         except Exception as exc:  # learning is advisory; never fail the flow on it
             payload = {"attempt": attempt, "ok": False, "error": f"{type(exc).__name__}: {exc}"}

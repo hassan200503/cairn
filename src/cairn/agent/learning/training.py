@@ -3,10 +3,11 @@
 Deep training ingests cited real hardware findings, documented real host
 incidents, real (non-simulated) journals on this host, and the cited
 critical-scenario curriculum, then warm-starts and trains the pure-Python MLP
-with source-weighted samples. It saves the candidate for advisory use and keeps
-the existing promotion gate unchanged: promotion still requires at least
-``MIN_REAL_SAMPLES`` held-out real attempts and must beat the majority baseline
-on those real rows. Simulated and curriculum rows never count as real.
+with source-weighted samples. It saves the candidate for advisory use only.
+Promotion uses the stricter ADR-071 gate: a fresh model scored on a grouped,
+time-ordered real holdout with at least 30 rows, Wilson lower-bound margin,
+exact paired tests against the majority and cited rules baselines, and a
+costly-error upper limit. Simulated and curriculum rows never count as real.
 """
 
 from __future__ import annotations
@@ -19,6 +20,8 @@ from cairn.agent.learning.curriculum import CURRICULUM_VERSION
 from cairn.agent.learning.engine import LearningEngine, LearningReport
 from cairn.agent.learning.experience import ExperienceStore
 from cairn.agent.learning.ingest import ingest_all
+from cairn.agent.learning.policy import FEATURE_POLICY_VERSION
+from cairn.agent.learning.reproducibility import provenance
 from cairn.evolve.policy import kill_switch_enabled
 
 DEFAULT_DEEP_EPOCHS = 48
@@ -129,6 +132,20 @@ def run_deep_training(
             class_balance_ratio=DEEP_FAILURE_CLASS_RATIO,
         )
         probes = _advisory_probes(engine)
+        all_rows = store.list_outcomes(limit=10000)
+        run_provenance = provenance(
+            all_rows,
+            config={
+                "command": "evolve --deep-train",
+                "epochs": bounded_epochs,
+                "warm_start": warm_start,
+                "max_training_rows": 5000,
+                "feature_policy_version": FEATURE_POLICY_VERSION,
+                "source_weight_multipliers": dict(DEEP_SOURCE_WEIGHT_MULTIPLIERS),
+                "class_balance_ratio": DEEP_FAILURE_CLASS_RATIO,
+            },
+            seed=seed,
+        )
     payload: dict[str, Any] = {
         "status": "trained" if report.training_samples > 0 else "no_data",
         "promoted": report.promoted,
@@ -144,6 +161,7 @@ def run_deep_training(
         "model_path": str(model_path),
         "advisory_only": True,
         "real_promotion_gate_unchanged": True,
+        "provenance": run_provenance,
     }
     if not report.promoted:
         payload["promotion_note"] = (

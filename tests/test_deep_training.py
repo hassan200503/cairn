@@ -368,8 +368,11 @@ def test_run_deep_training_ingests_trains_saves_candidate_without_promotion(
     learning = payload["learning"]
     real_total = sum(summary["real"].values())
     assert learning["real_samples"] == real_total
-    assert learning["holdout_samples"] == max(1, real_total // 5)
+    # Grouped time-ordered split: the a065f wipe event plus the shared HF-0007
+    # event stay together, so the newest group is 4 rows, not a raw 20% slice.
+    assert 1 <= learning["holdout_samples"] < real_total
     assert learning["promoted"] is False
+    assert payload["provenance"]["dataset_sha256"]
     assert learning["candidate_saved"] is True
     assert learning["class_balance_ratio"] == 1.5
     assert 2.0 <= learning["max_sample_weight"] <= 3.0

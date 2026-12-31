@@ -372,6 +372,14 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     evolve.add_argument(
+        "--evaluate",
+        action="store_true",
+        help=(
+            "run the reproducible grouped evaluation, baselines, and gate simulation "
+            "(read-only, advisory only)"
+        ),
+    )
+    evolve.add_argument(
         "--state-dir",
         type=Path,
         help="state directory for deep training (default: CAIRN_STATE_DIR or ~/.cairn)",
@@ -5610,6 +5618,71 @@ def _run_admin(args: argparse.Namespace) -> int:
 
 
 def _run_evolve(args: argparse.Namespace) -> int:
+    if getattr(args, "evaluate", False):
+        from cairn.agent.learning.evaluation import run_evaluation, simulate_gate
+        from cairn.agent.learning.experience import ExperienceStore
+
+        state_dir = args.state_dir
+        if state_dir is None:
+            configured = os.environ.get("CAIRN_STATE_DIR")
+            state_dir = Path(configured) if configured else Path.home() / ".cairn"
+        experience_path = state_dir / "agent" / "learning" / "experiences.sqlite3"
+        if not experience_path.exists():
+            print(
+                f"cairn evolve evaluate: no experience store at {experience_path}",
+                file=sys.stderr,
+            )
+            return EXIT_USAGE
+        with ExperienceStore(experience_path) as store:
+            report = run_evaluation(store)
+        report["gate_simulation"] = simulate_gate()
+        if args.json:
+            print(json.dumps(report, indent=2))
+            return EXIT_OK
+        data = report["data"]
+        print(
+            f"cairn evolve evaluate: real={data['real_rows']} "
+            f"simulated_excluded={data['simulated_rows_excluded_from_eval']} "
+            f"train={data['train_rows']} holdout={data['holdout_rows']} "
+            f"shared_entity_keys={len(data['shared_entity_keys_across_split'])}"
+        )
+        print(
+            "  labels holdout: "
+            f"success={data['holdout_labels']['success']} "
+            f"failure={data['holdout_labels']['failure']}"
+        )
+        for name, metric in report["metrics"].items():
+            print(
+                f"  {name}: correct={metric['correct']}/{metric['n']} "
+                f"accuracy={metric['accuracy']} "
+                f"wilson95=[{metric['wilson_low']},{metric['wilson_high']}] "
+                f"costly_errors={metric['costly_errors']} "
+                f"costly_upper={metric['costly_error_upper']}"
+            )
+        for name, decision in report["gate"].items():
+            print(
+                f"  gate {name}: promoted={str(decision['promoted']).lower()} "
+                f"reason={decision['reason']} "
+                f"holdout={decision['holdout_size']} "
+                f"p={decision['p_value']}"
+            )
+        prov = report["provenance"]
+        print(
+            "  provenance: "
+            f"data={str(prov['dataset_sha256'])[:12]} "
+            f"commit={str(prov['code_commit'])[:12]} "
+            f"seed={prov['seed']} python={prov['environment']['python_version']}"
+        )
+        print("  gate simulation (promotion rate by n and model accuracy):")
+        simulation = report["gate_simulation"]["by_n"]
+        for n, by_accuracy in simulation.items():
+            cells = " ".join(
+                f"p={row['model_accuracy']:.2f}:{row['promotion_rate']:.3f}"
+                for row in by_accuracy.values()
+            )
+            print(f"    n={n}: {cells}")
+        print("  advisory only; learning never changes verdicts, approvals, or writes")
+        return EXIT_OK
     if getattr(args, "deep_train", False):
         if args.epochs < 1 or args.epochs > 400:
             print("cairn evolve: --epochs must be between 1 and 400", file=sys.stderr)

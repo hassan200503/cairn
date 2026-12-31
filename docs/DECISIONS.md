@@ -2024,3 +2024,61 @@ factors, fail-closed saving without a protector, schema boolean and mixed-field
 rejection, legacy migration and protector-change re-encryption, CLI
 `admin protect-keys`/`status` redaction and failure, Windows DPAPI round
 trip/tamper, and shared passcode/passkey lockout.
+
+## ADR-071 - Trustworthy evaluation, pre-decision feature policy, and a stricter promotion gate
+
+Date: 2026-12-31
+
+**Context.** The Phase 0 audit found that the old 2-row holdout was not
+statistical evidence and that its scores had influenced earlier design choices.
+It also found target leakage: `fix`, `errors`/`blocker`, `failure_class`,
+`citations`, and the achieved verification level are assigned after the
+outcome but were fed to features and derived predicates. The newest-20% split
+put rows that share an event, device, firmware, or operation on both sides.
+The gate compared point accuracy to a holdout-computed baseline without any
+interval, pairing, margin, or costly-error limit, and warm start could carry
+weights trained on past data into the scored candidate.
+
+**Decision.**
+
+- `cairn.agent.learning.policy` defines a versioned pre-decision feature
+  allow-list (`FEATURE_POLICY_VERSION = 2`) and drops post-outcome fields from
+  features, derived predicates, and inference. The cited rules baseline also
+  lives there and uses only pre-decision facts.
+- `cairn.agent.learning.policy.grouped_time_split` unions rows that share an
+  event key (`hf:HF-xxx`, `adr:ADR-xxx`, journal) or a
+  platform/device/firmware/operation fingerprint, then moves whole groups from
+  newest to oldest into the holdout. `rows_to_dataset` and
+  `evolve.features.propose_features` no longer read `fix`, `errors`, `blocker`,
+  or `failure_class`.
+- `fit_and_promote` defaults to a fresh model (`warm_start=False`); warm start
+  is an explicit opt-in and is never used for a gate candidate by default.
+- `cairn.agent.learning.stats` provides Wilson score intervals and the exact
+  one-sided McNemar tail; no normal approximations are used at small n.
+- `evaluate_promotion` now takes paired truth/candidate/baseline predictions and
+  requires: at least 30 holdout rows; lower 95% Wilson bound above every baseline
+  score plus 0.10 (`MIN_HOLDOUT_SAMPLES`, `PROMOTION_MARGIN`); exact paired
+  p < 0.05 against the majority and cited rules baselines; upper 95% Wilson bound
+  of the costly-error rate (predicted success that failed) at most 0.15. The old
+  total-real-row floor is replaced by a holdout-size floor, which is stricter.
+- `cairn.agent.learning.evaluation` compares majority, cited rules, L2 logistic
+  regression, and the MLP on the same grouped split, reports n, raw counts,
+  Wilson intervals, and paired exact tests, and runs a seeded gate simulation
+  for p = 0.50/0.60/0.80/0.95 at n = 15/30/60/120/300. Simulated rows are
+  excluded from evaluation.
+- `cairn.agent.learning.reproducibility` records the data SHA-256, code commit,
+  configuration, seed, and environment in `cairn evolve --evaluate` and
+  `cairn evolve --deep-train` reports.
+- `cairn evolve --evaluate [--state-dir DIR] [--json]` is the one read-only
+  command that reproduces every reported result.
+
+**Consequences.** All 14 real rows on this host are development data; the
+retired 2-row holdout is no longer a promotion basis. The live evaluation
+scores the cited rules baseline 7/7 and the MLP 6/7 with one costly error on a
+7-row grouped holdout, and the gate refuses promotion (`not enough data`).
+Pre-registered criteria and task decisions are in `docs/PROMOTION_POLICY.md`;
+results, including failures, are in `docs/EXPERIMENT_LOG.md`. Tests add planted
+post-outcome leaks, shuffled-label refusal, shared-entity grouping, exact
+interval/p-value checks, gate refusal of a model that does not beat the rules
+baseline, deterministic evaluation reproduction, and gate simulation rates.
+Phase 2 (data engine and sealed future holdout) is next.

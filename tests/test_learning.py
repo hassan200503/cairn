@@ -110,13 +110,29 @@ def test_adam_optimizer_learns_faster_than_plain_sgd_seed() -> None:
 
 
 def test_promotion_refuses_small_or_worse() -> None:
-    small = evaluate_promotion(candidate_score=0.9, baseline_score=0.5, real_samples=5)
+    small_truth = [True, False, True, False, True]
+    small = evaluate_promotion(
+        truth=small_truth,
+        candidate=list(small_truth),
+        baseline=[not label for label in small_truth],
+    )
     assert not small.promoted
     assert small.reason == "not enough data"
-    worse = evaluate_promotion(candidate_score=0.4, baseline_score=0.5, real_samples=50)
+
+    n = 60
+    truth = [index % 2 == 0 for index in range(n)]
+    baseline = [False] * n
+    worse_candidate = [not label if index < 40 else label for index, label in enumerate(truth)]
+    worse = evaluate_promotion(truth=truth, candidate=worse_candidate, baseline=baseline)
     assert not worse.promoted
-    better = evaluate_promotion(candidate_score=0.8, baseline_score=0.5, real_samples=50)
+
+    better_candidate = [
+        label if index not in {0, 2, 4, 50, 52, 54} else not label
+        for index, label in enumerate(truth)
+    ]
+    better = evaluate_promotion(truth=truth, candidate=better_candidate, baseline=baseline)
     assert better.promoted
+    assert better.wilson_low > better.baseline_score + better.margin
 
 
 def test_mlp_persists_metadata_weights_and_rejects_tamper(tmp_path: Path) -> None:
@@ -166,7 +182,7 @@ def test_learning_engine_warm_starts_and_accumulates_history(tmp_path: Path) -> 
             )
         model_path = tmp_path / "model.json"
         first = LearningEngine(store, seed=2).fit_and_promote(
-            epochs=3, model_path=model_path, save_candidate=True
+            epochs=3, model_path=model_path, save_candidate=True, warm_start=True
         )
         assert first.training_runs == 1
         assert first.total_samples == 12
@@ -175,7 +191,7 @@ def test_learning_engine_warm_starts_and_accumulates_history(tmp_path: Path) -> 
         assert model_path.exists()
         assert first.weights_sha256 is not None
         second = LearningEngine(store, seed=2).fit_and_promote(
-            epochs=3, model_path=model_path, save_candidate=True
+            epochs=3, model_path=model_path, save_candidate=True, warm_start=True
         )
         assert second.training_runs == 2
         assert second.total_samples == 24

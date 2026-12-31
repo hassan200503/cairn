@@ -23,6 +23,12 @@ from typing import Any
 from cairn.agent.learning.estimates import BayesianEstimator
 from cairn.agent.learning.experience import ExperienceStore
 from cairn.agent.learning.network import MLP, MODEL_FORMAT_VERSION
+from cairn.agent.learning.policy import (
+    FEATURE_POLICY_VERSION,
+    grouped_time_split,
+    predecision_facts,
+    rule_predicts_success,
+)
 from cairn.agent.learning.promotion import PromotionDecision, evaluate_promotion
 from cairn.evolve.features import (
     derive_feature_tokens,
@@ -209,26 +215,16 @@ def rows_to_dataset(
         facts = row.get("device_facts")
         if not isinstance(facts, Mapping):
             facts = {}
-        enriched = dict(facts)
-        if row.get("strategy"):
-            enriched["strategy"] = row["strategy"]
-        if row.get("device_class"):
-            enriched["device_class"] = row["device_class"]
-        fix = row.get("fix")
-        if isinstance(fix, str) and fix.strip():
-            enriched["fix"] = " ".join(fix.lower().split())[:120]
-        errors = row.get("errors")
-        blocker = ""
-        if isinstance(errors, dict):
-            reason = errors.get("reason") or errors.get("error")
-            if isinstance(reason, str):
-                blocker = reason
-        elif isinstance(errors, str):
-            blocker = errors
-        if blocker.strip():
-            enriched["blocker"] = " ".join(blocker.lower().split())[:120]
-        if not enriched:
-            continue
+        # Only pre-decision facts may become features. Post-outcome fields
+        # (fix, errors/blocker, failure_class, citations, achieved verification
+        # level) would leak the label, so the allow-list drops them.
+        enriched = predecision_facts(facts)
+        for key in ("strategy", "device_class"):
+            value = row.get(key)
+            if isinstance(value, str) and value.strip() and key not in enriched:
+                enriched[key] = value
+        # Keep one vector per row even when no pre-decision fact is present so
+        # holdout predictions and baselines always stay aligned with the labels.
         xs.append(extract_features(enriched, extra_tokens=extra_tokens))
         ys.append([1.0 if row.get("outcome") == "success" else 0.0])
     return xs, ys
@@ -259,6 +255,13 @@ class LearningReport:
     holdout_correct: int = 0
     source_counts: dict[str, int] | None = None
     class_balance_ratio: float | None = None
+    baseline_correct: int = 0
+    wilson_low: float = 0.0
+    wilson_high: float = 0.0
+    p_value: float = 1.0
+    costly_errors: int = 0
+    costly_error_upper: float = 1.0
+    feature_policy_version: int = FEATURE_POLICY_VERSION
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -285,6 +288,13 @@ class LearningReport:
             "holdout_correct": self.holdout_correct,
             "source_counts": dict(self.source_counts or {}),
             "class_balance_ratio": self.class_balance_ratio,
+            "baseline_correct": self.baseline_correct,
+            "wilson_low": self.wilson_low,
+            "wilson_high": self.wilson_high,
+            "p_value": self.p_value,
+            "costly_errors": self.costly_errors,
+            "costly_error_upper": self.costly_error_upper,
+            "feature_policy_version": self.feature_policy_version,
         }
 
 
@@ -371,7 +381,7 @@ class LearningEngine:
         min_samples: int = 30,
         model_path: Path | None = None,
         real_only_training: bool = False,
-        warm_start: bool = True,
+        warm_start: bool = False,
         max_training_rows: int = 5000,
         save_candidate: bool = True,
         source_weight_multipliers: Mapping[str, float] | None = None,
@@ -382,10 +392,11 @@ class LearningEngine:
         simulated_rows = [row for row in rows if row.get("simulated")]
         real_samples = len(real_rows)
         source_counts = _source_counts(rows)
-        # Hold out the newest 20% of real attempts for honest scoring.
-        holdout_count = max(1, real_samples // 5) if real_samples >= 2 else 0
-        holdout = real_rows[:holdout_count]
-        train_real = real_rows[holdout_count:]
+        # Grouped time-ordered holdout: rows that share an event or a
+        # device/operation fingerprint stay in the same split (policy.py).
+        train_real_indices, holdout_indices = grouped_time_split(real_rows)
+        holdout = [real_rows[index] for index in holdout_indices]
+        train_real = [real_rows[index] for index in train_real_indices]
         train_rows = list(train_real) + ([] if real_only_training else list(simulated_rows))
         # Derive advisory boolean features from the training rows only, so the
         # holdout never leaks into feature selection (ADR-063).
@@ -427,7 +438,13 @@ class LearningEngine:
                 loaded = None
             if loaded is not None and loaded.layer_sizes == self._expected_layer_sizes():
                 self.model = loaded
-        if self.model is None or self.model.layer_sizes != self._expected_layer_sizes():
+        if (
+            not warm_start
+            or self.model is None
+            or self.model.layer_sizes != self._expected_layer_sizes()
+        ):
+            # A gate candidate must be trained fresh unless warm start was
+            # explicitly requested; reusing old weights could leak past holds.
             self.model = self.new_model()
         self.feature_tokens = list(self.model.metadata.get("derived_features", []) or [])
 
@@ -447,26 +464,26 @@ class LearningEngine:
             sample_weights=sample_weights,
         )
         val_xs, val_ys = rows_to_dataset(holdout, extra_tokens=derived_tokens)
-        real_labels = [label[0] for label in val_ys]
-        positive_rate = (
-            sum(1 for label in real_labels if label >= 0.5) / len(real_labels)
-            if real_labels
-            else 0.0
+        # The majority baseline is learned on the training rows only and then
+        # applied to the holdout; it never peeks at holdout labels.
+        train_y = [score[0] >= 0.5 for score in rows_to_dataset(train_real)[1]]
+        majority_success = (
+            sum(1 for label in train_y if label) * 2 >= len(train_y) if train_y else False
         )
-        baseline_score = max(positive_rate, 1.0 - positive_rate) if real_labels else 0.0
-        holdout_correct = 0
-        for x, y in zip(val_xs, val_ys, strict=True):
-            predicted = 1.0 if float(self.model.predict(list(x))[0]) >= 0.5 else 0.0
-            expected = 1.0 if y[0] >= 0.5 else 0.0
-            if predicted == expected:
-                holdout_correct += 1
-        candidate_score = holdout_correct / len(val_xs) if val_xs else 0.0
+        truth = [bool(y[0] >= 0.5) for y in val_ys]
+        baseline_pred = [majority_success for _ in truth]
+        rules_pred = [rule_predicts_success(row) for row in holdout]
+        candidate_pred = [float(self.model.predict(list(x))[0]) >= 0.5 for x in val_xs]
         decision: PromotionDecision = evaluate_promotion(
-            candidate_score=candidate_score,
-            baseline_score=baseline_score,
-            real_samples=real_samples,
-            min_samples=min_samples,
+            truth=truth,
+            candidate=candidate_pred,
+            baseline=baseline_pred,
+            min_holdout_samples=max(min_samples, 1),
+            extra_baselines={"rules": rules_pred},
         )
+        baseline_score = decision.baseline_score
+        candidate_score = decision.candidate_score
+        holdout_correct = decision.candidate_correct
         training_runs = prior_runs + 1
         total_samples = prior_total + len(xs)
         metadata: dict[str, Any] = dict(prior_metadata)
@@ -485,6 +502,13 @@ class LearningEngine:
                 "last_source_counts": source_counts,
                 "last_baseline_score": round(baseline_score, 4),
                 "last_candidate_score": round(candidate_score, 4),
+                "last_baseline_correct": decision.baseline_correct,
+                "last_wilson_low": decision.wilson_low,
+                "last_wilson_high": decision.wilson_high,
+                "last_p_value": decision.p_value,
+                "last_costly_errors": decision.costly_errors,
+                "last_costly_error_upper": decision.costly_error_upper,
+                "feature_policy_version": FEATURE_POLICY_VERSION,
                 "last_promoted": decision.promoted,
                 "last_reason": decision.reason,
                 "derived_features": list(derived_tokens),
@@ -532,6 +556,12 @@ class LearningEngine:
             holdout_correct=holdout_correct,
             source_counts=source_counts,
             class_balance_ratio=class_balance_ratio,
+            baseline_correct=decision.baseline_correct,
+            wilson_low=decision.wilson_low,
+            wilson_high=decision.wilson_high,
+            p_value=decision.p_value,
+            costly_errors=decision.costly_errors,
+            costly_error_upper=decision.costly_error_upper,
         )
 
     def predict_success(self, facts: Mapping[str, Any]) -> float:
@@ -542,7 +572,9 @@ class LearningEngine:
             stored = self.model.metadata.get("derived_features")
             if isinstance(stored, list):
                 tokens = [str(token) for token in stored]
-        raw = float(self.model.predict(extract_features(facts, extra_tokens=tokens))[0])
+        raw = float(
+            self.model.predict(extract_features(predecision_facts(facts), extra_tokens=tokens))[0]
+        )
         return max(0.0, min(1.0, raw))
 
     def assess(self, facts: Mapping[str, Any]) -> dict[str, Any]:

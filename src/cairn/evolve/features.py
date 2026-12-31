@@ -16,6 +16,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from cairn.agent.learning.policy import predecision_facts
+
 MAX_DERIVED_FEATURES = 8
 MIN_SUPPORT = 3
 MIN_INFORMATION_GAIN = 0.02
@@ -29,11 +31,17 @@ _CANDIDATE_KEYS = (
     "platform",
     "operation",
     "category",
-    "failure_class",
     "strategy",
     "bootloader",
-    "fix",
-    "blocker",
+    "format",
+    "publisher",
+    "partition",
+    "mode",
+    "driver",
+    "transport",
+    "interface",
+    "required_tool",
+    "firmware_build",
 )
 
 
@@ -54,32 +62,18 @@ class FeatureCandidate:
 
 
 def _row_facts(row: Mapping[str, Any]) -> dict[str, str]:
-    """Normalise a scrubbed experience row into scalar text facts."""
+    """Normalise a scrubbed experience row into pre-decision scalar text facts."""
     facts: dict[str, str] = {}
     raw = row.get("device_facts")
     if isinstance(raw, Mapping):
-        for key, value in raw.items():
-            if isinstance(value, (str, int, float, bool)) and value is not None:
-                text = " ".join(str(value).strip().lower().split())
-                if text:
-                    facts[str(key).strip().lower()] = text
+        for key, value in predecision_facts(raw).items():
+            text = " ".join(str(value).strip().lower().split())
+            if text:
+                facts[key] = text
     for key in ("strategy", "device_class"):
         value = row.get(key)
         if isinstance(value, str) and value.strip():
             facts[key] = " ".join(value.strip().lower().split())
-    fix = row.get("fix")
-    if isinstance(fix, str) and fix.strip():
-        facts["fix"] = " ".join(fix.lower().split())[:120]
-    errors = row.get("errors")
-    blocker = ""
-    if isinstance(errors, Mapping):
-        reason = errors.get("reason") or errors.get("error")
-        if isinstance(reason, str):
-            blocker = reason
-    elif isinstance(errors, str):
-        blocker = errors
-    if blocker.strip():
-        facts["blocker"] = " ".join(blocker.lower().split())[:120]
     return facts
 
 
@@ -156,9 +150,6 @@ def propose_features(rows: Sequence[Mapping[str, Any]]) -> list[FeatureCandidate
             for word in value.split():
                 if len(word) >= 4:
                     candidates.append(f"{key}~{word}")
-        for key in ("fix", "blocker"):
-            if facts.get(key):
-                candidates.append(f"{key}#present")
     scored: list[FeatureCandidate] = []
     seen: set[str] = set()
     for token in dict.fromkeys(candidates):
