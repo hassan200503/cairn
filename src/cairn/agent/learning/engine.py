@@ -16,12 +16,13 @@ import contextlib
 import hashlib
 import math
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from cairn.agent.learning.estimates import BayesianEstimator
 from cairn.agent.learning.experience import ExperienceStore
+from cairn.agent.learning.modeling import abstention_decision
 from cairn.agent.learning.network import MLP, MODEL_FORMAT_VERSION
 from cairn.agent.learning.policy import (
     FEATURE_POLICY_VERSION,
@@ -262,6 +263,7 @@ class LearningReport:
     costly_errors: int = 0
     costly_error_upper: float = 1.0
     feature_policy_version: int = FEATURE_POLICY_VERSION
+    holdout_sealed: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -295,6 +297,7 @@ class LearningReport:
             "costly_errors": self.costly_errors,
             "costly_error_upper": self.costly_error_upper,
             "feature_policy_version": self.feature_policy_version,
+            "holdout_sealed": self.holdout_sealed,
         }
 
 
@@ -474,6 +477,9 @@ class LearningEngine:
         baseline_pred = [majority_success for _ in truth]
         rules_pred = [rule_predicts_success(row) for row in holdout]
         candidate_pred = [float(self.model.predict(list(x))[0]) >= 0.5 for x in val_xs]
+        holdout_sealed = bool(holdout) and all(
+            (row.get("dataset_split") or "development") == "sealed_holdout" for row in holdout
+        )
         decision: PromotionDecision = evaluate_promotion(
             truth=truth,
             candidate=candidate_pred,
@@ -481,6 +487,13 @@ class LearningEngine:
             min_holdout_samples=max(min_samples, 1),
             extra_baselines={"rules": rules_pred},
         )
+        if decision.promoted and not holdout_sealed:
+            # A development holdout is never a promotion basis (ADR-071/073).
+            decision = replace(
+                decision,
+                promoted=False,
+                reason="holdout is not sealed",
+            )
         baseline_score = decision.baseline_score
         candidate_score = decision.candidate_score
         holdout_correct = decision.candidate_correct
@@ -511,6 +524,7 @@ class LearningEngine:
                 "feature_policy_version": FEATURE_POLICY_VERSION,
                 "last_promoted": decision.promoted,
                 "last_reason": decision.reason,
+                "last_holdout_sealed": holdout_sealed,
                 "derived_features": list(derived_tokens),
                 "sample_weight_policy": {
                     "success": SAMPLE_WEIGHT_SUCCESS,
@@ -562,6 +576,7 @@ class LearningEngine:
             p_value=decision.p_value,
             costly_errors=decision.costly_errors,
             costly_error_upper=decision.costly_error_upper,
+            holdout_sealed=holdout_sealed,
         )
 
     def predict_success(self, facts: Mapping[str, Any]) -> float:
@@ -577,13 +592,20 @@ class LearningEngine:
         )
         return max(0.0, min(1.0, raw))
 
-    def assess(self, facts: Mapping[str, Any]) -> dict[str, Any]:
-        """Advisory prediction plus model provenance for the agent."""
+    def assess(self, facts: Mapping[str, Any], *, abstain_band: float = 0.10) -> dict[str, Any]:
+        """Advisory prediction with abstention plus model provenance for the agent."""
         if self.model is None:
             return {"model_loaded": False, "note": "no trained model is loaded yet"}
+        probability = self.predict_success(facts)
+        decision, abstained = abstention_decision(probability, band=abstain_band)
         return {
             "model_loaded": True,
-            "success_probability": round(self.predict_success(facts), 4),
+            "success_probability": round(probability, 4),
+            "decision": decision,
+            "abstained": abstained,
+            "abstain_band": abstain_band,
+            "confidence": round(max(probability, 1.0 - probability), 4),
+            "calibrated": False,
             "parameter_count": self.model.parameter_count(),
             "weights_sha256": self.model.weights_sha256(),
             "metadata": dict(self.model.metadata),

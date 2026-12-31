@@ -6,6 +6,32 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.21] - 2026-12-31
+
+### Added
+
+- Trustworthy learning evaluation (ADR-071): versioned pre-decision feature
+  allow-list v2, grouped time-ordered split, fresh-by-default gate candidates,
+  Wilson intervals and exact paired McNemar tests, costly-error limit, cited
+  rules baseline, one-command `cairn evolve --evaluate` with provenance and
+  gate simulation, `docs/PROMOTION_POLICY.md`, and `docs/EXPERIMENT_LOG.md`.
+- Read-only screen capture and operator-gated device control (ADR-072):
+  `cairn screenshot` and `capture_screenshot` with adb (`device`/`recovery`),
+  external-inbox PNG, UVC/HDMI ffmpeg camera, HTTP PNG camera, and explicit
+  simulator backends; PNG validation and metadata stripping; no lock/FRP or
+  authorization bypass. `cairn control` and `device_control` require the exact
+  phrase `I AUTHORIZE CAIRN DEVICE CONTROL` and refuse USB-impossible actions.
+- Phase 2-4 learning controls (ADR-073): schema 3 label fields, sealed holdout
+  with access log, prediction log, active-learning ranking, sample-size
+  planning, calibration/abstention metrics, `docs/DATASET_DATASHEET.md`, and
+  `docs/MODEL_CARD.md`. Gate promotion requires sealed real rows; development
+  rows remain development data.
+
+### Tests
+
+- Full suite: 1042 passed / 7 skipped; ruff/format/mypy clean; frontend
+  production build passes.
+
 ## [0.3.20] - 2026-12-31
 
 ### Added

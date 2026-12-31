@@ -94,3 +94,44 @@ uv run cairn evolve --evaluate --json
 The report records the data SHA-256, code commit, configuration, seed, and
 environment, and runs a gate simulation for useless (p=0.50), mediocre
 (p=0.60), good (p=0.80), and strong (p=0.95) models at n = 15, 30, 60, 120, 300.
+
+## Phase 2 data controls
+
+- Schema version 3 stores `label_source`, `label_confidence`, `label_status`, and
+  `dataset_split`. Prediction logs and holdout access logs are separate tables.
+- A write success without V2/V3 verification is rejected as unverified. A read
+  success without structured evidence is rejected. Simulated rows have confidence
+  0 and cannot enter the sealed holdout.
+- Sealed holdout rows are future-only real cases. Normal listing, training, and
+  development evaluation exclude sealed rows. Every sealed read (including
+  `run_sealed_evaluation`) writes an access record with accessor, purpose, count,
+  and dataset hash.
+- Active learning ranks cases by boundary uncertainty and under-represented
+  device/operation groups. It does not label cases by itself.
+- Sample size for planning uses the paired McNemar normal approximation plus the
+  Wilson margin check. Example: 90% candidate vs 50% baseline at margin 0.10
+  needs about 35 sealed rows on average; this is a planning estimate.
+
+## Phase 3 and Phase 4 controls
+
+- Evaluation reports Brier score, expected calibration error, and abstention
+  coverage/accuracy. A prediction near 0.5 abstains within a 0.10 band.
+- Stage entry: offline -> shadow needs a passed gate, at least 30 sealed rows, and
+  sealed calibration ECE <= 0.10. Shadow -> advisory needs 100 resolved shadow
+  predictions, costly-error upper bound <= 0.10, and operator approval.
+  Advisory -> limited needs 500 resolved advisory predictions, costly-error upper
+  bound <= 0.05, and operator approval.
+- Automatic rollback returns to offline on a kill switch, to shadow on drift,
+  and to shadow when the costly-error upper bound exceeds the stage limit.
+
+Reproduce with:
+
+```console
+uv run cairn evolve --evaluate
+uv run cairn evolve --evaluate --json
+uv run cairn evolve --evaluate --sealed-evaluate --json
+```
+
+`--sealed-evaluate` scores development-trained models on the sealed holdout and
+logs the read. It returns `promotion_possible=false` when the sealed holdout has
+fewer than 30 rows or no candidate clears the gate.

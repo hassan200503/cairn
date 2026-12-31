@@ -388,8 +388,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--evaluate",
         action="store_true",
         help=(
-            "run the reproducible grouped evaluation, baselines, and gate simulation "
-            "(read-only, advisory only)"
+            "run the reproducible grouped development evaluation, baselines, "
+            "datasheet, sample size, and gate simulation (advisory only)"
+        ),
+    )
+    evolve.add_argument(
+        "--sealed-evaluate",
+        action="store_true",
+        help=(
+            "score development-trained models on the sealed holdout; every read "
+            "is written to the holdout access log"
         ),
     )
     evolve.add_argument(
@@ -5825,7 +5833,11 @@ def _run_admin(args: argparse.Namespace) -> int:
 
 def _run_evolve(args: argparse.Namespace) -> int:
     if getattr(args, "evaluate", False):
-        from cairn.agent.learning.evaluation import run_evaluation, simulate_gate
+        from cairn.agent.learning.evaluation import (
+            run_evaluation,
+            run_sealed_evaluation,
+            simulate_gate,
+        )
         from cairn.agent.learning.experience import ExperienceStore
 
         state_dir = args.state_dir
@@ -5840,7 +5852,10 @@ def _run_evolve(args: argparse.Namespace) -> int:
             )
             return EXIT_USAGE
         with ExperienceStore(experience_path) as store:
-            report = run_evaluation(store)
+            if getattr(args, "sealed_evaluate", False):
+                report = run_sealed_evaluation(store, accessor="cli:evolve-evaluate")
+            else:
+                report = run_evaluation(store)
         report["gate_simulation"] = simulate_gate()
         if args.json:
             print(json.dumps(report, indent=2))

@@ -73,3 +73,36 @@ gate simulation rates and deterministic reproduction.
 Next: Phase 2 data engine. Needed evidence: versioned schema and validation,
 label guide, case/prediction/outcome logging, a sealed future-only holdout with
 access log, active-learning prioritisation, and a sample-size calculation.
+
+## E2 - Phase 2-4 data, modelling, and rollout controls (2026-12-31)
+
+Command:
+
+```console
+uv run cairn evolve --evaluate --json
+```
+
+Live result on the 14 real development rows:
+
+```text
+real=14 sealed=0 promotion=False
+rollout: stage=offline next=shadow allowed=false reason="promotion gate has not passed"
+sample_size(candidate 0.90 vs baseline 0.50, margin 0.10): required_n=35
+```
+
+Also run:
+
+- `uv run cairn evolve --evaluate --sealed-evaluate --json` with no sealed rows:
+  it logs an access record with zero rows and leaves promotion false. The sealed
+  path was tested with 30 synthetic temporary real rows in
+  `tests/test_data_engine.py`; the live store was not modified.
+- Focused suites: `tests/test_data_engine.py`, `tests/test_modeling.py`,
+  `tests/test_rollout.py`, `tests/test_learning.py`,
+  `tests/test_deep_training.py`, and `tests/test_evaluation.py` all pass.
+
+Finding: the candidate is still not promotable from the live store. There are
+0 sealed real rows and the 14 development rows cannot be sealed retroactively.
+The new pipeline records labels, blocks unverified write successes, excludes
+sealed rows from training, logs every sealed read, reports calibration and
+abstention, and keeps rollout offline. It needs future real rows; it does not
+invent them.

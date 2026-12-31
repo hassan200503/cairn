@@ -2119,3 +2119,44 @@ mode, fastboot). It does not produce an image when no capture path exists; it
 reports the blocker instead. Device control is state-changing and never
 available to the model without an operator grant. Details and real host
 observations are in `docs/SCREEN_CAPTURE.md` and `docs/DEVICE_CONTROL.md`.
+
+## ADR-073 - Phase 2-4 learning data, modelling, and rollout controls
+
+Date: 2026-12-31
+
+**Context.** The learning candidate could not be promoted from development
+rows. The Phase 1 report had no label metadata, sealed holdout, access log,
+prediction log, active-learning view, sample-size estimate, calibration,
+abstention, or staged rollout rules.
+
+**Decision.**
+
+- Schema 3 adds `label_source`, `label_confidence`, `label_status`, and
+  `dataset_split` to `experiences`, plus `prediction_log` and
+  `holdout_access_log`. `list_outcomes` excludes sealed rows by default, so
+  training and development evaluation cannot read them.
+- `cairn.agent.learning.data_engine` adds label validation (write success needs
+  V2+, read success needs evidence, simulated confidence is zero), sealed
+  holdout sealing with access logging, datasheet generation, active-learning
+  ranking, and an approximate sample-size planner.
+- Development evaluation reports calibration, abstention, datasheet, sample
+  size, sealed-holdout status, and rollout status; `cairn evolve --evaluate
+  --sealed-evaluate` scores dev-trained models on the sealed holdout and logs
+  the read.
+- `modeling` adds Platt calibration, Brier/ECE calibration metrics, and a 0.10
+  abstention band. Engine `assess` now returns a decision and abstention flag.
+- `rollout` implements offline -> shadow -> advisory -> limited stage gates
+  with shadow/advisory evidence, operator approval, and rollback on kill
+  switch, drift, or costly-error limits.
+- `fit_and_promote` forces `not promoted` with reason `holdout is not sealed`
+  when a gate would otherwise pass on development rows.
+
+**Consequences.** The live 14-row store remains development data with 0 sealed
+rows, so the candidate stays unpromoted and offline. The pipeline is ready for
+future real sealed rows; it does not fabricate them. Datasheet and model card
+are in `docs/DATASET_DATASHEET.md` and `docs/MODEL_CARD.md`.
+
+**Tests.** `tests/test_data_engine.py`, `tests/test_modeling.py`, and
+`tests/test_rollout.py` cover label rules, sealed isolation and access logs,
+prediction resolution, active learning, sample size, calibration, abstention,
+stage gates, rollback, and sealed evaluation.
