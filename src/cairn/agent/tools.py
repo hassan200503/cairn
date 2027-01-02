@@ -662,6 +662,45 @@ def build_tools(context: Mapping[str, Any] | None = None) -> ToolRegistry:
         learning_predict,
     )
 
+    software_query_keys = (
+        "platform",
+        "brand",
+        "model",
+        "device_model",
+        "product",
+        "firmware_build",
+        "region",
+        "csc",
+    )
+
+    def software_search(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+        body = {key: args[key] for key in software_query_keys if args.get(key) not in (None, "")}
+        body["action"] = "search"
+        return _service(ctx, "POST", "software", body)
+
+    add(
+        "software_search",
+        "Search the configured software indexes for the best matching firmware/package "
+        "for a device identity. The index is untrusted data; every downloaded file is "
+        "hash-checked and still passes the normal safety gates before any write.",
+        "read",
+        software_search,
+    )
+
+    def software_acquire(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+        body = {key: args[key] for key in software_query_keys if args.get(key) not in (None, "")}
+        body["action"] = "acquire"
+        return _service(ctx, "POST", "software", body)
+
+    add(
+        "software_acquire",
+        "Search the configured software indexes, download the best matching firmware "
+        "with progress, verify its published hash, and return its local path. It never "
+        "writes to a device and never bypasses the safety gates.",
+        "read",
+        software_acquire,
+    )
+
     def web_research(args: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
         from cairn.agent.research import ResearchError, fetch_url
 

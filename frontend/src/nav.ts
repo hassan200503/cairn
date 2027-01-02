@@ -38,35 +38,12 @@ export const NAV_GROUPS: NavGroup[] = [
     items: [
       { id: "overview", label: "Overview", icon: "overview" },
       { id: "flash", label: "AI Flash", icon: "flash" },
-      { id: "doctor", label: "Host Doctor", icon: "doctor" },
-      { id: "device", label: "Device Probe", icon: "device" },
-      { id: "wizard", label: "Preflight Wizard", icon: "wizard" },
-      { id: "artifacts", label: "Artifacts", icon: "layers" },
+      { id: "devices", label: "Devices", icon: "device" },
     ],
-  },
-  {
-    label: "Verify",
-    items: [
-      { id: "avb", label: "AVB & Trust", icon: "shield" },
-      { id: "rollback", label: "Rollback", icon: "rollback" },
-      { id: "vab", label: "Virtual A/B", icon: "vab" },
-      { id: "catalog", label: "Catalog", icon: "catalog" },
-    ],
-  },
-  {
-    label: "Recover",
-    items: [{ id: "recovery", label: "Recovery Kit", icon: "recovery" }],
   },
   {
     label: "Operate",
-    items: [
-      { id: "devices", label: "Devices", icon: "device" },
-      { id: "approvals", label: "Approvals", icon: "shield" },
-      { id: "samsung", label: "Samsung Flash", icon: "terminal" },
-      { id: "advisor", label: "Advisor", icon: "spark" },
-      { id: "jobs", label: "Jobs", icon: "jobs" },
-      { id: "execute", label: "Execute (SIM)", icon: "execute" },
-    ],
+    items: [{ id: "jobs", label: "Jobs", icon: "jobs" }],
   },
   {
     label: "System",

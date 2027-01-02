@@ -2160,3 +2160,54 @@ are in `docs/DATASET_DATASHEET.md` and `docs/MODEL_CARD.md`.
 `tests/test_rollout.py` cover label rules, sealed isolation and access logs,
 prediction resolution, active learning, sample size, calibration, abstention,
 stage gates, rollback, and sealed evaluation.
+
+## ADR-074 - Automatic software search/download and simplified AI Flash surface
+
+Date: 2027-01-02
+
+**Context.** The AI Flash page carried diagnostic panels (self-observation card,
+neural-network card, duplicate manual path inputs, uncollapsed model thoughts)
+that operators did not need for a plug-and-flash run. When the simulation
+lacked the required software (a Samsung plan or a fastboot package), the run
+stopped instead of finding and downloading the match. Manual sidebar pages
+duplicated steps that the automated flow already performs.
+
+**Decision.**
+
+- Add `cairn.agent.software`: a strict schema-1 software index (local JSON or
+  public HTTPS), exact identity matching (normalized model, build, CSC, region,
+  platform), ranked selection, bounded streaming HTTPS download with
+  SHA-256/MD5 verification, atomic staging, reuse, cooperative cancellation,
+  and structured progress events. See `docs/SOFTWARE.md`.
+- Expose `POST /api/software` (`search`, `acquire`) and read-only agent tools
+  `software_search` and `software_acquire`.
+- `FlashFlow` gains optional `software_runner`/`software_needed` hooks. After a
+  failed simulation that lacks software, it emits a software phase, searches,
+  downloads with live progress, merges only allowed software inputs (`package`,
+  `index`, `plan`, `pit`, Samsung role paths, `md5`) into the next simulation
+  attempt, and adds one retry. Samsung acquisition builds a normal plan from
+  the downloaded package and the PIT; the operator's consent, confirmation,
+  token, key, and real-execution flags are never supplied by the hook.
+- Simplify the Flash page: remove the Cairn mind and neural-network cards, the
+  duplicate manual path inputs, the Learn rail step, and raw telemetry; collapse
+  model thoughts by default; add a live software download progress card.
+- Reduce the sidebar to Overview, AI Flash, Devices, Jobs, AI Providers, and
+  About. Hidden pages remain reachable by hash for advanced operators and tests.
+
+**Consequences.** The run can acquire missing software automatically and show
+download progress on the Flash screen, while every write still passes the
+existing deterministic gates. A source index must be configured; Cairn does
+not scrape arbitrary firmware sites. Real writes still require local policy,
+the exact confirmation phrase, typed wipe consent, a TRUE verdict, and an
+approval token (ADR-032, ADR-040).
+
+**Tests.** `tests/test_software.py` covers index parsing, SSRF/HTTPS refusal,
+ranking, bounded streaming download, hash mismatch cleanup, cancellation,
+progress, service search, agent-tool input filtering, and a full service
+flash-flow slice that acquires a Samsung package, builds a plan, and retries the
+simulation. Browser E2E covers the simplified sidebar, removed panels, collapsed
+thoughts, and download card. Live check (2027-01-02): an NVIDIA
+`qwen/qwen4-35b-a3b` simulation-only Samsung flash flow completed in 8 steps
+with no provider errors and returned `SIMULATED`; a live public-HTTPS software
+download verified its SHA-256. The saved active model
+`moonshotai/kimi-k3.1-pro` did not respond.

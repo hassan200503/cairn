@@ -73,6 +73,7 @@ class FlashFlowResult:
     real_error: str | None
     final: str
     trace: list[dict[str, Any]]
+    software_acquisition: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -88,6 +89,7 @@ class FlashFlowResult:
             "real_error": self.real_error,
             "final": self.final,
             "trace": self.trace,
+            "software_acquisition": self.software_acquisition,
         }
 
 
@@ -233,6 +235,8 @@ class FlashFlow:
         device_class: str | None = None,
         required_tool: str | None = None,
         mind: CairnMind | None = None,
+        software_runner: Callable[[dict[str, Any]], tuple[int, dict[str, Any]]] | None = None,
+        software_needed: Callable[[AttemptRecord, Mapping[str, Any]], bool] | None = None,
     ) -> None:
         self.run_agent = run_agent
         self.real_runner = real_runner
@@ -249,6 +253,8 @@ class FlashFlow:
         self.device_class = device_class
         self.required_tool = required_tool
         self.mind = mind if mind is not None else CairnMind()
+        self.software_runner = software_runner
+        self.software_needed = software_needed
 
     def _event(self, kind: str, payload: dict[str, Any]) -> None:
         if self.mind is not None:
@@ -419,6 +425,10 @@ class FlashFlow:
         real_succeeded = False
         real_payload: dict[str, Any] | None = None
         real_error: str | None = None
+        working_context = dict(context)
+        acquired_inputs: dict[str, Any] = {}
+        software_acquisition: dict[str, Any] | None = None
+        software_tried = False
 
         self._event(
             "flash_flow_started",
@@ -432,7 +442,10 @@ class FlashFlow:
             },
         )
 
-        for attempt in range(1, (0 if prior_simulation else self.max_attempts) + 1):
+        attempt = 0
+        limit = 0 if prior_simulation else self.max_attempts
+        while attempt < limit:
+            attempt += 1
             if self.cancel_check():
                 stopped_reason = "cancelled"
                 break
@@ -451,7 +464,7 @@ class FlashFlow:
             )
             memory = self._recall(facts)
             prompt = self._prompt(base_prompt, attempt, self.max_attempts, previous_failure, memory)
-            attempt_context = dict(context)
+            attempt_context = dict(working_context)
             attempt_context["flash_attempt"] = attempt
             attempt_context["previous_failure"] = previous_failure
             attempt_context["recall"] = memory
@@ -615,6 +628,114 @@ class FlashFlow:
             if result.stopped_reason == "cancelled" or self.cancel_check():
                 stopped_reason = "cancelled"
                 break
+            software_runner = self.software_runner
+            needs_software = (
+                software_runner is not None
+                and not software_tried
+                and (self.software_needed is None or self.software_needed(record, working_context))
+            )
+            if needs_software and software_runner is not None:
+                software_tried = True
+                self.progress(30, "Searching and downloading the matching software")
+                self._event(
+                    "flash_phase",
+                    {
+                        "phase": "software",
+                        "label": "Searching and downloading software",
+                        "state": "running",
+                        "attempt": attempt,
+                        "max_attempts": self.max_attempts,
+                        "mode": "simulation",
+                        "verification_level": "V0",
+                    },
+                )
+                try:
+                    sw_status, sw_payload = software_runner(dict(facts))
+                except Exception as exc:
+                    sw_status, sw_payload = 500, {"error": f"{type(exc).__name__}: {exc}"}
+                raw_inputs = sw_payload.get("inputs")
+                if (
+                    sw_status < 400
+                    and sw_payload.get("ok") is True
+                    and isinstance(raw_inputs, Mapping)
+                ):
+                    allowed_software_keys = frozenset(
+                        {
+                            "package",
+                            "index",
+                            "plan",
+                            "pit",
+                            "bl",
+                            "ap",
+                            "cp",
+                            "csc",
+                            "home_csc",
+                            "md5",
+                        }
+                    )
+                    merged_inputs: dict[str, Any] = {}
+                    defaults = working_context.get("flow_defaults")
+                    defaults_dict = dict(defaults) if isinstance(defaults, Mapping) else {}
+                    for key in allowed_software_keys:
+                        value = raw_inputs.get(key)
+                        if value in (None, ""):
+                            continue
+                        merged_inputs[key] = value
+                        if working_context.get(key) in (None, ""):
+                            working_context[key] = value
+                        if defaults_dict.get(key) in (None, ""):
+                            defaults_dict[key] = value
+                    working_context["flow_defaults"] = defaults_dict
+                    acquired_inputs.update(merged_inputs)
+                    if limit < attempt + 1:
+                        # Software discovery adds one retry so max_attempts=1 can
+                        # still rehearse the newly acquired software.
+                        limit = attempt + 1
+                        self.max_attempts = max(self.max_attempts, limit)
+                    if isinstance(facts.get("has_package"), bool) and "package" in merged_inputs:
+                        facts["has_package"] = True
+                    if isinstance(facts.get("has_samsung_plan"), bool) and "plan" in merged_inputs:
+                        facts["has_samsung_plan"] = True
+                    if isinstance(facts.get("has_samsung_pit"), bool) and "pit" in merged_inputs:
+                        facts["has_samsung_pit"] = True
+                    software_acquisition = {
+                        key: sw_payload.get(key)
+                        for key in (
+                            "candidate",
+                            "citation",
+                            "download_integrity",
+                            "files",
+                            "verification_level",
+                        )
+                        if key in sw_payload
+                    } | {"inputs": merged_inputs}
+                    self._event(
+                        "flash_phase",
+                        {
+                            "phase": "software",
+                            "label": "Software ready; retrying simulation",
+                            "state": "succeeded",
+                            "attempt": attempt,
+                            "max_attempts": self.max_attempts,
+                            "mode": "simulation",
+                            "verification_level": "V0",
+                        },
+                    )
+                else:
+                    reason = str(sw_payload.get("error") or "software acquisition did not complete")
+                    self._event(
+                        "flash_phase",
+                        {
+                            "phase": "software",
+                            "label": "Software acquisition blocked",
+                            "state": "blocked",
+                            "attempt": attempt,
+                            "max_attempts": self.max_attempts,
+                            "mode": "simulation",
+                            "reason": reason,
+                            "verification_level": "V0",
+                        },
+                    )
             if result.stopped_reason in {"time_budget_exhausted", "repeat_failure_limit"}:
                 stopped_reason = result.stopped_reason
                 break
@@ -655,7 +776,11 @@ class FlashFlow:
                         },
                     )
                     try:
-                        status, payload = self.real_runner(dict(real_context or {}))
+                        merged_real = dict(real_context or {})
+                        for key, value in acquired_inputs.items():
+                            if merged_real.get(key) in (None, ""):
+                                merged_real[key] = value
+                        status, payload = self.real_runner(merged_real)
                         real_payload = dict(payload)
                     except Exception as exc:
                         status, payload = 500, {"error": f"{type(exc).__name__}: {exc}"}
@@ -741,4 +866,5 @@ class FlashFlow:
             real_error=real_error,
             final=last_final,
             trace=last_trace,
+            software_acquisition=software_acquisition,
         )

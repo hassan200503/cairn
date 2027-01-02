@@ -11,13 +11,12 @@ import type {
   FlashAutoResult,
   Job,
   JobStreamEvent,
-  MindSnapshot,
   PolicyInfo,
   ResolutionInfo,
   SamsungDetection,
 } from "../types";
 
-type Phase = "detect" | "simulate" | "learn" | "realgate" | "real" | "done" | "blocked";
+type Phase = "detect" | "simulate" | "realgate" | "real" | "done" | "blocked";
 
 interface SessionEvent extends JobStreamEvent {
   seq: number;
@@ -34,20 +33,27 @@ interface PhaseInfo {
   verificationLevel?: string;
 }
 
-interface LearningInfo {
-  attempt: number;
-  promoted: boolean;
-  reason: string;
-  candidateScore: number;
-  baselineScore: number;
-  trainingRuns: number;
-  totalSamples: number;
-  parameterCount: number;
-  weightsSha256: string;
-  lossStart: number | null;
-  lossEnd: number | null;
-  maxSampleWeight: number;
-  weightedSamples: number;
+interface SoftwareInfo {
+  state: "searching" | "downloading" | "verifying" | "ready" | "blocked";
+  percent: number;
+  message: string;
+  filename?: string;
+  bytes?: number;
+  total?: number | null;
+  speedBps?: number;
+  citation?: string;
+}
+
+function formatBytes(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB"];
+  let amount = value;
+  let unit = 0;
+  while (amount >= 1024 && unit < units.length - 1) {
+    amount /= 1024;
+    unit += 1;
+  }
+  return `${amount.toFixed(unit === 0 ? 0 : 1)} ${units[unit]}`;
 }
 
 const TERMINAL_KINDS = new Set(["finished", "failed", "cancelled", "done"]);
@@ -118,6 +124,19 @@ function eventText(event: JobStreamEvent): string {
     if (data.ok === false) return `Learning update failed: ${safeText(data.error)}`;
     return `Trained on ${safeText(data.training_samples)} samples. Held-out candidate ${safeText(data.candidate_score)} vs baseline ${safeText(data.baseline_score)}. ${safeText(data.reason)}`;
   }
+  if (event.kind === "software_search") {
+    return `${safeText(data.message ?? "Searching software indexes")}.`;
+  }
+  if (event.kind === "software_download") {
+    const percent = safeText(data.percent ?? 0);
+    return `${safeText(data.message ?? "Downloading software")} (${percent}%).`;
+  }
+  if (event.kind === "software_ready") {
+    return `${safeText(data.message ?? "Software ready")}. ${safeText(data.citation ?? "")}`;
+  }
+  if (event.kind === "software_error") {
+    return `Software acquisition blocked: ${safeText(data.error ?? data.message)}`;
+  }
   if (event.kind === "mind_state") {
     const blocker = data.active_blocker as Record<string, unknown> | null | undefined;
     if (blocker && typeof blocker.code === "string") {
@@ -171,7 +190,15 @@ function eventTitle(event: JobStreamEvent): string {
     case "flash_fallback":
       return "Deterministic simulation fallback";
     case "flash_learning":
-      return event.data.ok === false ? "Learning error" : "Neural network update";
+      return event.data.ok === false ? "Learning error" : "Learning update";
+    case "software_search":
+      return "Software search";
+    case "software_download":
+      return "Software download";
+    case "software_ready":
+      return "Software ready";
+    case "software_error":
+      return "Software blocked";
     case "flash_real_result":
       return event.data.ok === false ? "Real flash blocked" : "Real flash result";
     default:
@@ -186,6 +213,13 @@ function toneForEvent(event: JobStreamEvent): string {
   if (event.kind === "flash_fallback") return "learn";
   if (event.kind === "flash_learning") return event.data.ok === false ? "bad" : "learn";
   if (event.kind === "flash_progress") return "flow";
+  if (event.kind === "software_error") return "bad";
+  if (
+    event.kind === "software_search" ||
+    event.kind === "software_download" ||
+    event.kind === "software_ready"
+  )
+    return "flow";
   if (event.kind === "flash_phase") return event.data.state === "blocked" ? "bad" : "flow";
   if (event.kind === "agent_finished" || event.kind === "finished") return "good";
   if (event.kind === "thinking") return "think";
@@ -224,14 +258,13 @@ function derivePhase(phaseInfo: PhaseInfo | null, events: SessionEvent[], state:
     }
     if (phaseInfo.phase === "simulate") {
       if (phaseInfo.state === "succeeded") {
-        return events.some((event) => event.kind === "flash_learning") ? "learn" : "realgate";
+        return "realgate";
       }
       return "simulate";
     }
     if (phaseInfo.phase === "blocked") return "blocked";
   }
   if (state === "succeeded") return "done";
-  if (events.some((event) => event.kind === "flash_learning")) return "learn";
   if (events.length > 0) return "simulate";
   return "detect";
 }
@@ -240,56 +273,80 @@ function visibleEvents(events: SessionEvent[]): SessionEvent[] {
   return events.filter(
     (event) =>
       event.kind !== "mind_state" &&
-      (event.kind === "thinking" ||
-      event.kind === "assistant" ||
-      event.kind === "tool_started" ||
-      event.kind === "tool_finished" ||
-      event.kind === "agent_started" ||
-      event.kind === "agent_configured" ||
-      event.kind === "agent_finished" ||
-      event.kind === "failed" ||
-      event.kind === "flash_phase" ||
-      event.kind === "flash_progress" ||
-      event.kind === "flash_retry" ||
-      event.kind === "provider_error" ||
-      event.kind === "flash_fallback" ||
-      event.kind === "flash_learning" ||
+      event.kind !== "thinking" &&
+      (event.kind === "assistant" ||
+        event.kind === "tool_started" ||
+        event.kind === "tool_finished" ||
+        event.kind === "agent_started" ||
+        event.kind === "agent_configured" ||
+        event.kind === "agent_finished" ||
+        event.kind === "failed" ||
+        event.kind === "flash_phase" ||
+        event.kind === "flash_progress" ||
+        event.kind === "flash_retry" ||
+        event.kind === "provider_error" ||
+        event.kind === "flash_fallback" ||
+        event.kind === "flash_learning" ||
         event.kind === "flash_real_result" ||
+        event.kind === "software_search" ||
+        event.kind === "software_download" ||
+        event.kind === "software_ready" ||
+        event.kind === "software_error" ||
         event.kind === "tool_retry"),
   );
 }
 
-function latestMind(events: SessionEvent[], result: Record<string, unknown> | null): MindSnapshot | null {
-  for (const event of [...events].reverse()) {
-    if (event.kind === "mind_state") return event.data as MindSnapshot;
+function softwareFrom(events: SessionEvent[]): SoftwareInfo | null {
+  let info: SoftwareInfo | null = null;
+  for (const event of events) {
+    const data = event.data;
+    if (event.kind === "software_search") {
+      if (data.state === "running") {
+        info = { state: "searching", percent: 4, message: safeText(data.message ?? "Searching software indexes") };
+      } else if (data.state === "succeeded") {
+        info = {
+          state: "searching",
+          percent: 10,
+          message: safeText(data.message ?? "Software match selected"),
+          citation: typeof data.citation === "string" ? data.citation : undefined,
+        };
+      }
+    } else if (event.kind === "software_download") {
+      const percent = Number(data.percent);
+      const bounded = Number.isFinite(percent) ? Math.max(0, Math.min(100, percent)) : 0;
+      const total = typeof data.total === "number" ? data.total : null;
+      info = {
+        state: bounded >= 100 ? "verifying" : "downloading",
+        percent: bounded,
+        message: safeText(data.message ?? "Downloading software"),
+        filename: typeof data.filename === "string" ? data.filename : undefined,
+        bytes: typeof data.bytes === "number" ? data.bytes : undefined,
+        total,
+        speedBps: typeof data.speed_bps === "number" ? data.speed_bps : undefined,
+        citation: typeof data.citation === "string" ? data.citation : undefined,
+      };
+    } else if (event.kind === "software_ready") {
+      info = {
+        state: "ready",
+        percent: 100,
+        message: safeText(data.message ?? "Software ready"),
+        citation: typeof data.citation === "string" ? data.citation : undefined,
+      };
+    } else if (event.kind === "software_error") {
+      info = {
+        state: "blocked",
+        percent: 0,
+        message: safeText(data.error ?? data.message ?? "Software acquisition blocked"),
+        citation: typeof data.citation === "string" ? data.citation : undefined,
+      };
+    }
   }
-  const payload = result?.mind;
-  return payload && typeof payload === "object" ? (payload as MindSnapshot) : null;
+  return info;
 }
 
 function resolutionFrom(result: Record<string, unknown> | null): ResolutionInfo | null {
   const payload = result?.resolution;
   return payload && typeof payload === "object" ? (payload as ResolutionInfo) : null;
-}
-
-function learningFrom(event: JobStreamEvent): LearningInfo | null {
-  if (event.kind !== "flash_learning" || event.data.ok === false) return null;
-  const data = event.data;
-  return {
-    attempt: Number(data.attempt ?? 0),
-    promoted: data.promoted === true,
-    reason: String(data.reason ?? ""),
-    candidateScore: Number(data.candidate_score ?? 0),
-    baselineScore: Number(data.baseline_score ?? 0),
-    trainingRuns: Number(data.training_runs ?? 0),
-    totalSamples: Number(data.total_samples ?? 0),
-    parameterCount: Number(data.parameter_count ?? 0),
-    weightsSha256: String(data.weights_sha256 ?? ""),
-    lossStart: typeof data.loss_start === "number" ? data.loss_start : null,
-    lossEnd: typeof data.loss_end === "number" ? data.loss_end : null,
-    maxSampleWeight: Number(data.max_sample_weight ?? 1),
-    weightedSamples: Number(data.weighted_samples ?? 0),
-  };
 }
 
 interface BannerInfo {
@@ -318,7 +375,7 @@ function bannerFor(
         return {
           label: "Simulation flash succeeded",
           tone: "sim-succeeded",
-          sub: `${attempt} · learning update applied · real gates remain deterministic`,
+          sub: `${attempt} · real gates remain deterministic`,
         };
       }
       if (phaseInfo.state === "blocked") {
@@ -396,12 +453,6 @@ export function FlashPage() {
   const [streamError, setStreamError] = useState<string | null>(null);
   const [maxSteps, setMaxSteps] = useState("30");
   const [maxAttempts, setMaxAttempts] = useState("3");
-  const [packagePath, setPackagePath] = useState("");
-  const [indexPath, setIndexPath] = useState("");
-  const [statePath, setStatePath] = useState("");
-  const [tokenPath, setTokenPath] = useState("");
-  const [keyPath, setKeyPath] = useState("");
-  const [fastbootPath, setFastbootPath] = useState("");
   const [confirmation, setConfirmation] = useState("");
   const [runReal, setRunReal] = useState(false);
   const [policy, setPolicy] = useState<PolicyInfo | null>(null);
@@ -684,7 +735,8 @@ export function FlashPage() {
     [phaseInfo, events, job?.state],
   );
   const feed = useMemo(() => visibleEvents(events), [events]);
-  const mind = useMemo(() => latestMind(events, job?.result ?? null), [events, job]);
+  const thoughts = useMemo(() => events.filter((event) => event.kind === "thinking"), [events]);
+  const software = useMemo(() => softwareFrom(events), [events]);
   const progress = job?.progress ?? 0;
   const realStageProgress = useMemo(() => {
     for (const event of [...events].reverse()) {
@@ -768,13 +820,6 @@ export function FlashPage() {
       setRealStarting(false);
     }
   }, [realStarting, phaseInfo, job, busy]);
-  const learning = useMemo(() => {
-    for (const event of [...events].reverse()) {
-      const info = learningFrom(event);
-      if (info) return info;
-    }
-    return null;
-  }, [events]);
   const attemptsSeen = useMemo(
     () =>
       events.filter((event) => event.kind === "flash_phase" && event.data.phase === "simulate")
@@ -794,17 +839,15 @@ export function FlashPage() {
     const request: Record<string, unknown> = {
       max_steps: Number(maxSteps) || 30,
       max_attempts: Number(maxAttempts) || 3,
+      platform: samsungDownload !== null ? "samsung" : "fastboot",
+      operation: samsungDownload !== null ? profileForm.operation : "flash",
     };
+    if (profileForm.device_model.trim()) request.device_model = profileForm.device_model.trim();
+    if (samsungDownload !== null) request.brand = "samsung";
     if (usingProfileFlow) {
       request.use_profile = true;
     } else {
       request.simulate = simulatedRail.trim() || null;
-      if (packagePath.trim()) request.package = packagePath.trim();
-      if (indexPath.trim()) request.index = indexPath.trim();
-      if (statePath.trim()) request.state = statePath.trim();
-      if (tokenPath.trim()) request.token = tokenPath.trim();
-      if (keyPath.trim()) request.key = keyPath.trim();
-      if (fastbootPath.trim()) request.fastboot = fastbootPath.trim();
       if (runReal && realAllowed) {
         request.real = true;
         request.confirmation = confirmation;
@@ -926,7 +969,6 @@ export function FlashPage() {
   const phases: Array<{ id: Phase; label: string }> = [
     { id: "detect", label: "Detect" },
     { id: "simulate", label: "Simulate" },
-    { id: "learn", label: "Learn" },
     { id: "realgate", label: "Real gate" },
     { id: "real", label: "Real flash" },
   ];
@@ -986,7 +1028,7 @@ export function FlashPage() {
           </div>
 
           <details className="flash-advanced">
-            <summary>Samsung auto-flash profile, simulation inputs and real-write gate</summary>
+            <summary>Samsung auto-flash profile and real-write gate</summary>
             <div className={`real-gate-card${profileReady ? " enabled" : ""}`}>
               <div className="real-gate-head">
                 <div>
@@ -1186,63 +1228,6 @@ export function FlashPage() {
                 </div>
               )}
             </div>
-            <div className="flash-advanced-grid">
-              <label className="field">
-                <span className="field-label">Package path (optional)</span>
-                <input
-                  className="input mono"
-                  value={packagePath}
-                  onChange={(event) => setPackagePath(event.target.value)}
-                  placeholder="/path/factory.zip"
-                />
-              </label>
-              <label className="field">
-                <span className="field-label">Hash index path (optional)</span>
-                <input
-                  className="input mono"
-                  value={indexPath}
-                  onChange={(event) => setIndexPath(event.target.value)}
-                  placeholder="/path/index.json"
-                />
-              </label>
-              <label className="field">
-                <span className="field-label">Wizard session (optional)</span>
-                <input
-                  className="input mono"
-                  value={statePath}
-                  onChange={(event) => setStatePath(event.target.value)}
-                  placeholder="/path/session.json"
-                />
-              </label>
-              <label className="field">
-                <span className="field-label">Approval token (optional)</span>
-                <input
-                  className="input mono"
-                  value={tokenPath}
-                  onChange={(event) => setTokenPath(event.target.value)}
-                  placeholder="/path/approval.json"
-                />
-              </label>
-              <label className="field">
-                <span className="field-label">Approval key (optional)</span>
-                <input
-                  className="input mono"
-                  value={keyPath}
-                  onChange={(event) => setKeyPath(event.target.value)}
-                  placeholder="/path/key.hex"
-                />
-              </label>
-              <label className="field">
-                <span className="field-label">Fastboot binary (optional)</span>
-                <input
-                  className="input mono"
-                  value={fastbootPath}
-                  onChange={(event) => setFastbootPath(event.target.value)}
-                  placeholder="/path/fastboot"
-                />
-              </label>
-            </div>
-
             <div className={`real-gate-card${realAllowed ? " enabled" : ""}`}>
               <div className="real-gate-head">
                 <div>
@@ -1514,6 +1499,49 @@ export function FlashPage() {
             </div>
           )}
 
+          {software && (
+            <div
+              className={`software-download-card state-${software.state}`}
+              role="status"
+              aria-live="polite"
+            >
+              <div className="software-download-head">
+                <div>
+                  <div className="eyebrow">Automatic software search</div>
+                  <strong>
+                    {software.state === "searching"
+                      ? "Finding the right software"
+                      : software.state === "downloading"
+                        ? "Downloading software"
+                        : software.state === "verifying"
+                          ? "Checking downloaded software"
+                          : software.state === "ready"
+                            ? "Software ready for simulation"
+                            : "Software acquisition blocked"}
+                  </strong>
+                </div>
+                <Pill value={`${Math.round(software.percent)}%`} />
+              </div>
+              <ProgressBar value={software.percent} />
+              <div className="software-download-meta">
+                <span>{software.message}</span>
+                {software.filename && <span className="mono">{software.filename}</span>}
+                {typeof software.bytes === "number" && (
+                  <span>
+                    {formatBytes(software.bytes)}
+                    {software.total ? ` / ${formatBytes(software.total)}` : ""}
+                  </span>
+                )}
+                {software.speedBps !== undefined && software.speedBps > 0 && (
+                  <span>{formatBytes(software.speedBps)}/s</span>
+                )}
+              </div>
+              {software.citation && (
+                <p className="software-download-citation">Source: {safeText(software.citation)}</p>
+              )}
+            </div>
+          )}
+
           <div className="phase-rail">
             {phases.map((item, index) => {
               const state =
@@ -1558,8 +1586,19 @@ export function FlashPage() {
 
               {streamError && <ErrorBox message={streamError} />}
 
+              {thoughts.length > 0 && (
+                <details className="ai-thoughts">
+                  <summary>AI thoughts ({thoughts.length}) · collapsed</summary>
+                  <div className="ai-thoughts-body">
+                    {thoughts.map((event) => (
+                      <p key={event.seq}>{eventText(event)}</p>
+                    ))}
+                  </div>
+                </details>
+              )}
+
               <div className="ai-feed" aria-live="polite">
-                {feed.length === 0 && (
+                {feed.length === 0 && thoughts.length === 0 && (
                   <div className="ai-waiting">
                     <Spinner label={busy ? "Running simulation flash…" : "Session queued…"} />
                   </div>
@@ -1617,7 +1656,7 @@ export function FlashPage() {
                   </span>
                   <div>
                     <h3 className="card-title">Flow vitals</h3>
-                    <p className="card-subtitle">Progress, attempts, model, and network telemetry.</p>
+                    <p className="card-subtitle">Progress, attempts, and the active model.</p>
                   </div>
                 </div>
               </div>
@@ -1631,10 +1670,6 @@ export function FlashPage() {
               </div>
 
               <dl className="ai-stats">
-                <div>
-                  <dt>Kind</dt>
-                  <dd>{job.kind}</dd>
-                </div>
                 <div>
                   <dt>Mode</dt>
                   <dd>{phaseInfo?.mode ?? (busy ? "simulation" : "—")}</dd>
@@ -1652,14 +1687,6 @@ export function FlashPage() {
                   <dd className="mono">{modelFromEvents(events) || "waiting"}</dd>
                 </div>
                 <div>
-                  <dt>Steps</dt>
-                  <dd>{stepsFromEvents(events)}</dd>
-                </div>
-                <div>
-                  <dt>Tokens</dt>
-                  <dd>{tokensFromEvents(events)}</dd>
-                </div>
-                <div>
                   <dt>Started</dt>
                   <dd>{formatTime(job.started_at)}</dd>
                 </div>
@@ -1668,147 +1695,6 @@ export function FlashPage() {
                   <dd>{formatTime(job.finished_at)}</dd>
                 </div>
               </dl>
-
-              {mind && (
-                <div className="mind-card">
-                  <div className="mind-card-head">
-                    <span className="card-icon">
-                      <Icon name="brain" size={15} />
-                    </span>
-                    <strong>Cairn mind</strong>
-                    <span className={`mind-verdict mind-verdict-${safeText(mind.verdict ?? "thinking")}`}>
-                      {safeText(mind.verdict ?? "thinking").toUpperCase()}
-                    </span>
-                  </div>
-                  <p className="mind-goal">{safeText(mind.goal || "Reach the operator gate safely.")}</p>
-                  <dl className="mind-stats">
-                    <div>
-                      <dt>Phase</dt>
-                      <dd>{safeText(mind.phase ?? "starting")}</dd>
-                    </div>
-                    <div>
-                      <dt>Confidence</dt>
-                      <dd>{Math.round((mind.confidence ?? 0) * 100)}%</dd>
-                    </div>
-                    <div>
-                      <dt>Observed events</dt>
-                      <dd>{safeText((mind as MindSnapshot & { events_observed?: number }).events_observed ?? "—")}</dd>
-                    </div>
-                    <div>
-                      <dt>Level</dt>
-                      <dd>{safeText(mind.verification_level ?? "V0")}</dd>
-                    </div>
-                  </dl>
-                  {mind.active_blocker && (
-                    <div className="mind-blocker">
-                      <strong>{safeText(mind.active_blocker.code)}</strong>
-                      <p>{safeText(mind.active_blocker.summary)}</p>
-                      <span>
-                        Citations:{" "}
-                        {Array.isArray(mind.active_blocker.citations)
-                          ? mind.active_blocker.citations.join(", ")
-                          : "UNKNOWN"}
-                      </span>
-                    </div>
-                  )}
-                  {mind.next_action && (
-                    <div className="mind-next">
-                      <strong>Next safe action: {safeText(mind.next_action.title)}</strong>
-                      {mind.next_action.steps && mind.next_action.steps.length > 0 && (
-                        <ol>
-                          {mind.next_action.steps.map((step, index) => (
-                            <li key={index}>{safeText(step)}</li>
-                          ))}
-                        </ol>
-                      )}
-                      <span>
-                        {mind.next_action.retryable === false
-                          ? "Do not retry the failed call."
-                          : "One bounded retry is allowed."}{" "}
-                        Citations: {(mind.next_action.citations ?? ["UNKNOWN"]).join(", ")}
-                      </span>
-                    </div>
-                  )}
-                  {mind.reflections && mind.reflections.length > 0 && (
-                    <p className="mind-reflection">{safeText(mind.reflections[mind.reflections.length - 1])}</p>
-                  )}
-                  <p className="mind-boundary">
-                    Advisory only. Deterministic gates still decide every write.
-                  </p>
-                </div>
-              )}
-
-              <div className="learning-card">
-                <div className="learning-card-head">
-                  <span className="card-icon">
-                    <Icon name="brain" size={15} />
-                  </span>
-                  <strong>Neural network</strong>
-                  {learning && (
-                    <span className={`learning-state${learning.promoted ? " promoted" : ""}`}>
-                      {learning.promoted ? "PROMOTED" : "CANDIDATE"}
-                    </span>
-                  )}
-                </div>
-                {learning ? (
-                  <>
-                    <div className="learning-bars">
-                      <div className="learning-bar-row">
-                        <span>Held-out accuracy</span>
-                        <div className="learning-bar">
-                          <span style={{ width: `${Math.round(learning.candidateScore * 100)}%` }} />
-                        </div>
-                        <strong>{(learning.candidateScore * 100).toFixed(0)}%</strong>
-                      </div>
-                      <div className="learning-bar-row">
-                        <span>Baseline</span>
-                        <div className="learning-bar baseline">
-                          <span style={{ width: `${Math.round(learning.baselineScore * 100)}%` }} />
-                        </div>
-                        <strong>{(learning.baselineScore * 100).toFixed(0)}%</strong>
-                      </div>
-                    </div>
-                    <dl className="learning-stats">
-                      <div>
-                        <dt>Training runs</dt>
-                        <dd>{learning.trainingRuns}</dd>
-                      </div>
-                      <div>
-                        <dt>Samples learned</dt>
-                        <dd>{learning.totalSamples}</dd>
-                      </div>
-                      <div>
-                        <dt>Parameters</dt>
-                        <dd>{learning.parameterCount.toLocaleString()}</dd>
-                      </div>
-                      <div>
-                        <dt>Loss</dt>
-                        <dd>
-                          {learning.lossStart !== null && learning.lossEnd !== null
-                            ? `${learning.lossStart.toFixed(3)} → ${learning.lossEnd.toFixed(3)}`
-                            : "—"}
-                        </dd>
-                      </div>
-                      <div>
-                        <dt>Weights</dt>
-                        <dd className="mono">{learning.weightsSha256.slice(0, 12) || "—"}</dd>
-                      </div>
-                      <div>
-                        <dt>Priority samples</dt>
-                        <dd>
-                          {learning.weightedSamples} × {learning.maxSampleWeight.toFixed(1)}
-                        </dd>
-                      </div>
-                    </dl>
-                    <p className="learning-note">{learning.reason}</p>
-                  </>
-                ) : (
-                  <p className="learning-note">
-                    The network updates after each simulation attempt. Real attempts stay separate
-                    and promotion still needs held-out real samples.
-                  </p>
-                )}
-              </div>
 
               {job.error && <ErrorBox message={job.error} />}
 
@@ -1968,22 +1854,4 @@ function modelFromEvents(events: SessionEvent[]): string {
     }
   }
   return "";
-}
-
-function stepsFromEvents(events: SessionEvent[]): string {
-  let max = 0;
-  for (const event of events) {
-    const step = event.data.step;
-    if (typeof step === "number" && step > max) max = step;
-  }
-  return max > 0 ? String(max) : "—";
-}
-
-function tokensFromEvents(events: SessionEvent[]): string {
-  for (const event of [...events].reverse()) {
-    if (event.kind === "agent_finished") {
-      return `${safeText(event.data.input_tokens ?? 0)} in / ${safeText(event.data.output_tokens ?? 0)} out`;
-    }
-  }
-  return "—";
 }

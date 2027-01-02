@@ -4099,3 +4099,82 @@ select.input {
   border-color: rgba(251, 191, 36, 0.32);
   background: var(--warn-bg);
 }
+
+/* AI Flash: collapsed thoughts and automatic software download progress. */
+.ai-thoughts {
+  margin: 0 0 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: rgba(15, 22, 36, 0.55);
+  padding: 8px 12px;
+}
+
+.ai-thoughts > summary {
+  cursor: pointer;
+  color: var(--text-soft);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.ai-thoughts-body {
+  margin-top: 8px;
+  max-height: 220px;
+  overflow: auto;
+  display: grid;
+  gap: 6px;
+}
+
+.ai-thoughts-body p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: pre-wrap;
+}
+
+.software-download-card {
+  margin: 12px 0 4px;
+  padding: 14px 16px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: linear-gradient(135deg, rgba(56, 189, 248, 0.08), rgba(15, 22, 36, 0.72));
+  display: grid;
+  gap: 9px;
+}
+
+.software-download-card.state-ready {
+  border-color: rgba(74, 222, 128, 0.45);
+  background: linear-gradient(135deg, rgba(74, 222, 128, 0.1), rgba(15, 22, 36, 0.72));
+}
+
+.software-download-card.state-blocked {
+  border-color: rgba(248, 113, 113, 0.45);
+  background: linear-gradient(135deg, rgba(248, 113, 113, 0.1), rgba(15, 22, 36, 0.72));
+}
+
+.software-download-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.software-download-head strong {
+  display: block;
+  margin-top: 2px;
+}
+
+.software-download-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  color: var(--text-soft);
+  font-size: 12px;
+}
+
+.software-download-citation {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}

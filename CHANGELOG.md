@@ -6,6 +6,47 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.22] - 2027-01-02
+
+### Added
+
+- Automatic software search and download (ADR-074, `docs/SOFTWARE.md`): strict
+  schema-1 JSON index, exact normalized model/build/CSC matching and ranking,
+  public-HTTPS-only downloads with redirect checks, bounded streaming, SHA-256
+  and MD5 verification, atomic staging, reuse, cancellation, and progress
+  events. Configure `CAIRN_SOFTWARE_INDEX` or place `index.json` in
+  `<state-dir>/software/`.
+- `POST /api/software` (`search`, `acquire`) and read-only `software_search` and
+  `software_acquire` agent tools. Agent tools ignore untrusted path, output, and
+  secret fields.
+- FlashFlow software phase: after a failed simulation that lacks software, Cairn
+  searches and downloads the match, builds a Samsung plan when needed, merges
+  only allowed software inputs, and retries once. Operator consent, confirmation,
+  token, key, and real-execution flags are never supplied by the hook.
+- Flash-screen software download card with percent, bytes, speed, filename, and
+  citation. Model thoughts are collapsed by default.
+
+### Changed
+
+- Simplified AI Flash: removed the Cairn mind and neural-network cards,
+  duplicate manual path inputs, Learn rail step, and raw telemetry.
+- Sidebar reduced to Overview, AI Flash, Devices, Jobs, AI Providers, About.
+  Hidden pages stay reachable by hash URL.
+
+### Fixed
+
+- Fastboot starts send operation `flash` instead of the Samsung-only `wipe`.
+- Generated Samsung plan paths stay under the state directory even when a
+  request supplies `out`.
+
+### Tests
+
+- Full suite: 1056 passed / 7 skipped; ruff/format/mypy clean; frontend
+  production build and browser E2E pass. Live NVIDIA `qwen/qwen4-35b-a3b`
+  simulation-only flash flow completed 8 steps with no provider errors; a live
+  public-HTTPS download matched its SHA-256. The saved active model
+  `moonshotai/kimi-k3.1-pro` remained unresponsive.
+
 ## [0.3.21] - 2026-12-31
 
 ### Added

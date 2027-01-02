@@ -2366,6 +2366,77 @@ def _state_dir_for(artifacts: ArtifactStore | None) -> Path:
     return ai_runtime.default_state_dir()
 
 
+def _software_query(body: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        key: body[key]
+        for key in (
+            "platform",
+            "brand",
+            "model",
+            "device_model",
+            "product",
+            "firmware_build",
+            "region",
+            "csc",
+        )
+        if body.get(key) not in (None, "")
+    }
+
+
+def _software(body: dict[str, Any], artifacts: ArtifactStore | None) -> dict[str, object]:
+    from cairn.agent.software import (
+        SoftwareError,
+        acquire_software,
+        index_sources,
+        load_software_index,
+        search_software,
+    )
+
+    action = str(body.get("action") or "search").strip().lower()
+    state_dir = _state_dir_for(artifacts)
+    query = _software_query(body)
+    if action == "search":
+        try:
+            sources = index_sources(state_dir, body.get("sources"))
+            candidates, errors = load_software_index(sources)
+            matches = search_software(candidates, query)
+        except SoftwareError as exc:
+            raise ServiceError(str(exc), status=400) from exc
+        return {
+            "ok": True,
+            "candidates": [candidate.to_dict() for candidate in matches],
+            "count": len(matches),
+            "source_errors": errors,
+            "untrusted": True,
+            "verification_level": "V0",
+        }
+    if action == "acquire":
+        explicit = body.get("sources") if body.get("sources") is not None else None
+        acquire_sources = index_sources(state_dir, explicit) if explicit is not None else None
+
+        def on_event(kind: str, payload: dict[str, Any]) -> None:
+            report_event(kind, payload)
+
+        def on_progress(payload: dict[str, Any]) -> None:
+            percent = payload.get("percent")
+            message = str(payload.get("message") or "Downloading software")
+            if isinstance(percent, (int, float)):
+                report_progress(int(percent), message)
+
+        try:
+            return acquire_software(
+                query,
+                state_dir=state_dir,
+                sources=acquire_sources,
+                on_event=on_event,
+                on_progress=on_progress,
+                cancel_check=cancel_requested,
+            )
+        except SoftwareError as exc:
+            raise ServiceError(str(exc), status=409) from exc
+    raise ServiceError("unknown software action; use search or acquire", status=400)
+
+
 def _learning_paths(artifacts: ArtifactStore | None) -> tuple[Path, Path]:
     base = _state_dir_for(artifacts)
     root = base / "agent" / "learning"
@@ -2711,6 +2782,12 @@ def _flash_flow(
         "staging_dir",
         "plan",
         "pit",
+        "bl",
+        "ap",
+        "cp",
+        "csc",
+        "home_csc",
+        "md5",
         "consent",
         "device_model",
         "device_binary_floor",
@@ -2876,6 +2953,110 @@ def _flash_flow(
         )
         return status, dict(result)
 
+    acquired_hold: dict[str, Any] = {}
+
+    def _software_needed(_record: Any, _context: Mapping[str, Any]) -> bool:
+        if platform_label == "samsung":
+            return not (body.get("plan") or acquired_hold.get("plan"))
+        # The fastboot simulator needs a transcript; acquisition supplies the
+        # package that the transcripted run would otherwise lack.
+        return bool(body.get("simulate")) and not (
+            body.get("package") or acquired_hold.get("package")
+        )
+
+    def _software_runner(_facts: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        from cairn.agent.software import SoftwareError, acquire_software, index_sources
+
+        state_dir = _state_dir_for(artifacts)
+        query = _software_query(body)
+        query.setdefault("platform", platform_label)
+        if platform_label == "samsung":
+            query.setdefault("brand", "samsung")
+        explicit = body.get("software_sources")
+        try:
+            sources = index_sources(state_dir, explicit) if explicit is not None else None
+        except SoftwareError as exc:
+            return 400, {"ok": False, "error": str(exc)}
+
+        def on_progress(payload: dict[str, Any]) -> None:
+            percent = payload.get("percent")
+            message = str(payload.get("message") or "Downloading software")
+            if isinstance(percent, (int, float)):
+                bounded = max(0, min(100, int(percent)))
+                progress(20 + int(bounded * 0.35), message)
+
+        try:
+            result = acquire_software(
+                query,
+                state_dir=state_dir,
+                sources=sources,
+                on_event=publish,
+                on_progress=on_progress,
+                cancel_check=cancel_requested,
+            )
+        except SoftwareError as exc:
+            return 409, {"ok": False, "error": str(exc)}
+        raw_inputs = result.get("inputs")
+        inputs: dict[str, Any] = dict(raw_inputs) if isinstance(raw_inputs, Mapping) else {}
+        out_inputs = dict(inputs)
+        if platform_label == "samsung":
+            plan_body = {**body, **inputs, "platform": platform_label}
+            candidate_id = "software"
+            raw_candidate = result.get("candidate")
+            if isinstance(raw_candidate, Mapping) and raw_candidate.get("id"):
+                candidate_id = str(raw_candidate["id"])
+            safe_id = candidate_id.replace("_", "").replace("-", "").replace(".", "")
+            if not safe_id or not safe_id.isalnum() or len(candidate_id) > 80:
+                candidate_id = "software"
+            plan_body["out"] = str(state_dir / "software" / "plans" / candidate_id / "plan.json")
+            try:
+                plan_payload = _samsung_plan(plan_body, artifacts)
+            except ServiceError as exc:
+                publish(
+                    "software_error",
+                    {
+                        "state": "blocked",
+                        "message": str(exc),
+                        "error": str(exc),
+                        "verification_level": "V0",
+                    },
+                )
+                return 409, {"ok": False, "error": str(exc)}
+            plan_path = plan_payload.get("plan")
+            if not isinstance(plan_path, str) or not plan_path:
+                return 409, {"ok": False, "error": "the Samsung plan was not written"}
+            out_inputs = {"plan": plan_path}
+            if body.get("pit") not in (None, ""):
+                out_inputs["pit"] = body["pit"]
+            try:
+                consent = _flash_consent_sentence({"plan": plan_path})
+            except ServiceError:
+                consent = None
+            if consent:
+                simulation_defaults["consent"] = consent
+                flow_defaults["consent"] = consent
+            body["plan"] = plan_path
+        else:
+            if not out_inputs.get("package"):
+                return 409, {
+                    "ok": False,
+                    "error": "the downloaded software did not include a package",
+                }
+        for key, value in out_inputs.items():
+            acquired_hold[key] = value
+            body[key] = value
+            simulation_defaults[key] = value
+            flow_defaults[key] = value
+        return 200, {
+            "ok": True,
+            "inputs": out_inputs,
+            "candidate": result.get("candidate"),
+            "files": result.get("files"),
+            "citation": result.get("citation"),
+            "download_integrity": result.get("download_integrity"),
+            "verification_level": "V0",
+        }
+
     real_context = dict(body)
     real_context.pop("simulate", None)
     real_context.update(
@@ -2927,6 +3108,13 @@ def _flash_flow(
             "mode": "real",
             "verification_level": "V0",
         }
+        real_context.update(
+            {
+                key: value
+                for key, value in acquired_hold.items()
+                if real_context.get(key) in (None, "")
+            }
+        )
         real_stage_event(1, "Real flash approved; starting the gated write")
         publish(
             "flash_phase",
@@ -3028,6 +3216,13 @@ def _flash_flow(
     def run_real(real_body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         if direct_samsung_real:
             return run_real_direct()
+        real_context.update(
+            {
+                key: value
+                for key, value in acquired_hold.items()
+                if real_context.get(key) in (None, "")
+            }
+        )
         context = dict(real_context)
         context["platform"] = platform_label
         tools = build_tools(context)
@@ -3171,6 +3366,8 @@ def _flash_flow(
             or device_facts.get("product")
         ),
         required_tool=required_tool,
+        software_runner=_software_runner,
+        software_needed=_software_needed,
     )
     try:
         result = flow.run(
@@ -3320,6 +3517,11 @@ def dispatch(
 
         def handler(_body: dict[str, Any]) -> dict[str, object]:
             return _flash_flow(_body, artifacts, policy)
+
+    elif (method, name) == ("POST", "software"):
+
+        def handler(_body: dict[str, Any]) -> dict[str, object]:
+            return _software(_body, artifacts)
 
     elif (method, name) == ("POST", "policy"):
 

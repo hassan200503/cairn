@@ -10,6 +10,21 @@ Everything here is verifiable against the repository. If a claim in this file
 cannot be checked from the code, the tests, the fixtures, or a cited source, it
 does not belong here; it belongs in [`KNOWN_UNKNOWNS.md`](KNOWN_UNKNOWNS.md).
 
+**Latest slice (2027-01-02, release v0.3.22, ADR-074):** automatic software search and streaming
+HTTPS download with progress on the AI Flash screen, `POST /api/software` and
+read-only `software_search`/`software_acquire` agent tools, a FlashFlow software
+phase that acquires a missing Samsung package or fastboot package after a
+failed simulation and retries once (Samsung builds a normal plan from the
+downloaded package and PIT; configured index sources are required), and a
+simplified AI Flash surface (Cairn mind/neural-network cards, duplicate manual
+path inputs, Learn rail step, and raw telemetry removed; model thoughts collapsed
+by default; sidebar reduced to Overview, AI Flash, Devices, Jobs, AI Providers,
+About; hidden pages stay reachable by hash). Full suite: 1056 passed / 7 skipped;
+frontend production build and browser E2E pass. Live NVIDIA `qwen/qwen4-35b-a3b`
+simulation-only Samsung flow completed 8 steps with no provider errors (`SIMULATED`);
+a real public-HTTPS software download matched its SHA-256. The saved active model
+`moonshotai/kimi-k3.1-pro` remained unresponsive. Docs: `docs/SOFTWARE.md`.
+
 **Last updated:** 2026-12-31, after release v0.3.21 (ADR-071/072/073): trustworthy learning evaluation, read-only screen capture with multiple backends, operator-gated device control, and Phase 2-4 learning controls (schema 3 labels, sealed holdout with access log, prediction log, active learning, sample size, calibration/abstention, rollout/rollback). Live learning status: 14 real development rows, 0 sealed holdout rows, candidate unpromoted and stage offline; datasheet and model card added. Previous: after the screen-capture and device-control slice (ADR-072): read-only `cairn screenshot` and the `capture_screenshot` agent tool with adb (`device`/`recovery`), external-inbox, UVC/HDMI ffmpeg camera, HTTP PNG camera, and explicit simulator backends; PNG validation and metadata stripping; serial-free filenames; no lock/FRP/authorization bypass; operator-gated `cairn control` and `device_control` agent tool behind the exact phrase `I AUTHORIZE CAIRN DEVICE CONTROL` with honest refusal of USB-impossible actions. Real host check: raw adb captured the booted SM-A055F at 720x1600; after it entered Download mode, `cairn screenshot --inbox` fell back to external-inbox with that real frame, and no-inbox returned actionable blockers. Docs: `docs/SCREEN_CAPTURE.md`, `docs/DEVICE_CONTROL.md`. Phase 2 data engine is still pending; all 14 real learning rows remain development data. Previous: after the Phase 1 trustworthy-evaluation slice for the learning system (ADR-071: pre-decision feature allow-list v2 that drops post-outcome leak fields, grouped time-ordered split, fresh-by-default candidate training, Wilson intervals plus exact paired McNemar tests against majority and cited rules baselines, a stricter promotion gate needing 30 real holdout rows, a 0.10 lower-bound margin and a 0.15 costly-error upper limit, one-command `cairn evolve --evaluate` with data hash/commit/config/seed/environment provenance and gate simulation, and the pre-registered policy in `docs/PROMOTION_POLICY.md`; all 14 real rows are development data and the old 2-row holdout is retired; live grouped evaluation gives rules baseline 7/7 and MLP 6/7 with one costly error on a 7-row holdout, unpromoted with reason `not enough data`; next slice is Phase 2 data engine with versioned schema and a sealed future-only holdout); previous 2026-12-31, after the v0.3.20 slice (at-rest encryption for stored AI provider keys via Windows DPAPI or passphrase envelope, schema-2 migration with legacy-plaintext flagging, shared admin passcode/passkey lockout, and live model-provider probes, ADR-070); previous v0.3.19 (cited Samsung Rescue Engine that evaluates legal HF-0006 rescue routes and builds stock-recovery reflash or FILL-zero sparse userdata plans, ADR-069); previous v0.3.18 (provenance-separated cited real/incident/journal ingestion, a 49-scenario cited critical curriculum, class-balanced deep training via `cairn evolve --deep-train`, and a live advisory training run that saved an unpromoted candidate because only 14 real rows exist, ADR-068); previous v0.3.17 (cited blocker playbooks with persistent Samsung capability memory, HF-0006 real-device confirmation as HF-0007, the advisory self-observing Cairn Mind layer, and a larger priority-weighted neural network, ADR-065..ADR-067); previous v0.3.16 (the Samsung Windows driver helper now creates and self-signs a catalog for the generated WinUSB INF package because Windows with Code Integrity enforced rejects an unsigned INF with `0xE000022F`, ADR-064); v0.3.15 (the Samsung Windows driver helper now matches only an exact composite hardID WinUSB INF, generates a minimal inbox WinUSB INF when none is installed, always writes its result, and reports UAC/launcher diagnostics; the MLP is now a residual layer-normalised GELU network with cosine annealing and self-built advisory feature predicates, ADR-062/ADR-063; plus v0.3.14 fixed the deterministic Samsung wipe fallback's recursive nested progress reporter, ADR-061; plus v0.3.13 provider timeouts and other model provider failures no longer kill the AI Flash simulation flow; the flow records the failed attempt, gives each model call one request, and falls back to the deterministic simulation rehearsal through the same registered simulation-only tool and gates, with `provider_error` and `flash_fallback` events in the live timeline, ADR-060; plus v0.3.12 fixed UAC driver-repair argument quoting, composite-node SetupAPI probe that no longer selects the Modem child, live percentage ring and three-stage rows inside the DEVICE DETECTED circle, ADR-059; plus v0.3.11 instant deterministic Samsung real start after approval, fast SetupAPI driver probe with one retry and UAC repair, live three-stage progress board, blocker/fix learning memory, ADR-058; plus v0.3.10 one-click Samsung real-write approval dialog and real-enabled installer shortcut, ADR-057; plus v0.3.9 Linux `mypy` guard fix; plus v0.3.8 model-called Windows driver repair behind UAC and portaled real-write confirmation dialog, ADR-056; plus v0.3.7 Samsung Download Mode auto-flash profile, cached read-only detection, single-use simulation grants, typed confirmation dialog, ADR-055; provider connection-test timeout fix); previous release v0.3.6 covered gated real-phase model tool calls and provider connection checks, ADR-053, and read-only grounded Advisor mode, ADR-054; previous update released the NVIDIA NIM provider and locked AI provider admin slice as v0.3.5 (ADR-052, KU-038); earlier update 2026-12-26 after the simulation-first, self-healing flash flow and the warm-started 128-feature neural network slice (ADR-050, ADR-051), released as v0.3.4; earlier update 2026-12-25 after HF-0006 recorded and failure classifier hardened for the erase-userdata NACK: SM-A065F rejects `0x64/0x07` (NAND_ERASE); cairn cannot auto-remove a lock screen on this firmware via Download Mode
 (ADR-041), the Samsung transfer-budget / failure-classifier slice (ADR-042),
 the source-cited knowledge-base slice (ADR-043), and the Samsung factory-reset
@@ -98,7 +113,7 @@ is the operator's explicit risk decision, not a supported configuration. KU-038
 also remains open for external review of the admin auth/WebAuthn module and the
 new key-protection envelope; schema-2 at-rest encryption and shared lockout are
 implemented in ADR-070. All checks are green after the v0.3.20 slice:
-1042 passed / 7 skipped after release v0.3.21 (full suite rerun 2026-12-31), ruff/mypy/format
+1056 passed / 7 skipped after ADR-074 (full suite rerun 2027-01-02), ruff/mypy/format
 clean, the frontend production build passes, and the mutation harness reports
 66/66 mutants killed. v0.3.20 adds
 `cairn.ai.keyprotect` (Windows current-user DPAPI or a PBKDF2-HMAC-SHA256
@@ -195,7 +210,7 @@ src/cairn/
   executor/      simulator + gated real fastboot transports, hash-chained write-ahead journal
   recovery/      encrypted device-bound vault, SR-008/SR-009 asset checks, M6 drill
   vab/           Virtual A/B merge-state (SR-010), dynamic-partition mode (SR-011), snapshot flows, super metadata parser
-  agent/         AI agent: providers (NVIDIA NIM/Claude/OpenAI/DeepSeek/custom), registered tools, loop, learning, web research
+  agent/         AI agent: providers (NVIDIA NIM/Claude/OpenAI/DeepSeek/custom), registered tools, loop, learning, web research, software search/download (ADR-074)
   ai/            provider catalog with source-cited free-tier policy, model-list fetch, local AI settings store, runtime resolution (ADR-052)
   admin/         admin passcode + PC passkey (WebAuthn) auth store and admin API service (ADR-052)
   evolve/        bounded self-improvement policy and runner
@@ -548,7 +563,7 @@ Local baseline at the time of writing:
 uv run ruff format --check .   # clean
 uv run ruff check .            # clean
 uv run mypy src                # clean
-uv run pytest -q               # 899 passed, 7 skipped
+uv run pytest -q               # 1056 passed, 7 skipped
 ```
 
 The 892-passed baseline was confirmed locally on 2026-12-27 before the v0.3.5
@@ -1840,6 +1855,15 @@ real-flashing configuration while those remain open.
   decrypted in memory via DPAPI and never printed. The saved active model
   `moonshotai/kimi-k3.1-pro` remains unresponsive and was not changed; no live
   run of the saved active model and no real write succeeded.
+- **Live flash-flow smoke (2027-01-02, v0.3.22).** With the stored NVIDIA key
+  resolved in memory and a model-id override to `qwen/qwen4-35b-a3b`, a
+  simulation-only `flash_flow` with a synthetic Samsung profile called
+  `samsung_wipe` through the real service, finished in 8 steps
+  (`stopped_reason=completed`), returned `simulated_succeeded=true` with a
+  single-use `simulation_id`, and had no provider errors. A real public-HTTPS
+  software download (`README.md`, 40,263 bytes) matched its published SHA-256.
+  The saved active model `moonshotai/kimi-k3.1-pro` still gave no chat
+  completion response within 120 s. No real device write ran.
 - **Verification.** `uv run ruff check .`, `uv run ruff format --check .`,
   `uv run mypy src`, `uv run mypy --platform linux src`, and `uv run pytest -q`
   pass: 996 passed / 7 skipped; frontend production build passes;

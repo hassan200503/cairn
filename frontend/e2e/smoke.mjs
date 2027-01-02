@@ -126,7 +126,9 @@ try {
     throw new Error(`demo preflight was not labelled SIMULATED: ${demoText}`);
   }
 
-  await page.getByRole("button", { name: "Device Probe", exact: true }).click();
+  await page.evaluate(() => {
+    window.location.hash = "device";
+  });
   await page.getByRole("heading", { name: "Device Probe", exact: true }).waitFor();
   await page.locator('input[placeholder="optional"]').fill("SIM123");
   await page.locator('input[placeholder="transcripts/probe.json"]').fill(fixture);
@@ -151,7 +153,9 @@ try {
     throw new Error(`the default policy badge is not simulator-only: ${topbarText}`);
   }
 
-  await page.getByRole("button", { name: "Artifacts", exact: true }).click();
+  await page.evaluate(() => {
+    window.location.hash = "artifacts";
+  });
   await page.getByRole("heading", { name: "Artifacts", exact: true }).waitFor();
   await page.locator("select").first().selectOption("transcript");
   await page.locator('input[type="file"]').setInputFiles(path.join(root, fixture));
@@ -162,7 +166,9 @@ try {
     throw new Error(`artifact upload was not listed: ${artifactText}`);
   }
 
-  await page.getByRole("button", { name: "Approvals", exact: true }).click();
+  await page.evaluate(() => {
+    window.location.hash = "approvals";
+  });
   await page.getByRole("heading", { name: "Approvals", exact: true }).waitFor();
   await page.getByRole("button", { name: "Generate approval key" }).first().click();
   await page.getByText("Approval keygen").waitFor({ timeout: 15000 });
@@ -176,23 +182,49 @@ try {
     throw new Error(`Samsung simulated detect did not report SIMULATED: ${detectText}`);
   }
 
-  for (const [nav, heading] of [
-    ["Host Doctor", "Host Doctor"],
-    ["Preflight Wizard", "Preflight Wizard"],
-    ["AVB & Trust", "AVB & Trust"],
-    ["Rollback", "Rollback Oracle"],
-    ["Virtual A/B", "Virtual A/B"],
-    ["Catalog", "Catalog"],
-    ["Recovery Kit", "Recovery Kit"],
-    ["Samsung Flash", "Samsung Flash"],
-    ["Advisor", "Advisor"],
-    ["AI Providers", "AI Providers"],
-    ["About", "About Cairn"],
-    ["Execute (SIM) SIM", "Execute (SIM)"],
+  const sidebarText = await page.locator(".side-nav").innerText();
+  for (const visible of ["Overview", "AI Flash", "Devices", "Jobs", "AI Providers", "About"]) {
+    if (!sidebarText.includes(visible)) {
+      throw new Error(`Sidebar is missing ${visible}: ${sidebarText}`);
+    }
+  }
+  for (const removed of [
+    "Host Doctor",
+    "Device Probe",
+    "Preflight Wizard",
+    "Artifacts",
+    "AVB & Trust",
+    "Rollback",
+    "Virtual A/B",
+    "Catalog",
+    "Recovery Kit",
+    "Approvals",
+    "Samsung Flash",
+    "Advisor",
+    "Execute (SIM)",
   ]) {
-    await page.getByRole("button", { name: nav, exact: true }).click();
+    if (sidebarText.includes(removed)) {
+      throw new Error(`Sidebar still shows the removed manual page ${removed}: ${sidebarText}`);
+    }
+  }
+  for (const [route, heading] of [
+    ["doctor", "Host Doctor"],
+    ["wizard", "Preflight Wizard"],
+    ["avb", "AVB & Trust"],
+    ["rollback", "Rollback Oracle"],
+    ["vab", "Virtual A/B"],
+    ["catalog", "Catalog"],
+    ["recovery", "Recovery Kit"],
+    ["samsung", "Samsung Flash"],
+    ["advisor", "Advisor"],
+    ["admin", "AI Providers"],
+    ["execute", "Execute (SIM)"],
+  ]) {
+    await page.evaluate((target) => {
+      window.location.hash = target;
+    }, route);
     await page.getByRole("heading", { name: heading, exact: true }).waitFor();
-    if (nav === "Samsung Flash") {
+    if (route === "samsung") {
       await page.getByText("Transfer budget (HF-0003)").waitFor({ timeout: 5000 });
     }
   }
@@ -216,6 +248,8 @@ try {
     ["flash_phase", { phase: "simulate", label: "Running simulation flash", state: "running", attempt: 1, max_attempts: 3, mode: "simulation", verification_level: "SIMULATED" }],
     ["thinking", { step: 1, reasoning: "The flow supplied the simulation inputs. Run execute in simulation mode." }],
     ["flash_learning", { attempt: 1, ok: true, promoted: false, reason: "not enough data", candidate_score: 0.8, baseline_score: 0.5, training_runs: 1, total_samples: 2, parameter_count: 9000, weights_sha256: "abc123def456" }],
+    ["software_search", { state: "running", message: "Searching software indexes for the best match", verification_level: "V0" }],
+    ["software_download", { state: "running", percent: 42, filename: "AP_A065FXXS7BYJ1.tar.md5", bytes: 4200, total: 10000, speed_bps: 1024, message: "Downloading AP_A065FXXS7BYJ1.tar.md5 · 42%", citation: "fixture software index", verification_level: "V0" }],
     ["flash_phase", { phase: "simulate", label: "Simulation flash succeeded", state: "succeeded", attempt: 1, max_attempts: 3, mode: "simulation", verification_level: "SIMULATED" }],
     ["flash_phase", { phase: "real", label: "Running real flash", state: "running", attempt: 2, max_attempts: 3, mode: "real", verification_level: "V0" }],
   ];
@@ -244,8 +278,25 @@ try {
   await page.locator(".flash-glow-button").click();
   await page.locator(".flash-mode-banner.mode-real").waitFor({ timeout: 15000 });
   const flashText = await page.locator(".flash-page").innerText();
-  for (const expected of ["Running simulation flash", "Running real flash", "Neural network", "Running simulation flash"])
+  for (const expected of [
+    "Running simulation flash",
+    "Running real flash",
+    "Flow vitals",
+    "Downloading software",
+    "AP_A065FXXS7BYJ1.tar.md5",
+    "42%",
+  ])
     if (!flashText.includes(expected)) throw new Error(`AI Flash page is missing ${expected}: ${flashText}`);
+  for (const removed of ["Cairn mind", "Neural network", "Package path (optional)"]) {
+    if (flashText.includes(removed)) {
+      throw new Error(`AI Flash page still shows the removed panel ${removed}: ${flashText}`);
+    }
+  }
+  const thoughts = page.locator(".ai-thoughts");
+  await thoughts.waitFor();
+  if (await thoughts.evaluate((element) => element.hasAttribute("open"))) {
+    throw new Error("AI thoughts stream should be collapsed by default");
+  }
 
   // Samsung Download Mode auto-flow: a ready profile plus one Download Mode
   // device starts the simulation without a click; the confirmation dialog then
